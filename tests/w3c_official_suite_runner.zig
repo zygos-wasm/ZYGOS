@@ -74,7 +74,7 @@ pub const W3CSuiteRunner = struct {
     registered_modules: std.StringHashMap(*vm.Instance),
     /// Named module definitions from `module_definition` commands, kept as
     /// raw wasm bytes so a later `module_instance` can instantiate them.
-    module_definitions: std.StringHashMap([]const u8),
+    module_definitions: std.StringHashMap(ModuleDefinition),
     manifest_modules: std.ArrayList(*vm.Module) = .empty,
     manifest_instances: std.ArrayList(*vm.Instance) = .empty,
     passed_assertions: usize = 0,
@@ -85,10 +85,23 @@ pub const W3CSuiteRunner = struct {
     skipped_unsupported_values: usize = 0,
     unparsed_manifests: usize = 0,
     module_failures: usize = 0,
+    /// Identities of the modules counted in `module_failures`, in the
+    /// order they first failed. The suite gate compares these against the
+    /// named known-failure list; identities accumulate across manifests
+    /// for the whole run and are released in `deinit`.
+    failed_module_names: std.ArrayList([]const u8) = .empty,
     module_ready: bool = false,
     spectest_ready: bool = false,
     spectest_table_addr: ?u32 = null,
     spectest_mem_addr: ?u32 = null,
+
+    /// A stored `module_definition`: the raw wasm bytes plus the file the
+    /// definition was read from, so a later instantiation failure can be
+    /// recorded under the identity of the module that actually failed.
+    const ModuleDefinition = struct {
+        bytes: []const u8,
+        source_file: []const u8,
+    };
 
     pub fn init(allocator: std.mem.Allocator) W3CSuiteRunner {
         var store = vm.Store.init(allocator);
@@ -98,7 +111,7 @@ pub const W3CSuiteRunner = struct {
             .store = store,
             .linker = vm.Linker.init(allocator),
             .registered_modules = std.StringHashMap(*vm.Instance).init(allocator),
-            .module_definitions = std.StringHashMap([]const u8).init(allocator),
+            .module_definitions = std.StringHashMap(ModuleDefinition).init(allocator),
         };
     }
 
@@ -128,7 +141,8 @@ pub const W3CSuiteRunner = struct {
         var dit = self.module_definitions.iterator();
         while (dit.next()) |entry| {
             self.allocator.free(entry.key_ptr.*);
-            self.allocator.free(entry.value_ptr.*);
+            self.allocator.free(entry.value_ptr.bytes);
+            self.allocator.free(entry.value_ptr.source_file);
         }
         self.module_definitions.clearRetainingCapacity();
         self.current_instance = null;
@@ -153,6 +167,8 @@ pub const W3CSuiteRunner = struct {
         }
         self.registered_modules.deinit();
         self.module_definitions.deinit();
+        for (self.failed_module_names.items) |name| self.allocator.free(name);
+        self.failed_module_names.deinit(self.allocator);
         self.linker.deinit();
         self.store.deinit();
     }
@@ -567,12 +583,49 @@ pub const W3CSuiteRunner = struct {
         }
     }
 
+    /// Counts a module load/instantiate failure and records the identity
+    /// of the module that failed. Every `module_failures` increment in
+    /// this runner goes through here, so a counted failure always carries
+    /// its identity into the suite gate; identities are deduplicated.
+    fn recordModuleFailure(self: *W3CSuiteRunner, identity: []const u8) void {
+        self.module_failures += 1;
+        for (self.failed_module_names.items) |existing| {
+            if (std.mem.eql(u8, existing, identity)) return;
+        }
+        const dup = self.allocator.dupe(u8, identity) catch return;
+        self.failed_module_names.append(self.allocator, dup) catch {
+            self.allocator.free(dup);
+        };
+    }
+
+    /// The module-failure gate: returns true only when every recorded
+    /// module failure is on the named known-failure list. The comparison
+    /// is by module identity, never by total, so a new regression cannot
+    /// hide behind a familiar count. Each unlisted failure is printed.
+    fn moduleFailureGateOk(self: *W3CSuiteRunner, known: []const []const u8) bool {
+        var ok = true;
+        for (self.failed_module_names.items) |name| {
+            var listed = false;
+            for (known) |entry| {
+                if (std.mem.eql(u8, name, entry)) {
+                    listed = true;
+                    break;
+                }
+            }
+            if (!listed) {
+                std.debug.print("  [w3c] module failure outside the known list: {s}\n", .{name});
+                ok = false;
+            }
+        }
+        return ok;
+    }
+
     fn loadManifestModule(self: *W3CSuiteRunner, dir_path: []const u8, fname: []const u8, mod_name: ?[]const u8) !void {
         self.module_ready = false;
         const wasm_path = try std.fs.path.join(self.allocator, &.{ dir_path, fname });
         defer self.allocator.free(wasm_path);
         const wasm_bytes = readFileAlloc(self.allocator, wasm_path) catch {
-            self.module_failures += 1;
+            self.recordModuleFailure(fname);
             return;
         };
         defer self.allocator.free(wasm_bytes);
@@ -580,7 +633,7 @@ pub const W3CSuiteRunner = struct {
             self.module_ready = true;
         } else |err| {
             std.debug.print("  [w3c] module {s}: {s}\n", .{ fname, @errorName(err) });
-            self.module_failures += 1;
+            self.recordModuleFailure(fname);
         }
     }
 
@@ -592,25 +645,28 @@ pub const W3CSuiteRunner = struct {
         const wasm_path = try std.fs.path.join(self.allocator, &.{ dir_path, fname });
         defer self.allocator.free(wasm_path);
         const wasm_bytes = readFileAlloc(self.allocator, wasm_path) catch {
-            self.module_failures += 1;
+            self.recordModuleFailure(fname);
             return;
         };
         var stored = false;
         defer if (!stored) self.allocator.free(wasm_bytes);
         var mod = zygos.parseAndValidate(self.allocator, wasm_bytes) catch |err| {
             std.debug.print("  [w3c] module {s}: {s}\n", .{ fname, @errorName(err) });
-            self.module_failures += 1;
+            self.recordModuleFailure(fname);
             return;
         };
         mod.deinit();
         const name = def_name orelse return;
         const dup_name = try self.allocator.dupe(u8, name);
         errdefer self.allocator.free(dup_name);
+        const dup_file = try self.allocator.dupe(u8, fname);
+        errdefer self.allocator.free(dup_file);
         if (self.module_definitions.fetchRemove(dup_name)) |old| {
             self.allocator.free(old.key);
-            self.allocator.free(old.value);
+            self.allocator.free(old.value.bytes);
+            self.allocator.free(old.value.source_file);
         }
-        try self.module_definitions.put(dup_name, wasm_bytes);
+        try self.module_definitions.put(dup_name, .{ .bytes = wasm_bytes, .source_file = dup_file });
         stored = true;
     }
 
@@ -622,14 +678,14 @@ pub const W3CSuiteRunner = struct {
     /// never silently swallowed.
     fn instantiateManifestDefinition(self: *W3CSuiteRunner, def_name: []const u8, inst_name: ?[]const u8) !void {
         self.module_ready = false;
-        const wasm_bytes = self.module_definitions.get(def_name) orelse {
+        const definition = self.module_definitions.get(def_name) orelse {
             std.debug.print("  [w3c] module instance of unknown definition {s}\n", .{def_name});
-            self.module_failures += 1;
+            self.recordModuleFailure(def_name);
             return;
         };
-        _ = self.loadAndInstantiateWasmNamed(wasm_bytes, inst_name) catch |err| {
+        _ = self.loadAndInstantiateWasmNamed(definition.bytes, inst_name) catch |err| {
             std.debug.print("  [w3c] module instance {s} of definition {s}: {s}\n", .{ inst_name orelse "(unnamed)", def_name, @errorName(err) });
-            self.module_failures += 1;
+            self.recordModuleFailure(definition.source_file);
             return;
         };
         self.module_ready = true;
@@ -901,6 +957,19 @@ pub fn toRuntimeValue(spec_val: SpecValue) Value {
     };
 }
 
+/// Named module load/instantiate failures that are known defects owned by
+/// their own fronts. The suite test below fails when a module failure is
+/// counted for any module NOT on this list: the gate compares the identity
+/// of the modules that failed, never the bare total, so a new regression
+/// cannot hide behind a familiar count. When the front that owns an entry
+/// lands its fix, the entry leaves this list in the same delivery.
+const known_module_failures = [_][]const u8{
+    // Byte 0x69 is `exnref` in the spec but is wired to `contref` in the
+    // type layer, so a `nullexnref` value does not type-check against an
+    // `exnref` position. Owned by the 0x69 type-layer design front.
+    "ref_null.wast.1.wasm",
+};
+
 test "W3C Spec Runner Harness - Canonical NaN and Spec Value Verification" {
     const allocator = std.testing.allocator;
 
@@ -977,6 +1046,10 @@ test "W3C Spec Runner Harness - Canonical NaN and Spec Value Verification" {
     const total_directory_assertions = try runner.runDirectorySpecFiles("tests/w3c_official_spec");
     const total_executed_all = runner.passed_assertions + runner.failed_assertions;
     const pass_rate = if (total_executed_all > 0) @as(f64, @floatFromInt(runner.passed_assertions)) / @as(f64, @floatFromInt(total_executed_all)) * 100.0 else 0.0;
+    // The gate is evaluated before the assertions at the end of this test,
+    // so its verdict is on record even when the assertion total is the
+    // check that ends up failing the test.
+    const gate_ok = runner.moduleFailureGateOk(&known_module_failures);
     std.debug.print("\n-------------------------------------------------------\n", .{});
     std.debug.print("  W3C OFFICIAL SPECIFICATION SUITE EXECUTION SUMMARY\n", .{});
     std.debug.print("-------------------------------------------------------\n", .{});
@@ -991,7 +1064,16 @@ test "W3C Spec Runner Harness - Canonical NaN and Spec Value Verification" {
     });
     std.debug.print("  Unparsed Manifests             : {d}\n", .{runner.unparsed_manifests});
     std.debug.print("  Module Load/Instantiate Errors : {d}\n", .{runner.module_failures});
+    std.debug.print("  Module Failure Gate            : {s}\n", .{if (gate_ok) "OK" else "FAILED"});
     std.debug.print("-------------------------------------------------------\n\n", .{});
+
+    // The report names the modules that actually failed; it does not
+    // attribute the failures to a pre-printed cause.
+    const failed_modules_label = if (runner.failed_module_names.items.len == 0)
+        try allocator.dupe(u8, "none")
+    else
+        try std.mem.join(allocator, ", ", runner.failed_module_names.items);
+    defer allocator.free(failed_modules_label);
 
     const report_path = "tests/w3c_conformance_real_report.md";
     const report_content = std.fmt.allocPrint(allocator,
@@ -1004,7 +1086,7 @@ test "W3C Spec Runner Harness - Canonical NaN and Spec Value Verification" {
         \\- **Failed Assertions**: {d}
         \\- **Skipped Assertions**: {d} (`text/.wat` format: {d}; uninstantiated Wasm 3.0/`0x63`/`0x64` prerequisite modules: {d}; unsupported ref/`v128` NaN JSON values: {d})
         \\- **Unparsed Manifests**: {d}
-        \\- **Module Load/Instantiate Errors**: {d} (Wasm 3.0 typed-ref `0x63`/`0x64` / `module_definition` manifests)
+        \\- **Module Load/Instantiate Errors**: {d} (failed modules: {s})
         \\- **Conformance Rate (passed / executed)**: {d:.2}%
         \\
     , .{
@@ -1017,6 +1099,7 @@ test "W3C Spec Runner Harness - Canonical NaN and Spec Value Verification" {
         runner.skipped_unsupported_values,
         runner.unparsed_manifests,
         runner.module_failures,
+        failed_modules_label,
         pass_rate,
     }) catch "";
     if (report_content.len > 0) {
@@ -1030,6 +1113,9 @@ test "W3C Spec Runner Harness - Canonical NaN and Spec Value Verification" {
     try std.testing.expect(total_directory_assertions > 0);
     try std.testing.expect(runner.passed_assertions > 0);
     std.debug.print("  W3C Spec Conformance Rate: {d:.2}%\n", .{pass_rate});
+    // The gate: a module failure outside the named known-failure list
+    // fails this test even when the bare failure total is unchanged.
+    try std.testing.expect(gate_ok);
     try std.testing.expectEqual(@as(usize, 0), runner.failed_assertions);
 }
 
@@ -1126,4 +1212,48 @@ test "W3C Spec Runner Harness - module_definition and module_instance" {
     // a module failure, never silently swallowed.
     _ = try runner.runSpecManifestFile(neg_json_path);
     try std.testing.expectEqual(@as(usize, 1), runner.module_failures);
+}
+
+test "W3C Spec Runner Harness - module failure gate" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "bad.wasm", .data = &directed_bad_wasm });
+    try tmp.dir.writeFile(io, .{ .sub_path = "directed-negative.wast.json", .data = directed_negative_manifest });
+
+    const allocator = std.testing.allocator;
+    const sub_path: []const u8 = &tmp.sub_path;
+    const dir_path = try std.fs.path.join(allocator, &.{ std.testing.TmpDir.parent_dir_path, sub_path });
+    defer allocator.free(dir_path);
+    const neg_json_path = try std.fs.path.join(allocator, &.{ dir_path, "directed-negative.wast.json" });
+    defer allocator.free(neg_json_path);
+
+    // An unlisted module failure is recorded under the identity of the
+    // module that failed and trips the gate. The same failure passes the
+    // gate only when its own identity is listed, which proves the gate
+    // compares identities and not the failure total.
+    {
+        var runner = W3CSuiteRunner.init(allocator);
+        defer runner.deinit();
+        _ = try runner.runSpecManifestFile(neg_json_path);
+        try std.testing.expectEqual(@as(usize, 1), runner.module_failures);
+        try std.testing.expectEqual(@as(usize, 1), runner.failed_module_names.items.len);
+        try std.testing.expectEqualStrings("bad.wasm", runner.failed_module_names.items[0]);
+        try std.testing.expect(!runner.moduleFailureGateOk(&known_module_failures));
+        try std.testing.expect(runner.moduleFailureGateOk(&.{"bad.wasm"}));
+    }
+
+    // The one listed failure: ref_null.wast.1 is recorded by identity,
+    // passes the gate with the shipped list, and trips the gate when the
+    // entry is removed from the list.
+    {
+        var runner = W3CSuiteRunner.init(allocator);
+        defer runner.deinit();
+        _ = try runner.runSpecManifestFile("tests/w3c_official_spec/ref_null.wast.json");
+        try std.testing.expectEqual(@as(usize, 1), runner.module_failures);
+        try std.testing.expectEqual(@as(usize, 1), runner.failed_module_names.items.len);
+        try std.testing.expectEqualStrings("ref_null.wast.1.wasm", runner.failed_module_names.items[0]);
+        try std.testing.expect(runner.moduleFailureGateOk(&known_module_failures));
+        try std.testing.expect(!runner.moduleFailureGateOk(&.{}));
+    }
 }
