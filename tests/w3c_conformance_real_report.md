@@ -2,10 +2,10 @@
 
 - **Engine**: ZYGOS Multi-Tier WebAssembly Engine
 - **Official Spec Source**: WebAssembly/spec core testsuite (every `.wast.json` manifest in `tests/w3c_official_spec`)
-- **Total Spec Assertions Executed**: 19301
-- **Passed Assertions**: 19301
-- **Failed Assertions**: 0
-- **Skipped Assertions**: 731 (`text/.wat` format: 662; uninstantiated Wasm 3.0/`0x63`/`0x64` prerequisite modules: 47; unsupported ref/`v128` NaN JSON values: 22)
+- **Total Spec Assertions Executed**: 19338
+- **Passed Assertions**: 19326
+- **Failed Assertions**: 12
+- **Skipped Assertions**: 694 (`text/.wat` format: 662; uninstantiated Wasm 3.0/`0x63`/`0x64` prerequisite modules: 30; unsupported ref/`v128` NaN JSON values: 2)
 - **Unparsed Manifests**: 0
-- **Module Load/Instantiate Errors**: 9 (Wasm 3.0 typed-ref `0x63`/`0x64` / `module_definition` manifests)
-- **Conformance Rate (passed / executed)**: 100.00%
+- **Module Load/Instantiate Errors**: 1 (failed modules: ref_null.wast.1.wasm)
+- **Conformance Rate (passed / executed)**: 99.94%
