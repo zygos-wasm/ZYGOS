@@ -40,6 +40,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/phase22_domain_mastery_test.zig", .step_name = "phase22-test", .step_desc = "Run Phase 22 Absolute Domain Mastery tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/phase23_arena_conquest_test.zig", .step_name = "phase23-test", .step_desc = "Run Phase 23 WASI Network Ring Pool & WIT Recursive JIT tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/jit_fma_avx512_test.zig", .step_name = "fma-avx512-test", .step_desc = "Run FMA3 & AVX-512 Vectorization tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/popcnt_vpopcntdq_width_test.zig", .step_name = "popcnt-vpopcntdq-test", .step_desc = "Run VPOPCNTDQ popcnt width regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/llvm_tier3_bench.zig", .step_name = "llvm-tier3-test", .step_desc = "Run LLVM Tier 3 JIT Engine tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/component_binary_test.zig", .step_name = "component-binary-test", .step_desc = "Run Component Binary tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/jit_native_exec_test.zig", .step_name = "jit-exec-test", .step_desc = "Run JIT Native Exec tests", .install_bin = false, .in_test_step = true },
