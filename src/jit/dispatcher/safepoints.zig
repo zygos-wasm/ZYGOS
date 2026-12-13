@@ -427,6 +427,7 @@ pub fn invokeWithTraps(self: *JitDispatcher, store: *Store, func_idx: u32, args:
                     error.NullPointerDereference => error.NullPointerDereference,
                     error.EpochDeadlineExceeded => error.EpochDeadlineExceeded,
                     error.StackOverflow => error.StackOverflow,
+                    error.UnsupportedHostSignature => error.UnsupportedHostSignature,
                     else => error.MemoryOutOfBounds,
                 };
             }

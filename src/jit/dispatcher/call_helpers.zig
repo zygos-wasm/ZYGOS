@@ -77,6 +77,16 @@ pub fn invokeStoreFuncFromJit(
     return 0;
 }
 
+/// Heap reference types: their values are pointers into the GC
+/// heap. funcref/externref are NOT heap references — they are
+/// integer handles (a store address / an id) and stay served.
+fn isHeapRefType(t: types.ValType) bool {
+    return switch (t) {
+        .anyref, .eqref, .structref, .arrayref, .contref => true,
+        else => false,
+    };
+}
+
 /// The hand-written switch that invokeHostOrStoreFunc degrades to
 /// when no 346d trampoline serves a plain c_func target. It calls
 /// the target through a cast function pointer for the integer
@@ -99,11 +109,23 @@ pub fn invokeStoreFuncFromJit(
 /// instead of 333). v128 signatures belong to the generic route
 /// too, which refuses them with
 /// error.UnsupportedHostSignature without calling the target.
+/// The heap-reference refusal is the same point once more: a
+/// heap reference's raw word is a pointer into the GC heap, and
+/// handing it to a C target would create an untracked root and a
+/// forgery channel, so anyref-family signatures belong to the
+/// generic route too, which refuses them with the same named
+/// error — the two routes never disagree on a heap-reference
+/// shape. Handle references (funcref, externref) are NOT refused
+/// here: their raw word is an integer handle (a store address /
+/// an id), the switch's raw-word service is exactly their
+/// canonical form, and the generic route serves the same two
+/// types under the same contract.
 fn manualSwitchPlainCFunc(c_func: *const anyopaque, func_type: types.FuncType, arg0: i64, arg1: i64) ?i64 {
     for (func_type.params) |pt| {
         if (pt == .f32 or pt == .f64 or pt == .v128) return null;
+        if (isHeapRefType(pt)) return null;
     }
-    if (func_type.results.len == 1 and (func_type.results[0] == .f32 or func_type.results[0] == .f64 or func_type.results[0] == .v128)) return null;
+    if (func_type.results.len == 1 and (func_type.results[0] == .f32 or func_type.results[0] == .f64 or func_type.results[0] == .v128 or isHeapRefType(func_type.results[0]))) return null;
     const ret_is_i32 = func_type.results.len == 1 and func_type.results[0] == .i32;
     if (func_type.params.len == 0) {
         if (ret_is_i32) {
@@ -184,6 +206,12 @@ pub fn invokeHostOrStoreFunc(
                             return switch (h.type.results[0]) {
                                 .i32 => @as(i64, @as(i32, @bitCast(@as(u32, @truncate(raw_result))))),
                                 .i64 => @bitCast(raw_result),
+                                // A reference result is the raw handle
+                                // word the target returned in rax (the
+                                // opaque handle contract of the widened
+                                // trampoline class); the word is already
+                                // the canonical form the caller reads.
+                                .funcref, .externref => @bitCast(raw_result),
                                 .f32 => @intCast(@as(u32, @truncate(raw_result))),
                                 .f64 => @bitCast(raw_result),
                                 else => unreachable,

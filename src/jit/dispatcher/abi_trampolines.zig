@@ -12,14 +12,30 @@
 //! resolves the target pointer in Zig and passes it on every call, so
 //! a trampoline stays valid for the whole life of its store.
 //!
-//! The class served is the scalar class of the 346d study: a plain
-//! c_func host target (neither w3c nor FFI) with 0-8 parameters in
-//! {i32, i64, f32, f64} and 0-1 results in the same set, on x86_64.
-//! Anything outside the class gets no trampoline and the caller keeps
-//! the existing paths (the hand switch, then the generic Value
+//! The class served is the scalar class of the 346d study, widened
+//! by the funnel-widening front: a plain c_func host target (neither
+//! w3c nor FFI) with 0-8 parameters in {i32, i64, f32, f64, funcref,
+//! externref} and 0-1 results in the same set, on x86_64. Anything
+//! outside the class gets no trampoline and the caller keeps the
+//! existing paths (the hand switch, then the generic Value
 //! fallback). Generation failure (arena full, platform denies
 //! executable memory) degrades the same way: no trampoline, never a
 //! new error.
+//!
+//! Reference parameters and results travel as one raw word, exactly
+//! as on every other dispatcher bridge (see value_conv.zig): a
+//! funcref is its store address (>= 0) with -1 for null, and an
+//! externref is its id with -1 for null; address/id 0 is valid in
+//! both classes. The C side of the contract: the host function
+//! declares each reference parameter and result as an opaque
+//! integer handle of pointer width (e.g. int64_t). It may store
+//! the handle, compare it (including against -1 for null) and pass
+//! it back to the engine; it must never dereference it — the word
+//! is an engine-side address/id, not a pointer into host memory.
+//! Heap references (anyref and family) are NOT in the class: their
+//! raw word is a GC heap pointer, which in host hands would be an
+//! untracked root and a forgery channel, so every route refuses
+//! them by name instead.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -67,15 +83,19 @@ fn typeCode(t: ValType) ?u32 {
         .i64 => 2,
         .f32 => 3,
         .f64 => 4,
+        // Reference handles are general-purpose-class words: the
+        // emission for them is byte-identical to the i64 one.
+        .funcref => 5,
+        .externref => 6,
         else => null,
     };
 }
 
-/// Packs a signature of the scalar class into a cache key (3 bits per
+/// Packs a signature of the served class into a cache key (3 bits per
 /// parameter at offsets 0..24, 3 bits for the result at offset 24;
 /// code 0 means "absent"). Returns null for any signature outside the
-/// class: more than 8 parameters, a non-scalar parameter, more than
-/// one result, or a non-scalar result.
+/// class: more than 8 parameters, a parameter outside the class, more
+/// than one result, or a result outside the class.
 pub fn signatureKey(func_type: FuncType) ?u32 {
     if (func_type.params.len > 8) return null;
     if (func_type.results.len > 1) return null;
@@ -274,7 +294,7 @@ fn emitWin64(func_type: FuncType, e: *Emitter) void {
                 .f32 => emitLoadXmm(e, @intCast(i), false, disp8),
                 .f64 => emitLoadXmm(e, @intCast(i), true, disp8),
                 .i32 => emitLoadGp(e, gp_regs[i], false, disp8),
-                .i64 => emitLoadGp(e, gp_regs[i], true, disp8),
+                .i64, .funcref, .externref => emitLoadGp(e, gp_regs[i], true, disp8),
                 else => unreachable,
             }
         } else {
@@ -323,9 +343,9 @@ fn emitSysV(func_type: FuncType, e: *Emitter) void {
                     s += 1;
                 }
             },
-            .i32, .i64 => {
+            .i32, .i64, .funcref, .externref => {
                 if (g < 6) {
-                    emitLoadGp(e, gp_regs[g], pt == .i64, disp8);
+                    emitLoadGp(e, gp_regs[g], pt != .i32, disp8);
                     g += 1;
                 } else {
                     emitStackCopy(e, disp8, @intCast(8 * s));

@@ -7,12 +7,30 @@
 //! convention), which silently produced wrong results for every signature
 //! outside the JIT hand switch's subclass: the function received pointer
 //! truncations instead of its arguments and the caller got a pre-filled
-//! default result. This module is the correct generic route: scalar
-//! signatures are marshalled into the native-ABI descriptor consumed by
-//! the existing assembly stub (zygosAotInvokeNativeAbi,
-//! src/vm/traps_x86_64.S), and anything outside the scalar class is
-//! refused with error.UnsupportedHostSignature instead of being called
-//! with the wrong convention.
+//! default result. This module is the correct generic route:
+//! signatures of the supported class are marshalled into the
+//! native-ABI descriptor consumed by the existing assembly stub
+//! (zygosAotInvokeNativeAbi, src/vm/traps_x86_64.S), and anything
+//! outside the class is refused with error.UnsupportedHostSignature
+//! instead of being called with the wrong convention.
+//!
+//! The supported class is the scalar class (i32/i64/f32/f64) plus
+//! the two handle reference types, funcref and externref, as
+//! parameters and as the single result — the same class the 346d
+//! trampolines serve, so the compiled funnel and this generic route
+//! accept exactly the same signatures. A reference travels as one
+//! raw word, the canonical convention of value_conv.zig: a funcref
+//! is its store address (>= 0) with -1 for null, an externref is
+//! its id with -1 for null; address/id 0 is valid in both classes.
+//! The C side of the contract: the host function declares each
+//! reference parameter and result as an opaque integer handle of
+//! pointer width (e.g. int64_t). It may store the handle, compare
+//! it (including against -1 for null) and pass it back to the
+//! engine; it must never dereference it — the word is an
+//! engine-side address/id, not a pointer into host memory. Heap
+//! references (anyref and family) stay refused: their raw word is
+//! a GC heap pointer, which in host hands would be an untracked
+//! root and a forgery channel.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -60,12 +78,23 @@ fn isScalarType(t: types.ValType) bool {
     };
 }
 
-fn scalarBits(val: Value) u64 {
+/// The class this route serves: scalars plus the two handle
+/// reference types (see the module header for the contract).
+fn isSupportedType(t: types.ValType) bool {
+    return isScalarType(t) or t == .funcref or t == .externref;
+}
+
+fn valueBits(val: Value) u64 {
     return switch (val) {
         .i32 => |v| @as(u64, @as(u32, @bitCast(v))),
         .i64 => |v| @bitCast(v),
         .f32 => |v| @as(u64, @as(u32, @bitCast(v))),
         .f64 => |v| @bitCast(v),
+        // The raw-word convention of value_conv.zig, mirrored here
+        // so this module does not depend on the JIT dispatcher:
+        // the address/id itself, -1 (all ones) for null.
+        .funcref => |f| if (f) |addr| @as(u64, addr) else @bitCast(@as(i64, -1)),
+        .externref => |e| if (e) |id| @as(u64, id) else @bitCast(@as(i64, -1)),
         else => unreachable,
     };
 }
@@ -73,13 +102,15 @@ fn scalarBits(val: Value) u64 {
 /// Calls a plain C host function (raw `c_func`, neither w3c nor FFI) with
 /// its real C signature and writes the converted result into `results`.
 ///
-/// The supported class is: any number of scalar parameters
-/// (i32/i64/f32/f64) and zero or one scalar result, on x86_64 — the only
-/// architecture with the descriptor stub. Every other case (v128 or
-/// reference parameters, a non-scalar result, more than one result, or a
-/// non-x86_64 target) returns error.UnsupportedHostSignature and the
-/// function is NOT called: a named refusal instead of a wrong-convention
-/// call with a silently wrong result.
+/// The supported class is: any number of parameters of the scalar
+/// or handle-reference types (i32/i64/f32/f64/funcref/externref) and
+/// zero or one result of the same set, on x86_64 — the only
+/// architecture with the descriptor stub. Every other case (a v128
+/// or heap-reference parameter, a result outside the set, more than
+/// one result, or a non-x86_64 target) returns
+/// error.UnsupportedHostSignature and the function is NOT called: a
+/// named refusal instead of a wrong-convention call with a silently
+/// wrong result.
 pub fn callPlainCFunc(
     allocator: std.mem.Allocator,
     cf: *const anyopaque,
@@ -88,10 +119,10 @@ pub fn callPlainCFunc(
     results: []Value,
 ) WasmError!void {
     for (func_type.params) |pt| {
-        if (!isScalarType(pt)) return error.UnsupportedHostSignature;
+        if (!isSupportedType(pt)) return error.UnsupportedHostSignature;
     }
     if (func_type.results.len > 1) return error.UnsupportedHostSignature;
-    if (func_type.results.len == 1 and !isScalarType(func_type.results[0])) {
+    if (func_type.results.len == 1 and !isSupportedType(func_type.results[0])) {
         return error.UnsupportedHostSignature;
     }
     if (comptime builtin.cpu.arch != .x86_64) return error.UnsupportedHostSignature;
@@ -106,7 +137,7 @@ pub fn callPlainCFunc(
         // float-class one; positions past the fourth spill to the stack
         // in parameter order.
         for (args, func_type.params, 0..) |arg, pt, i| {
-            const bits = scalarBits(arg);
+            const bits = valueBits(arg);
             if (i < 4) {
                 if (pt == .f32 or pt == .f64) {
                     call_args.fp[i] = bits;
@@ -124,7 +155,7 @@ pub fn callPlainCFunc(
         var gp_idx: usize = 0;
         var fp_idx: usize = 0;
         for (args, func_type.params) |arg, pt| {
-            const bits = scalarBits(arg);
+            const bits = valueBits(arg);
             if (pt == .f32 or pt == .f64) {
                 if (fp_idx < 8) {
                     call_args.fp[fp_idx] = bits;
@@ -149,11 +180,17 @@ pub fn callPlainCFunc(
 
     if (func_type.results.len == 1) {
         const rt = func_type.results[0];
+        const raw_result: i64 = @bitCast(call_args.out_rax);
         const val: Value = switch (rt) {
             .i32 => .{ .i32 = @bitCast(@as(u32, @truncate(call_args.out_rax))) },
             .i64 => .{ .i64 = @bitCast(call_args.out_rax) },
             .f32 => .{ .f32 = @bitCast(@as(u32, @truncate(call_args.out_xmm0))) },
             .f64 => .{ .f64 = @bitCast(call_args.out_xmm0) },
+            // The inverse of the parameter arms, mirroring
+            // i64ToValue: -1 is null, anything else is the
+            // address/id itself.
+            .funcref => .{ .funcref = if (raw_result == -1) null else @truncate(@as(u64, @bitCast(raw_result))) },
+            .externref => .{ .externref = if (raw_result == -1) null else @truncate(@as(u64, @bitCast(raw_result))) },
             else => unreachable,
         };
         if (!val.getType().isSubtypeOf(rt)) return error.TypeMismatch;
