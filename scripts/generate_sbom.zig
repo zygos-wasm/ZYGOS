@@ -187,7 +187,7 @@ fn buildSpdxJson(
     var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(allocator);
 
-    try buf.appendSlice(allocator, "{\n  \"spdxVersion\": \"SPDX-2.3\",\n  \"dataLicense\": \"CC0-1.0\",\n  \"SPDXID\": \"SPDXRef-DOCUMENT\",\n  \"name\": \"ZYGOS-Runtime-SBOM\",\n  \"documentNamespace\": \"https://github.com/zygos-runtime/zygos/spdxdocs/zygos-");
+    try buf.appendSlice(allocator, "{\n  \"spdxVersion\": \"SPDX-2.3\",\n  \"dataLicense\": \"CC0-1.0\",\n  \"SPDXID\": \"SPDXRef-DOCUMENT\",\n  \"name\": \"ZYGOS-Runtime-SBOM\",\n  \"documentNamespace\": \"https://github.com/zygos-wasm/ZYGOS/spdxdocs/zygos-");
     try appendJsonEscaped(&buf, allocator, version);
     try buf.appendSlice(allocator, "\",\n  \"creationInfo\": {\n    \"created\": \"");
     try buf.appendSlice(allocator, timestamp);
@@ -206,7 +206,7 @@ fn buildSpdxJson(
         .{
             .name = "zygos-engine",
             .spdx_id = "SPDXRef-Package-ZygosEngine",
-            .download = "https://github.com/zygos-runtime/zygos",
+            .download = "https://github.com/zygos-wasm/ZYGOS",
             .description = "Deterministic, Sandboxed WebAssembly 3.0 & WASI 0.3 Engine",
             .purl_prefix = "pkg:generic/zygos@",
             .license = "Apache-2.0 WITH LLVM-exception",
@@ -214,7 +214,7 @@ fn buildSpdxJson(
         .{
             .name = "containerd-shim-zygos-v1",
             .spdx_id = "SPDXRef-Package-ContainerdShim",
-            .download = "https://github.com/zygos-runtime/zygos",
+            .download = "https://github.com/zygos-wasm/ZYGOS",
             .description = "CNCF Containerd Runtime v2 Shim for Kubernetes WebAssembly Workloads",
             .purl_prefix = "pkg:generic/containerd-shim-zygos-v1@",
             .license = "Apache-2.0 WITH LLVM-exception",
@@ -222,7 +222,7 @@ fn buildSpdxJson(
         .{
             .name = "zygos-c-api",
             .spdx_id = "SPDXRef-Package-CApi",
-            .download = "https://github.com/zygos-runtime/zygos",
+            .download = "https://github.com/zygos-wasm/ZYGOS",
             .description = "W3C wasm-c-api & Native C ABI Header bindings for ZYGOS",
             .purl_prefix = "pkg:generic/zygos-c-api@",
             .license = "Apache-2.0 WITH LLVM-exception",

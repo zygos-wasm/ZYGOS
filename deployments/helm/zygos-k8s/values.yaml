@@ -1,5 +1,5 @@
 image:
-  repository: ghcr.io/zygos-runtime/zygos-shim-installer
+  repository: ghcr.io/zygos-wasm/zygos-shim-installer
   pullPolicy: IfNotPresent
   tag: "0.1.0-dev"
 
