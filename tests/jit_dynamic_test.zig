@@ -783,8 +783,10 @@ const JitWasmHarness = struct {
     linker: zygos.Linker,
     inst: *zygos.Instance,
     disp: *zygos.jit.impl.JitDispatcher,
+    disp_allocator: ?std.mem.Allocator = null,
 
     fn initInPlace(self: *JitWasmHarness, allocator: std.mem.Allocator, wasm_bytes: []const u8) !void {
+        self.disp_allocator = null;
         self.mod = try zygos.parseAndValidate(allocator, wasm_bytes);
         errdefer self.mod.deinit();
         self.store = zygos.Store.init(allocator);
@@ -798,12 +800,31 @@ const JitWasmHarness = struct {
         self.disp.attachToStore(&self.store);
     }
 
+    fn initInPlaceWithPgo(self: *JitWasmHarness, allocator: std.mem.Allocator, wasm_bytes: []const u8) !void {
+        self.mod = try zygos.parseAndValidate(allocator, wasm_bytes);
+        errdefer self.mod.deinit();
+        self.store = zygos.Store.init(allocator);
+        errdefer self.store.deinit();
+        self.linker = zygos.Linker.init(allocator);
+        errdefer self.linker.deinit();
+        self.inst = try zygos.instantiate(allocator, &self.store, &self.mod, &self.linker);
+        errdefer self.inst.deinit();
+        self.store.active_instance = self.inst;
+        self.disp = try zygos.jit.impl.compileModuleJitWithPgo(allocator, &self.mod, false, true);
+        self.disp_allocator = allocator;
+        self.disp.attachToStore(&self.store);
+    }
+
     fn deinit(self: *JitWasmHarness) void {
         self.disp.detachFromStore(&self.store);
         self.inst.deinit();
         self.linker.deinit();
         self.store.deinit();
         self.mod.deinit();
+        if (self.disp_allocator) |alloc| {
+            self.disp.deinit();
+            alloc.destroy(self.disp);
+        }
     }
 };
 
@@ -1438,7 +1459,7 @@ test "PGO Dynamic Branch Instrumentation in JIT Tier 1/2" {
     };
 
     var h: JitWasmHarness = undefined;
-    try h.initInPlace(allocator, &branch_wasm);
+    try h.initInPlaceWithPgo(allocator, &branch_wasm);
     defer h.deinit();
     if (h.disp.jit_mem.interpreter_fallback) return;
 

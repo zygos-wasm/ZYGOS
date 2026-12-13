@@ -26,13 +26,13 @@ Workload: `bench(n)` decrement-and-branch loop (`local.get 0; i32.const 1; i32.s
 | **ZYGOS Pure Interpreter** | 5 (x15) | **125.222 ms** | `122.685–139.073 ms` (`16.388 ms`) | Med `122.142 ms` (`111.860–185.491 ms`) | Direct opcode branch dispatch loop (no fuel, no epoch) |
 | **ZYGOS Interpreter + Fuel** | 5 (x15) | **126.772 ms** | `124.755–134.607 ms` (`9.852 ms`) | Med `127.590 ms` (`114.032–169.828 ms`) | Dynamic fuel deduction per block |
 | **ZYGOS Interpreter + Epoch (10 ms)** | 5 (x15) | **122.836 ms** | `119.930–126.809 ms` (`6.879 ms`) | Med `121.120 ms` (`112.182–150.397 ms`) | Asynchronous epoch safepoint check |
-| **ZYGOS JIT (Tier-1 Baseline)** | 5 (x15) | **6.956 ms** | `6.810–7.183 ms` (`0.373 ms`) | Med `6.746 ms` (`6.025–16.734 ms`) | Native x86_64 codegen; currently emits inline `lock add` PGO branch counters (`src/jit/dispatcher/call_bridge.zig:629`, `src/jit/x86_64/emit_conv.zig:9-67`) |
-| **ZYGOS JIT (Tier-2 Optimizing)** | 5 (x15) | **6.032 ms** | `5.938–6.564 ms` (`0.626 ms`) | Med `5.943 ms` (`5.816–9.127 ms`) | SSA Tier-2 pass; still emits per-PC inline `lock add` PGO counter (`pgo_pc_only=true`) on every loop branch |
+| **ZYGOS JIT (Tier-1 Baseline)** | 5 (x15) | **6.956 ms** | `6.810–7.183 ms` (`0.373 ms`) | Med `6.746 ms` (`6.025–16.734 ms`) | Native x86_64 codegen; measured with inline `lock add` PGO branch counters enabled (opt-in since 2026-12-13, off by default) (`src/jit/dispatcher/call_bridge.zig:629`, `src/jit/x86_64/emit_conv.zig:9-67`) |
+| **ZYGOS JIT (Tier-2 Optimizing)** | 5 (x15) | **6.032 ms** | `5.938–6.564 ms` (`0.626 ms`) | Med `5.943 ms` (`5.816–9.127 ms`) | SSA Tier-2 pass; measured with the per-PC inline `lock add` PGO counter (`pgo_pc_only=true`) enabled on every loop branch (opt-in since 2026-12-13, off by default) |
 | **Wasmtime 46.0.1 (`wasmtime run --invoke`)** | 15 + 15 | **0.337 ms** marginal / 1M | CLI `1M`: `37.304–49.791 ms` (Med `42.283 ms`, spread `12.487 ms`) | CLI `100M`: `62.620–87.654 ms` (Med `75.602 ms`, spread `25.034 ms`) | `(75.602 - 42.283) / 99` marginal delta per 1M iterations |
 | **Native C (`zig cc -O3`, 1M reg loop)** | 1 (x15) | **0.240 ms** IQM | Min `0.225 ms` / Max `0.497 ms` | Med `0.229 ms` | Register countdown with compiler barrier preventing dead-loop deletion ([benchmarks/native_loop.c](benchmarks/native_loop.c)) |
 | **Native C (`zig cc -O3`, unconstrained)** | 1 (x15) | **0.000 ms** IQM | `0.000–0.000 ms` | Med `0.000 ms` | Clang `-O3` eliminates pure side-effect-free countdown loop at compile time |
 
-> **Historical note (`0.929 / 0.934 ms` -> `6.956 / 6.032 ms`):** Prior `2026-11-22` numbers (`0.929 ms` Tier-1 / `0.934 ms` Tier-2) were recorded before inline PGO atomic `lock add` branch instrumentation was unconditionally enabled during JIT emission in `call_bridge.zig`. That regression is documented in this file.
+> **Historical note (`0.929 / 0.934 ms` -> `6.956 / 6.032 ms`):** Prior `2026-11-22` numbers (`0.929 ms` Tier-1 / `0.934 ms` Tier-2) were recorded before inline PGO atomic `lock add` branch instrumentation was unconditionally enabled during JIT emission in `call_bridge.zig`. That regression is documented in this file. As of 2026-12-13 the counters sit behind a switch (`JitDispatcher.enable_pgo_branch_counters`, default off): an isolated on/off measurement on a branch-heavy 1M-iteration loop (AMD Ryzen 7 5800X3D, Windows, median of 7 repetitions) gave 12.81 ms with counters vs 2.07 ms without on Tier-1 and 11.82 ms vs 1.74 ms on Tier-2.
 
 ---
 
@@ -78,7 +78,7 @@ Measured across `n = 3` runs each (`heavy_cloud_disadvantage_bench.exe`, `sightg
 | `shootout-matrix(12x12)` (`--jit`, 1,000 iters) | 3 | Compile `0.020 ms` (`0.019–0.028`), Inst `34.70 us`, Exec **1,725.218 ms** (`1,701.001–1,771.371 ms`) | `1,725,217 ns/op` median, RSS `7,236 KB` (`7,232–7,284 KB`) |
 | `sightglass-adapter-bench` (JIT) | 3 | Startup **228.80 us** (`172.50–245.50 us`), Throughput **1,140,805 ops/sec** (`837,037–1,163,072`) | Measured footprint `30,440 bytes` |
 
-> **Sightglass mode clarification:** Previously published values (`70.708 ms` / `1,058.243 ms` / `1,069.560 ms`) came from running `sightglass-runner` in default interpreter mode (without `--jit`). Both interpreter and `--jit` modes are slower than ideal while PGO `lock add` instrumentation remains active inside JIT loops.
+> **Sightglass mode clarification:** Previously published values (`70.708 ms` / `1,058.243 ms` / `1,069.560 ms`) came from running `sightglass-runner` in default interpreter mode (without `--jit`). Both interpreter and `--jit` modes are slower than ideal while PGO `lock add` instrumentation is active inside JIT loops (opt-in since 2026-12-13; off by default).
 
 ---
 

@@ -459,7 +459,7 @@ test "Neuro-Symbolic JIT: Frontiers 1-3 auto PGO, real CPU throughput speedup, a
     defer inst.deinit();
     store.active_instance = inst;
 
-    const disp = try zygos.jit.compileModuleJit(alloc, &mod, false);
+    const disp = try zygos.jit.impl.compileModuleJitWithPgo(alloc, &mod, false, true);
     defer {
         disp.deinit();
         alloc.destroy(disp);

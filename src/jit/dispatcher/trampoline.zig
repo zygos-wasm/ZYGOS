@@ -106,7 +106,7 @@ pub const JitDispatcher = struct {
     pgo_profiler: PgoProfiler,
     /// Branch counter switch: when false, no tier receives the profiler,
     /// so no inline counters are emitted and no branch callback is set.
-    enable_pgo_branch_counters: bool = true,
+    enable_pgo_branch_counters: bool = false,
     neuro_policy: QuantizedGnnPolicy,
     policy_mutex: module_pkg.BlockingMutex = .{},
     func_telemetry: []bg_artifacts.FuncPerfTelemetry = &.{},

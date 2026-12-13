@@ -41,7 +41,7 @@ pub const compileModuleJitFromBinaryImage = cache_gc_hooks.compileModuleJitFromB
 pub fn compileModuleJitExt(allocator: std.mem.Allocator, mod: *const Module, constant_time: bool, tsan_enabled: bool) !*JitDispatcher {
     // The eager entry points compile with the dispatcher default for
     // branch counters (see JitDispatcher.enable_pgo_branch_counters).
-    return compileModuleJitImpl(allocator, mod, constant_time, tsan_enabled, true);
+    return compileModuleJitImpl(allocator, mod, constant_time, tsan_enabled, false);
 }
 
 /// Compiles an entire module with an explicit branch counter setting.
