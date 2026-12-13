@@ -98,6 +98,37 @@ jobs:
         with:
           version: 0.17.1
 
+      - name: Install Z3 SMT Solver (Ubuntu)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y z3 libz3-dev
+
+      - name: Install Z3 SMT Solver (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/Z3Prover/z3/releases/download/z3-4.13.0/z3-4.13.0-x64-win.zip" -OutFile "z3-win.zip"
+          Expand-Archive -Path "z3-win.zip" -DestinationPath "z3_win"
+          Remove-Item "z3-win.zip"
+
+      - name: Setup Lean 4 Prover (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain leanprover/lean4:v4.33.1
+          rm -f elan-init.sh
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+
+      - name: Setup Lean 4 Prover (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain leanprover/lean4:v4.33.1
+          rm -f elan-init.sh
+          echo "$(cygpath -w "$HOME/.elan/bin")" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+
       - name: Run Full ZYGOS Test Suite
         run: zig build test --summary all
 
