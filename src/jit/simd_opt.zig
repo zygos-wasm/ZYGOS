@@ -405,15 +405,44 @@ pub fn performFmaSuperOptimization(cfg: anytype) usize {
 
 /// Runs full SIMD optimization pipeline: FMA3 fusion, AVX-512 VPTERNLOGD/VPOPCNTDQ lowering, and lane specialization.
 pub fn optimizeSimdCfg(cfg: anytype) usize {
+    return optimizeSimdCfgWithGate(cfg, null);
+}
+
+/// Gate-parameterized variant of optimizeSimdCfg: a non-null
+/// `vpopcntdq_available` replaces the host CPU probe for the
+/// VPOPCNTDQ lowering, so tests can drive that lowering on hosts
+/// without AVX512-VPOPCNTDQ. Production passes null and probes.
+pub fn optimizeSimdCfgWithGate(cfg: anytype, vpopcntdq_available: ?bool) usize {
     var total: usize = 0;
     total += performFmaSuperOptimization(cfg);
-    total += performAvx512Vectorization(cfg);
+    total += performAvx512VectorizationWithGate(cfg, vpopcntdq_available);
     total += specializeVectorLanes(cfg);
     return total;
 }
 
+/// Operand width a scalar popcnt records in `extra` when it is
+/// lowered to AVX512-VPOPCNTDQ, or null for any other opcode. The
+/// instruction selector derives the emitted operand size from
+/// `extra` (64 -> 64, anything else -> 32), so the lowering must
+/// record the source width: without it, an i64 popcnt silently
+/// counts only the low 32 bits of its operand.
+pub fn popcntVpopcntdqWidth(op: IrOpcode) ?u64 {
+    return switch (op) {
+        .i32_popcnt => 32,
+        .i64_popcnt => 64,
+        else => null,
+    };
+}
+
 /// Advanced AVX-512 Vectorization lowering pass (VPPOPCNTDQ, VPTERNLOGD).
 pub fn performAvx512Vectorization(cfg: anytype) usize {
+    return performAvx512VectorizationWithGate(cfg, null);
+}
+
+/// Gate-parameterized variant of performAvx512Vectorization: a
+/// non-null `vpopcntdq_available` replaces the host CPU probe for
+/// the popcnt lowering (see optimizeSimdCfgWithGate).
+pub fn performAvx512VectorizationWithGate(cfg: anytype, vpopcntdq_available: ?bool) usize {
     var vectorized_count: usize = 0;
 
     for (cfg.blocks.items) |*block| {
@@ -467,8 +496,9 @@ pub fn performAvx512Vectorization(cfg: anytype) usize {
             }
 
             // 2. Vector Population Count lowering to VPOPCNTDQ
-            if (instr.op == .i32_popcnt or instr.op == .i64_popcnt) {
-                if (isAvx512VpopcntdqAvailable()) {
+            if (popcntVpopcntdqWidth(instr.op)) |width| {
+                if (vpopcntdq_available orelse isAvx512VpopcntdqAvailable()) {
+                    instr.extra = width;
                     instr.op = .avx512_vpopcntdq;
                     vectorized_count += 1;
                 }
