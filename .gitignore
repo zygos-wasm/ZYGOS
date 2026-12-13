@@ -40,7 +40,6 @@ obj/
 __pycache__/
 
 # Internal working documents (kept locally, not part of the public repo)
-
 /implementation_plan.md
 /zygos_advanced_optimization_master_plan.md
 /docs/CRUZAMENTO-PASSOS-AMBICOES.md

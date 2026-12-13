@@ -89,11 +89,11 @@ install success
       +- options (reused)
       +- options (reused)
 
-C:\Users\build\.config\development-ide\scratch\zwasm\zig-out\bin\zygos.dll: 2039808 bytes | 1.945 MiB | 2.04 MB
-C:\Users\build\.config\development-ide\scratch\zwasm\zig-out\bin\zygos.exe: 5744128 bytes | 5.478 MiB | 5.744 MB
-C:\Users\build\.config\development-ide\scratch\zwasm\zig-out\lib\zygos_static.lib: 10322348 bytes | 9.844 MiB | 10.322 MB
-C:\Users\build\.config\development-ide\scratch\zwasm\zig-out\lib\zygos.lib: 20284 bytes | 0.019 MiB | 0.02 MB
-C:\Users\build\.config\development-ide\scratch\zwasm\zig-out\bin\zygos_freestanding.wasm: 16852 bytes | 0.016 MiB | 0.017 MB
+zig-out\bin\zygos.dll: 2039808 bytes | 1.945 MiB | 2.04 MB
+zig-out\bin\zygos.exe: 5744128 bytes | 5.478 MiB | 5.744 MB
+zig-out\lib\zygos_static.lib: 10322348 bytes | 9.844 MiB | 10.322 MB
+zig-out\lib\zygos.lib: 20284 bytes | 0.019 MiB | 0.02 MB
+zig-out\bin\zygos_freestanding.wasm: 16852 bytes | 0.016 MiB | 0.017 MB
 
 === WASI P1, DLPACK & W3C MANIFEST VERIFICATION ===
 wasi_snapshot_preview1_syscalls=18
