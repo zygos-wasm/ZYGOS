@@ -56,6 +56,7 @@ comptime {
     _ = @import("pkey_regression_test.zig");
     _ = @import("memarg_regression_test.zig");
     _ = @import("instantiate_order_regression_test.zig");
+    _ = @import("segment_const_expr_test.zig");
     _ = @import("ref_func_jit_test.zig");
     _ = @import("plain_cfunc_invoke_test.zig");
     _ = @import("direct_abi_trampoline_test.zig");
