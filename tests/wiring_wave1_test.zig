@@ -90,11 +90,18 @@ fn sleepMs(ms: u32) void {
         };
         kernel32.Sleep(ms);
     } else {
-        var ts = std.posix.timespec{
-            .tv_sec = @intCast(ms / 1000),
-            .tv_nsec = @intCast((ms % 1000) * 1_000_000),
-        };
-        _ = std.posix.nanosleep(&ts, null);
+        // In this Zig version std.posix has no nanosleep, and the C
+        // timespec layout differs per target: Linux names the fields
+        // `sec`/`nsec`, the other POSIX targets use `tv_sec`/`tv_nsec`.
+        // Call the C nanosleep with the same duration in the layout of
+        // the target.
+        var ts: std.c.timespec = undefined;
+        if (@import("builtin").os.tag == .linux) {
+            ts = .{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) };
+        } else {
+            ts = .{ .tv_sec = @intCast(ms / 1000), .tv_nsec = @intCast((ms % 1000) * 1_000_000) };
+        }
+        _ = std.c.nanosleep(&ts, null);
     }
 }
 
