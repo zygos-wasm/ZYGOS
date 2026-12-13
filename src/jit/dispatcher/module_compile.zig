@@ -39,6 +39,19 @@ pub const BinaryImageJitResult = cache_gc_hooks.BinaryImageJitResult;
 pub const compileModuleJitFromBinaryImage = cache_gc_hooks.compileModuleJitFromBinaryImage;
 
 pub fn compileModuleJitExt(allocator: std.mem.Allocator, mod: *const Module, constant_time: bool, tsan_enabled: bool) !*JitDispatcher {
+    // The eager entry points compile with the dispatcher default for
+    // branch counters (see JitDispatcher.enable_pgo_branch_counters).
+    return compileModuleJitImpl(allocator, mod, constant_time, tsan_enabled, true);
+}
+
+/// Compiles an entire module with an explicit branch counter setting.
+/// The returned dispatcher's enable_pgo_branch_counters field carries
+/// the same setting, so later compiles through it stay consistent.
+pub fn compileModuleJitWithPgo(allocator: std.mem.Allocator, mod: *const Module, constant_time: bool, pgo_branch_counters: bool) !*JitDispatcher {
+    return compileModuleJitImpl(allocator, mod, constant_time, false, pgo_branch_counters);
+}
+
+fn compileModuleJitImpl(allocator: std.mem.Allocator, mod: *const Module, constant_time: bool, tsan_enabled: bool, pgo_branch_counters: bool) !*JitDispatcher {
     var total_code = ArrayList(u8).init(allocator);
     defer total_code.deinit();
 
@@ -128,7 +141,7 @@ pub fn compileModuleJitExt(allocator: std.mem.Allocator, mod: *const Module, con
         const is_mem64 = if (mod.memories.len > 0) mod.memories[0].limits.is_64 else false;
         var osr_entries: ?[]osr_mod.OsrEntry = null;
         errdefer if (osr_entries) |oe| bg_artifacts.freeOsrEntriesSlice(allocator, oe);
-        const compile_result = compileFunctionJitFull(allocator, func_type, code, imported_funcs, func_idx, .baseline, is_mem64, mod, constant_time, tsan_enabled, total_ic_count, .{ .pgo = &mod_pgo }, &osr_entries) catch continue;
+        const compile_result = compileFunctionJitFull(allocator, func_type, code, imported_funcs, func_idx, .baseline, is_mem64, mod, constant_time, tsan_enabled, total_ic_count, .{ .pgo = if (pgo_branch_counters) &mod_pgo else null }, &osr_entries) catch continue;
 
         const ic_offset = total_ic_count;
         total_ic_count += compile_result.call_indirect_count;
@@ -228,6 +241,7 @@ pub fn compileModuleJitExt(allocator: std.mem.Allocator, mod: *const Module, con
 
         const dispatcher = try allocator.create(JitDispatcher);
         dispatcher.* = JitDispatcher.init(allocator, jit_mem);
+        dispatcher.enable_pgo_branch_counters = pgo_branch_counters;
         dispatcher.pgo_profiler.deinit();
         dispatcher.pgo_profiler = mod_pgo;
         mod_pgo_owned = false;
@@ -269,6 +283,7 @@ pub fn compileModuleJitExt(allocator: std.mem.Allocator, mod: *const Module, con
         allocator.destroy(dispatcher);
     };
     dispatcher.* = JitDispatcher.init(allocator, jit_mem);
+    dispatcher.enable_pgo_branch_counters = pgo_branch_counters;
     dispatcher.pgo_profiler.deinit();
     dispatcher.pgo_profiler = mod_pgo;
     mod_pgo_owned = false;

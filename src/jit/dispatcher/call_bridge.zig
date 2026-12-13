@@ -661,3 +661,4 @@ pub const compileModuleJitLazyExt = module_compile.compileModuleJitLazyExt;
 pub const BinaryImageJitResult = module_compile.BinaryImageJitResult;
 pub const compileModuleJitFromBinaryImage = module_compile.compileModuleJitFromBinaryImage;
 pub const compileModuleJitExt = module_compile.compileModuleJitExt;
+pub const compileModuleJitWithPgo = module_compile.compileModuleJitWithPgo;

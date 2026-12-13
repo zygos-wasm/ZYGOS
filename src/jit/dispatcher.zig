@@ -65,6 +65,7 @@ pub const compileFunctionJitWithIcOffsetExt = call_bridge.compileFunctionJitWith
 pub const compileFunctionJitWithNeuro = call_bridge.compileFunctionJitWithNeuro;
 pub const compileModuleJit = call_bridge.compileModuleJit;
 pub const compileModuleJitExt = call_bridge.compileModuleJitExt;
+pub const compileModuleJitWithPgo = call_bridge.compileModuleJitWithPgo;
 
 pub const HotnessProfiler = @import("profiler.zig").HotnessProfiler;
 pub const freeDeoptMetadata = disp_osr.freeDeoptMetadata;

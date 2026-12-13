@@ -248,7 +248,7 @@ pub const HotPatchEngine = struct {
                 dispatcher.bg_constant_time,
                 dispatcher.bg_tsan_enabled,
                 0,
-                .{ .pgo = &dispatcher.pgo_profiler },
+                .{ .pgo = if (dispatcher.enable_pgo_branch_counters) &dispatcher.pgo_profiler else null },
                 null,
             );
             compiled_list[compiled_count] = res;

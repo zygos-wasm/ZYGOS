@@ -104,6 +104,9 @@ pub const JitDispatcher = struct {
     bridge_mutex: module_pkg.BlockingMutex = .{},
     pic_lock: module_pkg.BlockingMutex = .{},
     pgo_profiler: PgoProfiler,
+    /// Branch counter switch: when false, no tier receives the profiler,
+    /// so no inline counters are emitted and no branch callback is set.
+    enable_pgo_branch_counters: bool = true,
     neuro_policy: QuantizedGnnPolicy,
     policy_mutex: module_pkg.BlockingMutex = .{},
     func_telemetry: []bg_artifacts.FuncPerfTelemetry = &.{},
@@ -248,7 +251,7 @@ pub const JitDispatcher = struct {
             store_tsan,
             ic_index_offset,
             .{
-                .pgo = &self.pgo_profiler,
+                .pgo = if (self.enable_pgo_branch_counters) &self.pgo_profiler else null,
                 .policy = &self.neuro_policy,
                 .policy_mutex = &self.policy_mutex,
                 .verify_z3_passes = z3_verify,
@@ -480,7 +483,7 @@ pub const JitDispatcher = struct {
             store.tsan_enabled,
             ic_index_offset,
             .{
-                .pgo = &self.pgo_profiler,
+                .pgo = if (self.enable_pgo_branch_counters) &self.pgo_profiler else null,
                 .policy = &self.neuro_policy,
                 .policy_mutex = &self.policy_mutex,
                 .verify_z3_passes = z3_verify,
@@ -685,7 +688,7 @@ pub const JitDispatcher = struct {
         self.unlock();
         store.jit_dispatcher = self;
         store.osr_callback = Trampoline.osrCallback;
-        store.pgo_branch_callback = Trampoline.pgoBranchCallback;
+        store.pgo_branch_callback = if (self.enable_pgo_branch_counters) Trampoline.pgoBranchCallback else null;
 
         if (self.inline_cache_entries.len > 0) {
             if (store.jit_inline_caches == null or store.jit_inline_caches_len < self.inline_cache_entries.len) {
