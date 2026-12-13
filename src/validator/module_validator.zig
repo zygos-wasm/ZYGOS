@@ -484,13 +484,14 @@ pub fn validateExports(allocator: std.mem.Allocator, mod: *const Module) WasmErr
 
 pub fn validateDatas(allocator: std.mem.Allocator, mod: *const Module) WasmError!void {
     const counts = countModuleIndices(mod);
-    const imported_globals = countImportedGlobals(mod);
     for (mod.datas) |d| {
         if (!d.passive) {
             if (d.memory_index >= counts.mems) return error.InvalidMemoryAccess;
             const mem_type = try getMemoryType(mod, d.memory_index);
             const expected_offset_vt: ValType = if (mem_type.limits.is_64) .i64 else .i32;
-            try validateConstExpr(allocator, mod, d.offset_expr, expected_offset_vt, imported_globals);
+            // Segment offsets are validated in the full module context
+            // (spec 3.0): any immutable global, imported or defined.
+            try validateConstExpr(allocator, mod, d.offset_expr, expected_offset_vt, counts.globals);
         }
     }
 }
@@ -510,7 +511,6 @@ fn getTableMetaByIdx(mod: *const Module, idx: u32) ?struct { rt: types.RefType, 
 
 pub fn validateElements(allocator: std.mem.Allocator, mod: *const Module) WasmError!void {
     const counts = countModuleIndices(mod);
-    const imported_globals = countImportedGlobals(mod);
     for (mod.elements) |el| {
         const el_meta = if (el.init_exprs.len == 0 and el.ref_meta.kind == .unspecified)
             types.RefMeta{ .nullable = false, .kind = .abs_func }
@@ -525,11 +525,13 @@ pub fn validateElements(allocator: std.mem.Allocator, mod: *const Module) WasmEr
             if (!types.isValTypeSubtype(el.ref_type.toValType(), el_meta, tbl.rt.toValType(), tbl.meta, mod.types, mod.types)) {
                 return error.TypeMismatch;
             }
-            try validateConstExpr(allocator, mod, el.offset_expr, .i32, imported_globals);
+            // Element offsets and items share the data segments'
+            // full-context rule (spec 3.0).
+            try validateConstExpr(allocator, mod, el.offset_expr, .i32, counts.globals);
         }
         if (el.init_exprs.len > 0) {
             for (el.init_exprs) |expr| {
-                try validateConstExprEx(allocator, mod, expr, el.ref_type.toValType(), el_meta, imported_globals);
+                try validateConstExprEx(allocator, mod, expr, el.ref_type.toValType(), el_meta, counts.globals);
             }
         } else if (el.ref_type != .funcref) {
             return error.TypeMismatch;
