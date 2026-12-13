@@ -58,11 +58,11 @@ comptime {
     _ = @import("instantiate_order_regression_test.zig");
     _ = @import("ref_func_jit_test.zig");
     _ = @import("plain_cfunc_invoke_test.zig");
-_ = @import("direct_abi_trampoline_test.zig");
-_ = @import("host_stubs_float_switch_test.zig");
-_ = @import("funcref_conv_bridge_test.zig");
-_ = @import("ref_null_family_jit_test.zig");
-_ = @import("ref_eq_jit_test.zig");
+    _ = @import("direct_abi_trampoline_test.zig");
+    _ = @import("host_stubs_float_switch_test.zig");
+    _ = @import("funcref_conv_bridge_test.zig");
+    _ = @import("ref_null_family_jit_test.zig");
+    _ = @import("ref_eq_jit_test.zig");
     _ = @import("dwarf_test.zig");
     _ = @import("gdb_server_test.zig");
     _ = @import("gdb_test.zig");

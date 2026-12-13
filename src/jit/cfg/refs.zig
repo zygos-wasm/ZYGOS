@@ -205,7 +205,7 @@ fn classifyDef(cfg: *const ControlFlowGraph, func_type: FuncType, code: FuncBody
         .ref_null => {
             // The class tag travels in extra (see emitRefNull).
             if (ins.extra > 0xFF) return null;
-            return kindOfValType(@as(types.ValType, @enumFromInt(@as(u8, @intCast(ins.extra)))));
+            return kindOfValType(@as(types.ValType, @fromBackingInt(@intCast(@as(u8, @intCast(ins.extra))))));
         },
         // ref.func and table.get produce funcrefs by construction
         // (the builder itself types table.get results as funcref).
@@ -342,7 +342,7 @@ pub fn emitRefNull(
         .op = .ref_null,
         .dst = .{ .vreg = dst },
         .src1 = .{ .imm_i64 = kind.null_raw },
-        .extra = @intFromEnum(kind.val_type),
+        .extra = @backingInt(kind.val_type),
     });
     try cfg.setVregType(dst, kind.val_type);
     try vstack.append(dst);
@@ -538,7 +538,7 @@ fn eqClassOfDef(cfg: *const ControlFlowGraph, func_type: FuncType, code: FuncBod
         .ref_null => {
             // The class tag travels in extra (see emitRefNull).
             if (ins.extra > 0xFF) return null;
-            return eqClassOfNull(@as(types.ValType, @enumFromInt(@as(u8, @intCast(ins.extra)))));
+            return eqClassOfNull(@as(types.ValType, @fromBackingInt(@intCast(@as(u8, @intCast(ins.extra))))));
         },
         // ref.func and table.get produce funcrefs, which the
         // validator keeps out of ref.eq entirely.
