@@ -8,27 +8,25 @@ This document outlines our security policies, how to report vulnerabilities, and
 
 ## Supported Versions
 
-Only the latest stable release and major active development releases receive security updates.
+ZYGOS is pre-1.0 and has no stable release yet. Security fixes are applied to the current development state.
 
 | Version | Supported |
 | ------- | --------- |
-| v1.0.x  | ✅ Yes     |
-| < v1.0  | ❌ No      |
+| main (pre-1.0 development) | ✅ Yes     |
 
 ## Reporting a Vulnerability
 
 If you discover a security vulnerability in ZYGOS, please **do not report it via public GitHub issues**. Instead, follow our responsible disclosure process to protect users of the runtime:
 
-1. **Email Reports**: Send a detailed description of the vulnerability, including a Proof of Concept (PoC) and instructions to reproduce, to **security@zygos.org**.
-2. **PGP Encryption**: If desired, you can request our PGP public key to encrypt the report.
-3. **Response Time**: We will acknowledge receipt of your report within **24 hours** and provide a status update and remediation plan within **3 business days**.
+1. **Private report**: Open a private vulnerability report through GitHub: [Report a vulnerability](https://github.com/zygos-wasm/ZYGOS/security/advisories/new). Include a detailed description of the vulnerability, a Proof of Concept (PoC) and instructions to reproduce.
+2. **Response**: We will acknowledge your report as soon as we can, and work with you on validation and a fix before any public disclosure.
 
 ## Responsible Disclosure Process
 
 Once a vulnerability is reported:
 1. **Validation**: The ZYGOS maintainers will validate the vulnerability in a private security fork.
 2. **Mitigation**: We will develop a security patch.
-3. **Coordination**: We will coordinate with affected parties/integrators (e.g. the Nub plugin system) to ensure they can apply the update before public disclosure.
+3. **Coordination**: We will coordinate with affected parties and integrators to ensure they can apply the update before public disclosure.
 4. **Disclosure & CVE**: We will publish a Security Advisory, request a CVE identifier, publish the fix, and release a new patched version. The process will generally complete within **30 to 90 days** from the initial report.
 
 ## Sandboxing Guarantees
