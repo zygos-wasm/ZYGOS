@@ -1,4 +1,4 @@
-name: ZYGOS Enterprise Release & SLSA 3 Supply Chain
+name: ZYGOS Enterprise Release & SLSA Build Provenance
 
 on:
   push:
@@ -144,7 +144,7 @@ jobs:
             fi
           done
 
-      - name: Attest Build Provenance (SLSA 3)
+      - name: Attest Build Provenance (SLSA Build Level 2)
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: |
