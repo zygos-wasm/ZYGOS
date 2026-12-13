@@ -1,4 +1,4 @@
-FROM gcr.io/oss-fuzz-base/base-builder
+FROM gcr.io/oss-fuzz-base/base-builder:ubuntu-24-04
 ARG ZIG_VERSION=0.17.1
 ARG ZIG_SHA256=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
 RUN apt-get update && apt-get install -y --no-install-recommends curl xz-utils zip && rm -rf /var/lib/apt/lists/*

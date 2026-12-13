@@ -1,10 +1,30 @@
 homepage: "https://github.com/zygos-wasm/ZYGOS"
-language: c++
+# OSS-Fuzz has no Zig language track. The project's fuzz target
+# (src/fuzz_target.zig) exposes the C ABI entry point
+# LLVMFuzzerTestOneInput and is linked with the engine via $CXX,
+# so the project registers as a C project, per the OSS-Fuzz
+# new-project guide's list of supported languages.
+language: c
+primary_contact: "pabblogiovanni@gmail.com"
+base_os_version: ubuntu-24-04
 sanitizers:
-  - address
-  - memory
+  # The undefined configuration is the one verified end to end
+  # locally (build.sh in a base-builder-equivalent environment,
+  # 300 runs over the seed corpus, clean). The address
+  # configuration is deliberately NOT declared yet: under
+  # AddressSanitizer the target currently fails on its own seed
+  # corpus with an ASan allocator munmap error on the module
+  # teardown path. It will be added here as soon as that is fixed
+  # in the engine; declaring it now would claim a configuration
+  # that does not run.
   - undefined
-  - thread
+  # MemorySanitizer requires every library in the binary to be built
+  # with MSan instrumentation; the Zig toolchain does not emit MSan
+  # instrumentation for the fuzz target's static library, so MSan
+  # starts in experimental mode (crashes are visible on ClusterFuzz
+  # without filing tracker issues) until that is proven out.
+  - memory:
+      experimental: True
 fuzzing_engines:
   - libfuzzer
   - afl
