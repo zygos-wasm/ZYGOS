@@ -1,0 +1,42 @@
+name: Continuous Fuzzing & Sanitizers
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  schedule:
+    - cron: '0 2 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: OSS-Fuzz Integration & Memory Sanitizers
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
+      - name: Run Google OSS-Fuzz Integration Suite
+        run: zig build fuzz-targets-test --summary all
+
+      - name: Run Fuzz Regression Replay Suite
+        run: zig build fuzz-replay-test --summary all
+
+      - name: Generate and Verify Fuzzing Seed Corpus
+        run: |
+          zig run fuzz/corpus/generate_seeds.zig
+          test -s fuzz/corpus/fuzz_decoder/seed_minimal.wasm
+          test -s fuzz/corpus/fuzz_decoder/seed_add.wasm
+          test -s fuzz/corpus/fuzz_jit_diff/seed_add.wasm
+          test -s fuzz/corpus/fuzz_wasi/seed_start.wasm
+          test -s fuzz/corpus/fuzz_component/seed_component.wasm

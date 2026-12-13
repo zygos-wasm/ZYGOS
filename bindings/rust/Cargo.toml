@@ -1,0 +1,9 @@
+[package]
+name = "zygos-sys"
+version = "0.1.0"
+edition = "2021"
+authors = ["ZYGOS Core Team"]
+description = "Rust bindings for the ZYGOS WebAssembly Runtime"
+build = "build.rs"
+
+[dependencies]

@@ -1,0 +1,54 @@
+.zig-cache/
+zig-out/
+z3_win/
+z3_arm64/
+wasmtime/
+scratch/
+*.tmp
+*.log
+*.bin
+z3.exe
+libz3.dll
+
+# --- Auditoria externa (Muse) 2026-12-08: exclusoes do primeiro commit ---
+# Copia embutida de terceiro / referencia (nao e codigo do Zygos)
+/clojurewasm_zwasm/
+# Temporarios e saidas acidentais de compilacao
+/tmp/
+-Dtarget=*/
+# Subdiretorios de cache do Zig que vazaram para a raiz do projeto
+/h/
+/o/
+/z/
+# Builds Rust
+target/
+# Binarios gerados (todas as pastas)
+*.dll
+*.pdb
+*.o
+*.obj
+*.exe
+*.lib
+*.a
+*.so
+*.dylib
+
+# Build outputs and backup files (not tracked)
+*.bak
+bin/
+obj/
+__pycache__/
+
+# Internal working documents (kept locally, not part of the public repo)
+
+/implementation_plan.md
+/zygos_advanced_optimization_master_plan.md
+/docs/CRUZAMENTO-PASSOS-AMBICOES.md
+/docs/ONDA_*.md
+/docs/REGISTRO-AMBICOES.md
+/docs/ZIG_0_17_MIGRATION_REFERENCE.md
+/docs/ZYGOS_AUDIT_REMAINING_ISSUES.md
+/docs/ZYGOS_HORIZONS_ROADMAP.md
+/docs/ZYGOS_POST_BOOST_EXECUTION_PLAN.md
+/docs/ZYGOS_VS_WASMTIME_BENCHMARKS.md
+/rfcs/0001-zygos-bytecode-alliance-inclusion.md

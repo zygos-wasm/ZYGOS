@@ -1,0 +1,136 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "ZYGOS-Runtime-SBOM",
+  "documentNamespace": "https://github.com/zygos-runtime/zygos/spdxdocs/zygos-0.1.0-dev",
+  "creationInfo": {
+    "created": "2026-11-25T19:15:28Z",
+    "creators": [
+      "Tool: ZYGOS SBOM Generator 1.0",
+      "Organization: ZYGOS Runtime Project (security@zygos.io)"
+    ]
+  },
+  "packages": [
+    {
+      "name": "zygos-engine",
+      "SPDXID": "SPDXRef-Package-ZygosEngine",
+      "versionInfo": "0.1.0-dev",
+      "downloadLocation": "https://github.com/zygos-runtime/zygos",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0 WITH LLVM-exception",
+      "licenseDeclared": "Apache-2.0 WITH LLVM-exception",
+      "copyrightText": "Copyright (c) 2026 ZYGOS Contributors",
+      "description": "Deterministic, Sandboxed WebAssembly 3.0 & WASI 0.3 Engine",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:generic/zygos@0.1.0-dev"
+        }
+      ]
+    },
+    {
+      "name": "containerd-shim-zygos-v1",
+      "SPDXID": "SPDXRef-Package-ContainerdShim",
+      "versionInfo": "0.1.0-dev",
+      "downloadLocation": "https://github.com/zygos-runtime/zygos",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0 WITH LLVM-exception",
+      "licenseDeclared": "Apache-2.0 WITH LLVM-exception",
+      "copyrightText": "Copyright (c) 2026 ZYGOS Contributors",
+      "description": "CNCF Containerd Runtime v2 Shim for Kubernetes WebAssembly Workloads",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:generic/containerd-shim-zygos-v1@0.1.0-dev"
+        }
+      ]
+    },
+    {
+      "name": "zygos-c-api",
+      "SPDXID": "SPDXRef-Package-CApi",
+      "versionInfo": "0.1.0-dev",
+      "downloadLocation": "https://github.com/zygos-runtime/zygos",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0 WITH LLVM-exception",
+      "licenseDeclared": "Apache-2.0 WITH LLVM-exception",
+      "copyrightText": "Copyright (c) 2026 ZYGOS Contributors",
+      "description": "W3C wasm-c-api & Native C ABI Header bindings for ZYGOS",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:generic/zygos-c-api@0.1.0-dev"
+        }
+      ]
+    },
+    {
+      "name": "zygos-rs",
+      "SPDXID": "SPDXRef-Package-ZygosRs",
+      "versionInfo": "0.1.0-dev",
+      "downloadLocation": "https://crates.io/crates/zygos-rs",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0 WITH LLVM-exception",
+      "licenseDeclared": "Apache-2.0 WITH LLVM-exception",
+      "copyrightText": "Copyright (c) 2026 ZYGOS Contributors",
+      "description": "Memory-safe Rust Crate bindings for ZYGOS WebAssembly Engine",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/zygos-rs@0.1.0-dev"
+        }
+      ]
+    },
+    {
+      "name": "Zygos.NET",
+      "SPDXID": "SPDXRef-Package-ZygosNet",
+      "versionInfo": "0.1.0-dev",
+      "downloadLocation": "https://www.nuget.org/packages/Zygos.NET",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0 WITH LLVM-exception",
+      "licenseDeclared": "Apache-2.0 WITH LLVM-exception",
+      "copyrightText": "Copyright (c) 2026 ZYGOS Contributors",
+      "description": "Enterprise .NET 8 / C# bindings for ZYGOS WebAssembly Engine",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:nuget/Zygos.NET@0.1.0-dev"
+        }
+      ]
+    }
+  ],
+  "files": [
+
+  ],
+  "relationships": [
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-ZygosEngine"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ContainerdShim",
+      "relationshipType": "DEPENDENCY_OF",
+      "relatedSpdxElement": "SPDXRef-Package-ZygosEngine"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-CApi",
+      "relationshipType": "DEPENDENCY_OF",
+      "relatedSpdxElement": "SPDXRef-Package-ZygosEngine"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ZygosRs",
+      "relationshipType": "DEPENDENCY_OF",
+      "relatedSpdxElement": "SPDXRef-Package-CApi"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ZygosNet",
+      "relationshipType": "DEPENDENCY_OF",
+      "relatedSpdxElement": "SPDXRef-Package-CApi"
+    }
+  ]
+}

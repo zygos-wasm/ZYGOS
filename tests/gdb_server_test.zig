@@ -1,0 +1,1030 @@
+const std = @import("std");
+const builtin = @import("builtin");
+const zygos = @import("zygos");
+const gdb = zygos.gdb;
+
+const WinSockAddr = extern struct {
+    family: u16,
+    port: u16,
+    addr: u32,
+    zero: [8]u8,
+};
+
+const winsock = if (builtin.os.tag == .windows) struct {
+    extern "ws2_32" fn socket(af: i32, tp: i32, proto: i32) callconv(.winapi) usize;
+    extern "ws2_32" fn connect(s: usize, addr: *const anyopaque, addrlen: i32) callconv(.winapi) i32;
+    extern "ws2_32" fn send(s: usize, buf: [*]const u8, len: i32, flags: i32) callconv(.winapi) i32;
+    extern "ws2_32" fn recv(s: usize, buf: [*]u8, len: i32, flags: i32) callconv(.winapi) i32;
+    extern "ws2_32" fn closesocket(s: usize) callconv(.winapi) i32;
+    extern "ws2_32" fn setsockopt(s: usize, level: i32, optname: i32, optval: [*]const u8, optlen: i32) callconv(.winapi) i32;
+} else struct {};
+
+fn closeSocket(fd: usize) void {
+    if (comptime builtin.os.tag == .windows) {
+        _ = winsock.closesocket(fd);
+    } else {
+        const c = struct {
+            pub extern "c" fn close(fd: c_int) c_int;
+        };
+        _ = c.close(@intCast(fd));
+    }
+}
+
+fn sendRawBytes(fd: usize, data: []const u8) !void {
+    if (comptime builtin.os.tag == .windows) {
+        var sent: usize = 0;
+        while (sent < data.len) {
+            const n = winsock.send(fd, data.ptr + sent, @intCast(data.len - sent), 0);
+            if (n <= 0) return error.SendFailed;
+            sent += @intCast(n);
+        }
+    } else {
+        const c = struct {
+            pub extern "c" fn send(sockfd: c_int, b: [*]const u8, len: usize, flags: c_int) isize;
+        };
+        var sent: usize = 0;
+        while (sent < data.len) {
+            const n = c.send(@intCast(fd), data.ptr + sent, data.len - sent, 0);
+            if (n <= 0) return error.SendFailed;
+            sent += @intCast(n);
+        }
+    }
+}
+
+fn recvByte(fd: usize) !u8 {
+    var b: [1]u8 = undefined;
+    if (comptime builtin.os.tag == .windows) {
+        const n = winsock.recv(fd, &b, 1, 0);
+        if (n <= 0) return error.RecvFailed;
+    } else {
+        const c = struct {
+            pub extern "c" fn recv(sockfd: c_int, b: [*]u8, len: usize, flags: c_int) isize;
+        };
+        const n = c.recv(@intCast(fd), &b, 1, 0);
+        if (n <= 0) return error.RecvFailed;
+    }
+    return b[0];
+}
+
+fn sendGdbPacket(fd: usize, payload: []const u8) !void {
+    var checksum: u8 = 0;
+    for (payload) |b| checksum +%= b;
+    var buf: [1024]u8 = undefined;
+    const pkt = try std.fmt.bufPrint(&buf, "${s}#{x:0>2}", .{ payload, checksum });
+    try sendRawBytes(fd, pkt);
+}
+
+fn recvGdbPacket(fd: usize, out_buf: []u8, expect_ack: bool) ![]const u8 {
+    if (expect_ack) {
+        while (true) {
+            const ack = try recvByte(fd);
+            if (ack == '+') break;
+            if (ack == '-') return error.NackReceived;
+        }
+    }
+    while (true) {
+        if ((try recvByte(fd)) == '$') break;
+    }
+    var len: usize = 0;
+    var calc_sum: u8 = 0;
+    while (true) {
+        const b = try recvByte(fd);
+        if (b == '#') break;
+        calc_sum +%= b;
+        if (len >= out_buf.len) return error.BufferTooSmall;
+        out_buf[len] = b;
+        len += 1;
+    }
+    const c_hi = try recvByte(fd);
+    const c_lo = try recvByte(fd);
+    const expected_sum = (try std.fmt.parseInt(u8, &[_]u8{ c_hi, c_lo }, 16));
+    try std.testing.expectEqual(calc_sum, expected_sum);
+    try sendRawBytes(fd, "+");
+    return out_buf[0..len];
+}
+
+fn setRecvTimeout(fd: usize, timeout_ms: u32) void {
+    if (comptime builtin.os.tag == .windows) {
+        const tv_ms: u32 = timeout_ms;
+        _ = winsock.setsockopt(fd, 0xffff, 0x1006, @ptrCast(&tv_ms), @sizeOf(u32));
+    } else {
+        const TimeVal = extern struct { tv_sec: isize, tv_usec: isize };
+        const tv = TimeVal{
+            .tv_sec = @intCast(timeout_ms / 1000),
+            .tv_usec = @intCast((timeout_ms % 1000) * 1000),
+        };
+        const c = struct {
+            pub extern "c" fn setsockopt(sockfd: c_int, level: c_int, optname: c_int, optval: *const anyopaque, optlen: u32) c_int;
+        };
+        _ = c.setsockopt(@intCast(fd), std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, &tv, @sizeOf(TimeVal));
+    }
+}
+
+test "Hardware Debug Registers State Allocation" {
+    var hw_regs = gdb.HardwareDebugRegisters{};
+    try std.testing.expect(!hw_regs.hasActivePoints());
+
+    const max_slots: usize = if (comptime builtin.cpu.arch == .aarch64) 16 else 4;
+    for (0..max_slots) |idx| {
+        const addr: u64 = 0x00007FFF00401000 + @as(u64, idx) * 0x1000;
+        const slot = try hw_regs.setHardwareBreakpoint(addr);
+        try std.testing.expectEqual(idx, slot);
+    }
+    try std.testing.expect(hw_regs.hasActivePoints());
+
+    try std.testing.expectError(error.HardwareDebugRegistersFull, hw_regs.setHardwareBreakpoint(0x00007FFF004FF000));
+
+    hw_regs.clearHardwarePoint(0x00007FFF00402000);
+    const slot_reused = try hw_regs.setHardwareBreakpoint(0x00007FFF004FE000);
+    try std.testing.expectEqual(@as(usize, 1), slot_reused);
+}
+
+test "Memory Hardware Watchpoints Configuration & DR6/SIGTRAP Mapping" {
+    var hw_regs = gdb.HardwareDebugRegisters{};
+
+    const slot = try hw_regs.setHardwareWatchpoint(0x10000, 4, true);
+    try std.testing.expectEqual(@as(usize, 0), slot);
+    try std.testing.expect(hw_regs.isWatchpointHit(0x10000, true));
+    try std.testing.expect(!hw_regs.isWatchpointHit(0x10000, false));
+    try std.testing.expect(!hw_regs.isWatchpointHit(0x20000, true));
+
+    // Invalid size rejected
+    try std.testing.expectError(error.InvalidWatchpointSize, hw_regs.setHardwareWatchpoint(0x30000, 0, true));
+
+    // Verify DR6 B0 bit maps to write watchpoint on slot 0
+    const wp_trap = hw_regs.mapHostTrap(gdb.registers.WIN_EXCEPTION_SINGLE_STEP, 0, 0x01, 0);
+    try std.testing.expectEqual(gdb.registers.SIGTRAP, wp_trap.signal);
+    try std.testing.expectEqual(gdb.TrapKind.write_watchpoint, wp_trap.kind);
+    try std.testing.expectEqual(@as(u64, 0x10000), wp_trap.fault_addr);
+
+    // Verify BS bit (bit 14) maps to single-step
+    const step_trap = hw_regs.mapHostTrap(gdb.registers.WIN_EXCEPTION_SINGLE_STEP, 0, 0x4000, 0x1234);
+    try std.testing.expectEqual(gdb.TrapKind.single_step, step_trap.kind);
+
+    // Verify POSIX TRAP_BRKPT maps to software_breakpoint
+    const brk_trap = hw_regs.mapHostTrap(gdb.registers.SIGTRAP, gdb.registers.POSIX_TRAP_BRKPT, 0, 0x5678);
+    try std.testing.expectEqual(gdb.TrapKind.software_breakpoint, brk_trap.kind);
+
+    hw_regs.clearHardwarePoint(0x10000);
+    try std.testing.expect(!hw_regs.isWatchpointHit(0x10000, true));
+    try std.testing.expect(!hw_regs.hasActivePoints());
+}
+
+test "Software Breakpoint Native Instruction Patching (int3 / brk #0)" {
+    var code = [_]u8{ 0x90, 0x90, 0x90, 0x90, 0xC3, 0x00, 0x00, 0x00 };
+    var patch = try gdb.SoftwareBreakpointPatch.patchCodeSlice(&code, 2);
+    try std.testing.expect(patch.active);
+
+    if (comptime builtin.cpu.arch == .aarch64) {
+        try std.testing.expectEqualSlices(u8, &gdb.registers.ARM64_BRK0_BYTES, code[2..6]);
+    } else {
+        try std.testing.expectEqual(gdb.registers.X86_64_INT3, code[2]);
+    }
+
+    try gdb.SoftwareBreakpointPatch.restoreCodeSlice(&code, 2, &patch);
+    try std.testing.expect(!patch.active);
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 0x90, 0x90, 0x90, 0x90, 0xC3, 0x00, 0x00, 0x00 }, &code);
+}
+
+test "Hardware Exception Interceptor RSP Routing" {
+    const allocator = std.testing.allocator;
+    var gdb_state = try gdb.GdbState.init(allocator);
+    defer gdb_state.deinit();
+
+    try std.testing.expect(!gdb_state.isHardwareDebugActive());
+    _ = try gdb_state.hw_regs.setHardwareWatchpoint(0x5000, 8, true);
+    try std.testing.expect(gdb_state.isHardwareDebugActive());
+    try std.testing.expectEqual(@as(?u64, 0x5000), gdb_state.checkWatchpointHit(0x5000, 8, true));
+}
+
+test "Zero-Overhead Performance Bypass Verification" {
+    const allocator = std.testing.allocator;
+    var gdb_state = try gdb.GdbState.init(allocator);
+    defer gdb_state.deinit();
+
+    try std.testing.expect(!gdb_state.isHardwareDebugActive());
+    var dummy_interp: usize = 0;
+    try gdb_state.handleInstructionHook(&dummy_interp, 0x100);
+    try std.testing.expect(!gdb_state.interp_paused.load(.acquire));
+}
+
+test "End-to-End GDB RSP TCP Server Hardware Debugging Protocol" {
+    const allocator = std.testing.allocator;
+    var store = zygos.vm.Store.init(allocator);
+    defer store.deinit();
+
+    const gdb_server = try gdb.GdbState.start(allocator, &store, 0);
+    try std.testing.expect(gdb_server.port != 0);
+
+    const is_win = comptime (builtin.os.tag == .windows);
+    const client_fd: usize = if (is_win)
+        winsock.socket(2, 1, 6)
+    else
+        @intCast(std.posix.system.socket(std.posix.AF.INET, std.posix.SOCK.STREAM, std.posix.IPPROTO.TCP));
+
+    try std.testing.expect(client_fd != std.math.maxInt(usize));
+    defer closeSocket(client_fd);
+    setRecvTimeout(client_fd, 2000);
+
+    var addr: WinSockAddr = .{
+        .family = 2,
+        .port = std.mem.nativeToBig(u16, gdb_server.port),
+        .addr = 0x0100007f,
+        .zero = @splat(0),
+    };
+
+    var connected = false;
+    var attempts: usize = 0;
+    while (attempts < 50) : (attempts += 1) {
+        const res: i32 = if (is_win)
+            winsock.connect(client_fd, &addr, @sizeOf(WinSockAddr))
+        else s: {
+            const c = struct {
+                pub extern "c" fn connect(sockfd: c_int, a: ?*const anyopaque, addrlen: u32) c_int;
+            };
+            break :s c.connect(@intCast(client_fd), @ptrCast(&addr), @sizeOf(WinSockAddr));
+        };
+        if (res == 0) {
+            connected = true;
+            break;
+        }
+        std.Thread.yield() catch {};
+    }
+    try std.testing.expect(connected);
+
+    var pkt_buf: [1024]u8 = undefined;
+
+    // Initial stop packet
+    const p1 = try recvGdbPacket(client_fd, &pkt_buf, false);
+    try std.testing.expectEqualStrings("S05", p1);
+
+    // qSupported
+    try sendGdbPacket(client_fd, "qSupported");
+    const p2 = try recvGdbPacket(client_fd, &pkt_buf, true);
+    try std.testing.expect(std.mem.indexOf(u8, p2, "hwbreak+") != null);
+
+    // qfThreadInfo / qsThreadInfo
+    try sendGdbPacket(client_fd, "qfThreadInfo");
+    const p_ti1 = try recvGdbPacket(client_fd, &pkt_buf, true);
+    try std.testing.expectEqualStrings("m1", p_ti1);
+
+    try sendGdbPacket(client_fd, "qsThreadInfo");
+    const p_ti2 = try recvGdbPacket(client_fd, &pkt_buf, true);
+    try std.testing.expectEqualStrings("l", p_ti2);
+
+    // Register write 'G' (PC = 0x42 in reg0) and readback 'g'
+    var g_payload: [20 * 16 + 1]u8 = undefined;
+    g_payload[0] = 'G';
+    @memset(g_payload[1..], '0');
+    g_payload[1] = '4';
+    g_payload[2] = '2';
+    try sendGdbPacket(client_fd, &g_payload);
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+    try sendGdbPacket(client_fd, "g");
+    const g_resp = try recvGdbPacket(client_fd, &pkt_buf, true);
+    try std.testing.expectEqual(@as(usize, 20 * 16), g_resp.len);
+    try std.testing.expectEqualStrings("4200000000000000", g_resp[0..16]);
+
+    // Invalid payload validation
+    try sendGdbPacket(client_fd, "Z2,1000,0");
+    try std.testing.expectEqualStrings("E01", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+    try sendGdbPacket(client_fd, "Gzzzz");
+    try std.testing.expectEqualStrings("E01", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+    // Z2 write watchpoint & z2 clear
+    try sendGdbPacket(client_fd, "Z2,1000,4");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    try std.testing.expect(gdb_server.hw_regs.hasActivePoints());
+    try std.testing.expect(gdb_server.hw_regs.isWatchpointHit(0x1000, true));
+
+    try sendGdbPacket(client_fd, "z2,1000,4");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    try std.testing.expect(!gdb_server.hw_regs.hasActivePoints());
+
+    // Z3 read watchpoint & Z4 access watchpoint
+    try sendGdbPacket(client_fd, "Z3,2000,4");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    try std.testing.expectEqual(@as(?u64, 0x2000), gdb_server.checkWatchpointHit(0x2000, 4, false));
+
+    try sendGdbPacket(client_fd, "z3,2000,4");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    try std.testing.expect(!gdb_server.hw_regs.hasActivePoints());
+
+    try sendGdbPacket(client_fd, "Z4,2000,4");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    try std.testing.expectEqual(@as(?u64, 0x2000), gdb_server.checkWatchpointHit(0x2000, 4, false));
+    try std.testing.expectEqual(@as(?u64, 0x2000), gdb_server.checkWatchpointHit(0x2000, 4, true));
+
+    try sendGdbPacket(client_fd, "z4,2000,4");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    try std.testing.expect(!gdb_server.hw_regs.hasActivePoints());
+
+    // Ctrl+C (0x03) sets interrupt_requested, then D detaches cleanly
+    try sendRawBytes(client_fd, &[_]u8{0x03});
+    try sendGdbPacket(client_fd, "D");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    try std.testing.expect(gdb_server.interrupt_requested.load(.acquire));
+}
+
+test "OS Thread Hardware Debug Register Synchronization" {
+    try std.testing.expectEqual(@as(usize, 264), @sizeOf(gdb.HardwareDebugRegisters.UserHwdebugState));
+    try std.testing.expectEqual(@as(usize, 16), @sizeOf(gdb.HardwareDebugRegisters.UserHwdebugReg));
+    try std.testing.expectEqual(@as(usize, 8), @offsetOf(gdb.HardwareDebugRegisters.UserHwdebugState, "regs"));
+    try std.testing.expectEqual(@as(usize, 0x402), gdb.HardwareDebugRegisters.NT_ARM_HW_BREAK);
+    try std.testing.expectEqual(@as(usize, 0x403), gdb.HardwareDebugRegisters.NT_ARM_HW_WATCH);
+
+    var hw_regs = gdb.HardwareDebugRegisters{};
+    _ = try hw_regs.setHardwareWatchpoint(0x7FFF0000, 4, true);
+
+    try hw_regs.syncHardwareRegistersToHostThread(0);
+    try std.testing.expect(hw_regs.dr0 == 0x7FFF0000 or hw_regs.dbgwvr[0] == 0x7FFF0000);
+
+    // Verify ARM64 UserHwdebugState encoding/decoding on all architectures (including x86_64 and QEMU).
+    var arm_addrs: [16]u64 = @splat(0);
+    var arm_ctrls: [16]u32 = @splat(0);
+    arm_addrs[0] = 0x7FFF0000;
+    arm_ctrls[0] = 1 | (0b10 << 3) | (0b00001111 << 5);
+    var encoded = try gdb.HardwareDebugRegisters.encodeArm64HwDebugState(&arm_addrs, &arm_ctrls, 4);
+    encoded.dbg_info = 4;
+    var dec_addrs: [16]u64 = @splat(0);
+    var dec_ctrls: [16]u32 = @splat(0);
+    gdb.HardwareDebugRegisters.decodeArm64HwDebugState(
+        &encoded,
+        8 + 4 * @sizeOf(gdb.HardwareDebugRegisters.UserHwdebugReg),
+        &dec_addrs,
+        &dec_ctrls,
+    );
+    try std.testing.expectEqual(@as(u64, 0x7FFF0000), dec_addrs[0]);
+    try std.testing.expect((dec_ctrls[0] & 1) != 0);
+    try std.testing.expectEqual(@as(u32, 0b10), (dec_ctrls[0] >> 1) & 0b11);
+
+    if (comptime builtin.os.tag == .linux and builtin.cpu.arch == .aarch64) {
+        const raw_pid = std.c.fork();
+        if (raw_pid == 0) {
+            const pt_rc = std.os.linux.ptrace(std.os.linux.PTRACE.TRACEME, 0, 0, 0, 0);
+            if (std.os.linux.errno(pt_rc) != .SUCCESS) {
+                std.os.linux.exit_group(125);
+            }
+            std.posix.raise(std.posix.SIG.STOP) catch {};
+            std.os.linux.exit_group(0);
+        } else if (raw_pid > 0) {
+            const child_pid: std.posix.pid_t = @intCast(raw_pid);
+            var status: i32 = 0;
+            const WUNTRACED: c_int = 2;
+            _ = std.c.waitpid(child_pid, &status, WUNTRACED);
+            const is_stopped = (status & 0x7F) == 0x7F;
+            if (is_stopped) {
+                defer {
+                    _ = std.os.linux.ptrace(std.os.linux.PTRACE.KILL, child_pid, 0, 0, 0);
+                    _ = std.c.waitpid(child_pid, &status, 0);
+                }
+                if (hw_regs.syncHardwareRegistersToHostThread(@intCast(child_pid))) {
+                    const read_back = try gdb.HardwareDebugRegisters.readHardwareRegistersFromHostThread(@intCast(child_pid));
+                    try std.testing.expectEqual(@as(u64, 0x7FFF0000), read_back.dbgwvr[0]);
+                    const cleared = gdb.HardwareDebugRegisters{};
+                    try cleared.syncHardwareRegistersToHostThread(@intCast(child_pid));
+                } else |err| {
+                    // Under QEMU user-mode emulation or restricted kernels, ptrace hw debug regsets return PtraceFailed.
+                    try std.testing.expectEqual(error.PtraceFailed, err);
+                }
+            }
+        }
+    }
+
+    if (comptime builtin.os.tag == .windows and builtin.cpu.arch == .x86_64) {
+        const win32 = struct {
+            pub extern "kernel32" fn OpenThread(dwDesiredAccess: u32, bInheritHandle: i32, dwThreadId: u32) callconv(.winapi) usize;
+            pub extern "kernel32" fn SuspendThread(hThread: usize) callconv(.winapi) u32;
+            pub extern "kernel32" fn ResumeThread(hThread: usize) callconv(.winapi) u32;
+            pub extern "kernel32" fn CloseHandle(hObject: usize) callconv(.winapi) i32;
+            pub extern "kernel32" fn GetCurrentThreadId() callconv(.winapi) u32;
+        };
+        const Worker = struct {
+            os_tid: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+            stop: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+            fn run(w: *@This()) void {
+                w.os_tid.store(win32.GetCurrentThreadId(), .release);
+                while (!w.stop.load(.acquire)) {
+                    std.Thread.yield() catch {};
+                }
+            }
+        };
+        var worker = Worker{};
+        const t = try std.Thread.spawn(.{}, Worker.run, .{&worker});
+        defer {
+            worker.stop.store(true, .release);
+            t.join();
+        }
+        while (worker.os_tid.load(.acquire) == 0) std.Thread.yield() catch {};
+
+        const THREAD_ALL_ACCESS: u32 = 0x001F03FF;
+        const h = win32.OpenThread(THREAD_ALL_ACCESS, 0, worker.os_tid.load(.acquire));
+        try std.testing.expect(h != 0);
+        defer _ = win32.CloseHandle(h);
+
+        _ = win32.SuspendThread(h);
+        defer _ = win32.ResumeThread(h);
+
+        try hw_regs.syncHardwareRegistersToHostThread(h);
+        const read_back = try gdb.HardwareDebugRegisters.readHardwareRegistersFromHostThread(h);
+        try std.testing.expectEqual(@as(u64, 0x7FFF0000), read_back.dr0);
+        try std.testing.expect((read_back.dr7 & 0x1) != 0);
+
+        const cleared = gdb.HardwareDebugRegisters{};
+        try cleared.syncHardwareRegistersToHostThread(h);
+    }
+}
+
+test "End-to-End Hardware SIGTRAP / EXCEPTION_BREAKPOINT -> GdbState.handleHardwareException" {
+    if (comptime builtin.cpu.arch.isWasm() or builtin.os.tag == .freestanding) return error.SkipZigTest;
+    if (comptime !zygos.has_native_jit) return error.SkipZigTest;
+    if (comptime builtin.cpu.arch != .x86_64 and builtin.cpu.arch != .aarch64) return error.SkipZigTest;
+
+    const allocator = std.testing.allocator;
+    var store = zygos.vm.Store.init(allocator);
+    defer store.deinit();
+
+    const gdb_server = try gdb.GdbState.start(allocator, &store, 0);
+    try std.testing.expect(gdb_server.port != 0);
+
+    const is_win = comptime (builtin.os.tag == .windows);
+    const client_fd: usize = if (is_win)
+        winsock.socket(2, 1, 6)
+    else
+        @intCast(std.posix.system.socket(std.posix.AF.INET, std.posix.SOCK.STREAM, std.posix.IPPROTO.TCP));
+    try std.testing.expect(client_fd != std.math.maxInt(usize));
+    defer closeSocket(client_fd);
+    setRecvTimeout(client_fd, 3000);
+
+    var addr: WinSockAddr = .{
+        .family = 2,
+        .port = std.mem.nativeToBig(u16, gdb_server.port),
+        .addr = 0x0100007f,
+        .zero = @splat(0),
+    };
+
+    var connected = false;
+    var attempts: usize = 0;
+    while (attempts < 50) : (attempts += 1) {
+        const res: i32 = if (is_win)
+            winsock.connect(client_fd, &addr, @sizeOf(WinSockAddr))
+        else s: {
+            const c = struct {
+                pub extern "c" fn connect(sockfd: c_int, a: ?*const anyopaque, addrlen: u32) c_int;
+            };
+            break :s c.connect(@intCast(client_fd), @ptrCast(&addr), @sizeOf(WinSockAddr));
+        };
+        if (res == 0) {
+            connected = true;
+            break;
+        }
+        std.Thread.yield() catch {};
+    }
+    try std.testing.expect(connected);
+
+    var pkt_buf: [1024]u8 = undefined;
+    try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
+
+    zygos.traps.initTraps();
+
+    const Worker = struct {
+        store: *zygos.vm.Store,
+        completed: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+
+        fn run(self: *@This()) void {
+            zygos.vm.setActiveStore(self.store);
+            defer zygos.vm.setActiveStore(null);
+            if (comptime builtin.os.tag == .windows or builtin.os.tag == .linux) {
+                if (comptime builtin.cpu.arch == .x86_64) {
+                    asm volatile ("int3");
+                } else if (comptime builtin.cpu.arch == .aarch64) {
+                    asm volatile ("brk #0");
+                } else {
+                    std.posix.raise(std.posix.SIG.TRAP) catch {};
+                }
+            } else {
+                std.posix.raise(std.posix.SIG.TRAP) catch {};
+            }
+            self.completed.store(true, .release);
+        }
+    };
+
+    var worker = Worker{ .store = &store };
+    const t = try std.Thread.spawn(.{}, Worker.run, .{&worker});
+    var joined = false;
+    defer if (!joined) t.join();
+
+    // Hardware exception handler routes SIGTRAP/EXCEPTION_BREAKPOINT to GdbState and sends T05
+    const stop_pkt = try recvGdbPacket(client_fd, &pkt_buf, false);
+    try std.testing.expect(std.mem.startsWith(u8, stop_pkt, "T05"));
+    try std.testing.expect(gdb_server.interp_paused.load(.acquire));
+
+    // Resume target thread with continue 'c'
+    try sendGdbPacket(client_fd, "c");
+    while (true) {
+        const ack = try recvByte(client_fd);
+        if (ack == '+') break;
+    }
+
+    t.join();
+    joined = true;
+    try std.testing.expect(worker.completed.load(.acquire));
+
+    try sendGdbPacket(client_fd, "D");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+}
+
+fn connectLoopbackGdbClient(port: u16) !usize {
+    const is_win = comptime (builtin.os.tag == .windows);
+    const client_fd: usize = if (is_win)
+        winsock.socket(2, 1, 6)
+    else
+        @intCast(std.posix.system.socket(std.posix.AF.INET, std.posix.SOCK.STREAM, std.posix.IPPROTO.TCP));
+    try std.testing.expect(client_fd != std.math.maxInt(usize));
+    errdefer closeSocket(client_fd);
+    setRecvTimeout(client_fd, 3000);
+
+    var addr: WinSockAddr = .{
+        .family = 2,
+        .port = std.mem.nativeToBig(u16, port),
+        .addr = 0x0100007f,
+        .zero = @splat(0),
+    };
+    var attempts: usize = 0;
+    while (attempts < 50) : (attempts += 1) {
+        const res: i32 = if (is_win)
+            winsock.connect(client_fd, &addr, @sizeOf(WinSockAddr))
+        else s: {
+            const c = struct {
+                pub extern "c" fn connect(sockfd: c_int, a: ?*const anyopaque, addrlen: u32) c_int;
+            };
+            break :s c.connect(@intCast(client_fd), @ptrCast(&addr), @sizeOf(WinSockAddr));
+        };
+        if (res == 0) return client_fd;
+        std.Thread.yield() catch {};
+    }
+    return error.ConnectFailed;
+}
+
+test "GDB RSP State Machine Overflow Drain, Command Limits & JIT Register Snapshot (182a, 183)" {
+    const allocator = std.testing.allocator;
+    var store = zygos.vm.Store.init(allocator);
+    defer store.deinit();
+
+    const gdb_server = try gdb.GdbState.start(allocator, &store, 0);
+    const client_fd = try connectLoopbackGdbClient(gdb_server.port);
+    defer closeSocket(client_fd);
+
+    var pkt_buf: [1024]u8 = undefined;
+    try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
+
+    // 1. Bad checksum triggers '-' NACK, then valid fragmented packet succeeds
+    try sendRawBytes(client_fd, "$qC#00");
+    try std.testing.expectEqual(@as(u8, '-'), try recvByte(client_fd));
+    try sendRawBytes(client_fd, "$q");
+    try sendRawBytes(client_fd, "C#b4");
+    try std.testing.expectEqualStrings("QC1", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+    // 2. Oversized > 4096B payload enters overflow_drain and returns E01 cleanly
+    var big_pkt: [4200]u8 = undefined;
+    big_pkt[0] = '$';
+    big_pkt[1] = 'M';
+    @memset(big_pkt[2..4150], '0');
+    var sum: u8 = 0;
+    for (big_pkt[1..4150]) |b| sum +%= b;
+    _ = try std.fmt.bufPrint(big_pkt[4150..4153], "#{x:0>2}", .{sum});
+    try sendRawBytes(client_fd, big_pkt[0..4153]);
+    try std.testing.expectEqualStrings("E01", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+    // 3. Per-command size limit rejects oversized 'q' (> 512B) with E01 and recovers cleanly
+    var long_q: [602]u8 = undefined;
+    long_q[0] = 'q';
+    @memset(long_q[1..], 'A');
+    try sendGdbPacket(client_fd, &long_q);
+    try std.testing.expectEqualStrings("E01", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+    try sendGdbPacket(client_fd, "qC");
+    try std.testing.expectEqualStrings("QC1", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+    // 4. Passo 183: JIT register snapshot read/write via 'g' / 'G'
+    var jit_regs: [20]u64 = @splat(0);
+    jit_regs[0] = 0x00000000_11223344;
+    jit_regs[1] = 0x00007FFF_00001000;
+    jit_regs[3] = 0x00000000_00000099;
+    jit_regs[16] = 0x00000000_00401234;
+    gdb_server.setJitRegSnapshot(&jit_regs);
+    defer gdb_server.setJitRegSnapshot(null);
+
+    try sendGdbPacket(client_fd, "g");
+    const g_jit = try recvGdbPacket(client_fd, &pkt_buf, true);
+    try std.testing.expectEqual(@as(usize, 20 * 16), g_jit.len);
+    try std.testing.expectEqualStrings("4433221100000000", g_jit[0..16]);
+    try std.testing.expectEqualStrings("3412400000000000", g_jit[16 * 16 .. 17 * 16]);
+
+    var g_write: [20 * 16 + 1]u8 = undefined;
+    g_write[0] = 'G';
+    @memcpy(g_write[1..], g_jit);
+    @memcpy(g_write[1 + 3 * 16 .. 1 + 4 * 16], "efbeadde00000000");
+    @memcpy(g_write[1 + 16 * 16 .. 1 + 17 * 16], "7856400000000000");
+    try sendGdbPacket(client_fd, &g_write);
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    try std.testing.expectEqual(@as(u64, 0xDEADBEEF), jit_regs[3]);
+    try std.testing.expectEqual(@as(u64, 0x405678), jit_regs[16]);
+
+    try sendGdbPacket(client_fd, "D");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+}
+
+test "Passo 1062: Hardware Watchpoints Hot-Path Bypass, Software Fallback & Native Trap Routing" {
+    const allocator = std.testing.allocator;
+    var store = zygos.vm.Store.init(allocator);
+    defer store.deinit();
+
+    const gdb_server = try gdb.GdbState.start(allocator, &store, 0);
+    const client_fd = try connectLoopbackGdbClient(gdb_server.port);
+    defer closeSocket(client_fd);
+
+    var pkt_buf: [1024]u8 = undefined;
+    try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
+    try std.testing.expect(!gdb_server.needsSoftwareWatchpointCheck());
+
+    // Add write watchpoint on guest address 0x10; before CPU hw sync, software fallback is active
+    try sendGdbPacket(client_fd, "Z2,10,4");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    try std.testing.expect(gdb_server.needsSoftwareWatchpointCheck());
+    try std.testing.expect(!gdb_server.needsInstructionHook());
+
+    // syncHostThreadDebugContext(0) does not arm real CPU registers, preserving software fallback
+    try gdb_server.syncHostThreadDebugContext(0);
+    try std.testing.expect(gdb_server.needsSoftwareWatchpointCheck());
+
+    // Test SIGTRAP / POSIX_TRAP_HWBKPT fault-address watchpoint routing via handleHardwareExceptionWithSiCode
+    const TrapSender = struct {
+        gdb_srv: *gdb.GdbState,
+        fn runWrite(s: *@This()) void {
+            s.gdb_srv.handleHardwareExceptionWithSiCode(null, 0x400100, gdb.registers.SIGTRAP, gdb.registers.POSIX_TRAP_HWBKPT, false, 0x10) catch {};
+        }
+        fn runAccess(s: *@This()) void {
+            s.gdb_srv.handleHardwareException(null, 0x400200, gdb.registers.WIN_EXCEPTION_SINGLE_STEP, true, 0x20) catch {};
+        }
+    };
+    var ts = TrapSender{ .gdb_srv = gdb_server };
+    const t_wp = try std.Thread.spawn(.{}, TrapSender.runWrite, .{&ts});
+    const wp_stop = try recvGdbPacket(client_fd, &pkt_buf, false);
+    try std.testing.expectEqualStrings("T05watch:10;", wp_stop);
+    try sendGdbPacket(client_fd, "c");
+    try std.testing.expectEqual(@as(u8, '+'), try recvByte(client_fd));
+    t_wp.join();
+
+    try sendGdbPacket(client_fd, "z2,10,4");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    try std.testing.expect(!gdb_server.needsSoftwareWatchpointCheck());
+
+    try sendGdbPacket(client_fd, "Z4,20,4");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    const t_awp = try std.Thread.spawn(.{}, TrapSender.runAccess, .{&ts});
+    const awp_stop = try recvGdbPacket(client_fd, &pkt_buf, false);
+    try std.testing.expectEqualStrings("T05awatch:20;", awp_stop);
+    try sendGdbPacket(client_fd, "c");
+    try std.testing.expectEqual(@as(u8, '+'), try recvByte(client_fd));
+    t_awp.join();
+
+    try sendGdbPacket(client_fd, "z4,20,4");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+    // Real Windows x86_64 hardware DR0 watchpoint trap -> EXCEPTION_SINGLE_STEP -> GdbState.handleHardwareException
+    if (comptime builtin.os.tag == .windows and builtin.cpu.arch == .x86_64) {
+        zygos.traps.initTraps();
+        const win32 = struct {
+            pub extern "kernel32" fn OpenThread(dwDesiredAccess: u32, bInheritHandle: i32, dwThreadId: u32) callconv(.winapi) usize;
+            pub extern "kernel32" fn SuspendThread(hThread: usize) callconv(.winapi) u32;
+            pub extern "kernel32" fn ResumeThread(hThread: usize) callconv(.winapi) u32;
+            pub extern "kernel32" fn CloseHandle(hObject: usize) callconv(.winapi) i32;
+            pub extern "kernel32" fn GetCurrentThreadId() callconv(.winapi) u32;
+        };
+        const HwWpWorker = struct {
+            store_ptr: *zygos.vm.Store,
+            os_tid: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+            armed: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+            watched_word: u32 align(8) = 0,
+            fn run(w: *@This()) void {
+                zygos.vm.setActiveStore(w.store_ptr);
+                defer zygos.vm.setActiveStore(null);
+                w.os_tid.store(win32.GetCurrentThreadId(), .release);
+                while (!w.armed.load(.acquire)) std.Thread.yield() catch {};
+                const ptr: *volatile u32 = @ptrCast(&w.watched_word);
+                ptr.* = 0xCAFEBABE;
+            }
+        };
+        var hw_worker = HwWpWorker{ .store_ptr = &store };
+        const t_hw = try std.Thread.spawn(.{}, HwWpWorker.run, .{&hw_worker});
+        var joined_hw = false;
+        defer if (!joined_hw) t_hw.join();
+        while (hw_worker.os_tid.load(.acquire) == 0) std.Thread.yield() catch {};
+
+        const watch_addr: u64 = @intFromPtr(&hw_worker.watched_word);
+        var z2_buf: [64]u8 = undefined;
+        const z2_cmd = try std.fmt.bufPrint(&z2_buf, "Z2,{x},4", .{watch_addr});
+        try sendGdbPacket(client_fd, z2_cmd);
+        try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+        const h = win32.OpenThread(0x001F03FF, 0, hw_worker.os_tid.load(.acquire));
+        try std.testing.expect(h != 0);
+        defer _ = win32.CloseHandle(h);
+        _ = win32.SuspendThread(h);
+        try gdb_server.syncHostThreadDebugContext(h);
+        try std.testing.expect(!gdb_server.needsSoftwareWatchpointCheck());
+        _ = win32.ResumeThread(h);
+        hw_worker.armed.store(true, .release);
+
+        const real_stop = try recvGdbPacket(client_fd, &pkt_buf, false);
+        var expected_buf: [64]u8 = undefined;
+        const expected_stop = try std.fmt.bufPrint(&expected_buf, "T05watch:{x};", .{watch_addr});
+        try std.testing.expectEqualStrings(expected_stop, real_stop);
+        try sendGdbPacket(client_fd, "c");
+        try std.testing.expectEqual(@as(u8, '+'), try recvByte(client_fd));
+        t_hw.join();
+        joined_hw = true;
+        try std.testing.expectEqual(@as(u32, 0xCAFEBABE), hw_worker.watched_word);
+
+        const z2_rm = try std.fmt.bufPrint(&z2_buf, "z2,{x},4", .{watch_addr});
+        try sendGdbPacket(client_fd, z2_rm);
+        try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    }
+
+    try sendGdbPacket(client_fd, "D");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+}
+
+test "Passo 186: E2E Z0/z0 Opcode Patching & Read-Only Mmap Slice Safety" {
+    const allocator = std.testing.allocator;
+    var store = zygos.vm.Store.init(allocator);
+    defer store.deinit();
+
+    // Allocate WASM function bytecode inside a strictly READ-ONLY OS page (simulating mmap PROT_READ)
+    const raw_code = [_]u8{
+        0x20, 0x00, // PC 0: local.get 0
+        0x41, 0x07, // PC 2: i32.const 7
+        0x6A, // PC 4: i32.add
+        0x0B, // PC 5: end
+    };
+    const ro_code: []const u8 = if (comptime builtin.os.tag == .windows) blk: {
+        const k32 = struct {
+            pub extern "kernel32" fn VirtualAlloc(lpAddress: ?*anyopaque, dwSize: usize, flAllocationType: u32, flProtect: u32) callconv(.winapi) ?*anyopaque;
+            pub extern "kernel32" fn VirtualProtect(lpAddress: *anyopaque, dwSize: usize, flNewProtect: u32, lpflOldProtect: *u32) callconv(.winapi) i32;
+            pub extern "kernel32" fn VirtualFree(lpAddress: *anyopaque, dwSize: usize, dwFreeType: u32) callconv(.winapi) i32;
+        };
+        const p: [*]u8 = @ptrCast(k32.VirtualAlloc(null, 4096, 0x3000, 0x04).?);
+        @memcpy(p[0..raw_code.len], &raw_code);
+        var old_prot: u32 = 0;
+        try std.testing.expect(k32.VirtualProtect(p, 4096, 0x02, &old_prot) != 0); // PAGE_READONLY
+        break :blk p[0..raw_code.len];
+    } else &raw_code;
+    defer if (comptime builtin.os.tag == .windows) {
+        const k32 = struct {
+            pub extern "kernel32" fn VirtualFree(lpAddress: *anyopaque, dwSize: usize, dwFreeType: u32) callconv(.winapi) i32;
+        };
+        _ = k32.VirtualFree(@ptrCast(@constCast(ro_code.ptr)), 0, 0x8000);
+    };
+
+    var params = [_]zygos.ValType{.i32};
+    var results_t = [_]zygos.ValType{.i32};
+    var types_list = [_]zygos.types.CompositeType{
+        .{ .def = .{ .func = .{ .params = &params, .results = &results_t } }, .super_types = &.{}, .is_final = true, .rec_group_id = 0 },
+    };
+    var codes = [_]zygos.module.FuncBody{.{ .locals = &.{}, .code = ro_code }};
+    var functions = [_]u32{0};
+    var mod = zygos.Module{
+        .allocator = allocator,
+        .types = &types_list,
+        .functions = &functions,
+        .codes = &codes,
+    };
+    var linker = zygos.Linker.init(allocator);
+    defer linker.deinit();
+    const inst = try zygos.instantiate(allocator, &store, &mod, &linker);
+    defer inst.deinit();
+
+    const gdb_server = try gdb.GdbState.start(allocator, &store, 0);
+    const client_fd = try connectLoopbackGdbClient(gdb_server.port);
+    defer closeSocket(client_fd);
+
+    var pkt_buf: [1024]u8 = undefined;
+    try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
+
+    // Z0 at PC=2 (i32.const 7, opcode 0x41) -> patches mutable copy slot to 0x00, ro_code stays untouched!
+    try sendGdbPacket(client_fd, "Z0,2,0");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    try std.testing.expectEqual(@as(?u8, 0x41), gdb_server.getOriginalOpcode(2));
+    const patched = gdb_server.getPatchedCode(inst.func_addrs[0]).?;
+    try std.testing.expectEqual(@as(u8, 0x00), patched[2]);
+    try std.testing.expectEqual(@as(u8, 0x41), ro_code[2]);
+
+    const Runner = struct {
+        alloc: std.mem.Allocator,
+        st: *zygos.vm.Store,
+        fn_addr: u32,
+        out: i32 = 0,
+        fn run(r: *@This()) void {
+            const res = zygos.invoke(r.alloc, r.st, r.fn_addr, &[_]zygos.Value{.{ .i32 = 35 }}) catch return;
+            defer r.alloc.free(res);
+            r.out = res[0].i32;
+        }
+    };
+    var runner = Runner{ .alloc = allocator, .st = &store, .fn_addr = inst.func_addrs[0] };
+    const t = try std.Thread.spawn(.{}, Runner.run, .{&runner});
+    try std.testing.expectEqualStrings("T05", try recvGdbPacket(client_fd, &pkt_buf, false));
+
+    // Resume over patched 0x00 slot -> must execute original 0x41 (i32.const 7) and return 42
+    try sendGdbPacket(client_fd, "c");
+    try std.testing.expectEqual(@as(u8, '+'), try recvByte(client_fd));
+    t.join();
+    try std.testing.expectEqual(@as(i32, 42), runner.out);
+
+    // z0 restores mutable copy slot back to 0x41 and subsequent run completes without stopping
+    try sendGdbPacket(client_fd, "z0,2,0");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    try std.testing.expectEqual(@as(?u8, null), gdb_server.getOriginalOpcode(2));
+    try std.testing.expectEqual(@as(u8, 0x41), patched[2]);
+
+    const res2 = try zygos.invoke(allocator, &store, inst.func_addrs[0], &[_]zygos.Value{.{ .i32 = 10 }});
+    defer allocator.free(res2);
+    try std.testing.expectEqual(@as(i32, 17), res2[0].i32);
+
+    try sendGdbPacket(client_fd, "D");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+}
+
+test "Complete GDB RSP TCP Session (Handshake ?, g/G/p, m/M, Z0/z0, s/c, D)" {
+    const allocator = std.testing.allocator;
+    const wasm_bytes = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, // Magic + version
+        0x01, 0x06, 0x01, 0x60, 0x01, 0x7F, 0x01, 0x7F, // Type: (i32) -> i32
+        0x03, 0x02, 0x01, 0x00, // Func 0: type 0
+        0x05, 0x03, 0x01, 0x00, 0x01, // Memory: min 1 page
+        0x07, 0x10, 0x02, // Exports: "memory", "run"
+        0x06, 'm',  'e',
+        'm',  'o',  'r',
+        'y',  0x02, 0x00,
+        0x03, 'r',  'u',
+        'n',  0x00, 0x00,
+        0x0A, 0x19, 0x01, 0x17, 0x01, 0x01, 0x7F, // Code: 1 local i32
+        0x20, 0x00, // PC 0: local.get 0
+        0x41, 0x00, // PC 2: i32.const 0
+        0x28, 0x02, 0x00, // PC 4: i32.load
+        0x6A, // PC 7: i32.add
+        0x21, 0x01, // PC 8: local.set 1
+        0x41, 0x04, // PC 10: i32.const 4
+        0x20, 0x01, // PC 12: local.get 1
+        0x36, 0x02, 0x00, // PC 14: i32.store
+        0x20, 0x01, // PC 17: local.get 1
+        0x0B, // PC 19: end
+    };
+
+    var mod = try zygos.parseAndValidate(allocator, &wasm_bytes);
+    defer mod.deinit();
+
+    var store = zygos.vm.Store.init(allocator);
+    defer store.deinit();
+    var linker = zygos.Linker.init(allocator);
+    defer linker.deinit();
+
+    const inst = try zygos.instantiate(allocator, &store, &mod, &linker);
+    defer inst.deinit();
+
+    // Seed linear memory[0..4] = 0x11223344
+    std.mem.writeInt(u32, store.mems.items[0].data[0..4], 0x11223344, .little);
+
+    const gdb_server = try gdb.GdbState.start(allocator, &store, 0);
+
+    const ClientCtx = struct {
+        port: u16,
+        ready_to_run: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+        err: ?anyerror = null,
+
+        fn run(ctx: *@This()) void {
+            ctx.runInner() catch |e| {
+                ctx.err = e;
+                ctx.ready_to_run.store(true, .release);
+            };
+        }
+
+        fn runInner(ctx: *@This()) !void {
+            const client_fd = try connectLoopbackGdbClient(ctx.port);
+            defer closeSocket(client_fd);
+
+            var pkt_buf: [1024]u8 = undefined;
+            try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
+
+            // Full RSP handshake & thread queries
+            try sendGdbPacket(client_fd, "?");
+            try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+            try sendGdbPacket(client_fd, "qSupported");
+            const qsup = try recvGdbPacket(client_fd, &pkt_buf, true);
+            try std.testing.expect(std.mem.indexOf(u8, qsup, "swbreak+") != null);
+
+            try sendGdbPacket(client_fd, "qAttached");
+            try std.testing.expectEqualStrings("1", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+            try sendGdbPacket(client_fd, "Hg1");
+            try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+            try sendGdbPacket(client_fd, "Hc1");
+            try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+            try sendGdbPacket(client_fd, "T1");
+            try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+            try sendGdbPacket(client_fd, "T99");
+            try std.testing.expectEqualStrings("E01", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+            try sendGdbPacket(client_fd, "vCont?");
+            try std.testing.expectEqualStrings("vCont;c;s", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+            // Insert breakpoint at PC=8 (local.set 1) before invoking target
+            try sendGdbPacket(client_fd, "Z0,8,0");
+            try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+            ctx.ready_to_run.store(true, .release);
+
+            // Wait for target hit at PC=8
+            try std.testing.expectEqualStrings("T05", try recvGdbPacket(client_fd, &pkt_buf, false));
+
+            // '?' while paused returns T05
+            try sendGdbPacket(client_fd, "?");
+            try std.testing.expectEqualStrings("T05", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+            // 'p0' single-register probe returns unsupported "" cleanly, falling back to 'g'
+            try sendGdbPacket(client_fd, "p0");
+            try std.testing.expectEqualStrings("", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+            // 'g' reads live interpreter PC=8, stack=1, frame=1, local0=0x10
+            try sendGdbPacket(client_fd, "g");
+            const g_resp = try recvGdbPacket(client_fd, &pkt_buf, true);
+            try std.testing.expectEqual(@as(usize, 20 * 16), g_resp.len);
+            try std.testing.expectEqualStrings("0800000000000000", g_resp[0..16]); // PC = 8
+            try std.testing.expectEqualStrings("0100000000000000", g_resp[16..32]); // stack len = 1
+            try std.testing.expectEqualStrings("0100000000000000", g_resp[32..48]); // frame depth = 1
+            try std.testing.expectEqualStrings("1000000000000000", g_resp[48..64]); // local 0 = 0x10
+
+            // 'G' updates local 0 to 0x20 while keeping PC=8
+            var g_write: [20 * 16 + 1]u8 = undefined;
+            g_write[0] = 'G';
+            @memcpy(g_write[1..], g_resp);
+            @memcpy(g_write[1 + 3 * 16 .. 1 + 4 * 16], "2000000000000000");
+            try sendGdbPacket(client_fd, &g_write);
+            try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+            try sendGdbPacket(client_fd, "g");
+            const g_after = try recvGdbPacket(client_fd, &pkt_buf, true);
+            try std.testing.expectEqualStrings("2000000000000000", g_after[48..64]);
+
+            // 'm' reads guest linear memory [0..4] and 'M' writes [16..20]
+            try sendGdbPacket(client_fd, "m0,4");
+            try std.testing.expectEqualStrings("44332211", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+            try sendGdbPacket(client_fd, "M10,4:efbeadde");
+            try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+            try sendGdbPacket(client_fd, "m10,4");
+            try std.testing.expectEqualStrings("efbeadde", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+            // 's' single-step over PC=8 -> stops at PC=10 (0x0a)
+            try sendGdbPacket(client_fd, "s");
+            try std.testing.expectEqual(@as(u8, '+'), try recvByte(client_fd));
+            try std.testing.expectEqualStrings("T05", try recvGdbPacket(client_fd, &pkt_buf, false));
+
+            try sendGdbPacket(client_fd, "g");
+            const g_step = try recvGdbPacket(client_fd, &pkt_buf, true);
+            try std.testing.expectEqualStrings("0a00000000000000", g_step[0..16]); // PC = 10
+
+            // 'z0' remove breakpoint and 'c' continue to completion
+            try sendGdbPacket(client_fd, "z0,8,0");
+            try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+            try sendGdbPacket(client_fd, "c");
+            try std.testing.expectEqual(@as(u8, '+'), try recvByte(client_fd));
+
+            // 'D' detach cleanly
+            try sendGdbPacket(client_fd, "D");
+            try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+        }
+    };
+
+    var client_ctx = ClientCtx{ .port = gdb_server.port };
+    const client_thread = try std.Thread.spawn(.{}, ClientCtx.run, .{&client_ctx});
+    var client_joined = false;
+    defer if (!client_joined) client_thread.join();
+
+    while (!client_ctx.ready_to_run.load(.acquire)) std.Thread.yield() catch {};
+
+    const res = try inst.invokeFunctionName(allocator, &store, "run", &[_]zygos.Value{.{ .i32 = 0x10 }});
+    defer allocator.free(res);
+
+    client_thread.join();
+    client_joined = true;
+    if (client_ctx.err) |e| return e;
+
+    try std.testing.expectEqual(@as(i32, 0x11223354), res[0].i32);
+    try std.testing.expectEqual(@as(u32, 0x11223354), std.mem.readInt(u32, store.mems.items[0].data[4..8], .little));
+    try std.testing.expectEqual(@as(u32, 0xDEADBEEF), std.mem.readInt(u32, store.mems.items[0].data[16..20], .little));
+}

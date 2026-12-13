@@ -1,0 +1,16 @@
+homepage: "https://github.com/zygos-runtime/zygos"
+language: c++
+primary_contact: "security@zygos.io"
+auto_ccs:
+  - "team@zygos.io"
+sanitizers:
+  - address
+  - memory
+  - undefined
+  - thread
+fuzzing_engines:
+  - libfuzzer
+  - afl
+architectures:
+  - x86_64
+main_repo: "https://github.com/zygos-runtime/zygos"

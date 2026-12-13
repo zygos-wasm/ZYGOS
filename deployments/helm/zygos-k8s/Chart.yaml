@@ -1,0 +1,16 @@
+apiVersion: v2
+name: zygos-k8s
+description: Production Helm Chart for deploying ZYGOS WebAssembly OCI Containerd Shim on Kubernetes (AKS/EKS/GKE/k3s/kubeadm)
+type: application
+version: 0.1.0
+appVersion: "0.1.0-dev"
+keywords:
+  - webassembly
+  - wasm
+  - wasi
+  - containerd
+  - runwasi
+  - kubernetes
+  - serverless
+maintainers:
+  - name: ZYGOS Engineering Team

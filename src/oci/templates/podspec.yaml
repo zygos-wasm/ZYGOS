@@ -1,0 +1,62 @@
+# ZYGOS Kubernetes Deployment Spec
+# This template defines:
+# 1. A Kubernetes RuntimeClass registering ZYGOS as the OCI container handler.
+# 2. A Pod specifying 'zygos' as the runtimeClassName, mapping host directories
+#    securely and setting CPU/Memory resource constraints.
+
+---
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: zygos
+# The handler name matches the containerd runtime handler configured on the nodes
+handler: zygos
+
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: zygos-workload-demo
+  labels:
+    app: zygos-app
+spec:
+  # Instructs Kubernetes/Containerd to route this Pod to the ZYGOS runtime shim
+  runtimeClassName: zygos
+  
+  containers:
+    - name: zygos-guest
+      # This image was built using the scratch Dockerfile containing only app.wasm
+      image: registry.local/zygos-app:latest
+      imagePullPolicy: IfNotPresent
+      
+      # WASI Command Arguments passed to the Guest WASM
+      args: ["--verbose", "serve", "/data"]
+      
+      # Environment Variables mapped to WASI Environ
+      env:
+        - name: RUST_LOG
+          value: "info"
+        - name: APP_PORT
+          value: "8080"
+          
+      # Resource Limits translated dynamically by ZYGOS:
+      # - Memory Limit is mapped directly to WASM Store heap quotas
+      # - CPU Limit is translated to execution epoch deadlines
+      resources:
+        limits:
+          cpu: "500m"          # Equivalent to 50ms quota per 100ms period
+          memory: "100Mi"      # Hard ceiling for the WASM sandbox linear memory
+        requests:
+          cpu: "100m"
+          memory: "16Mi"
+          
+      # Directory Mounts mapped to pre-opened directory paths securely
+      volumeMounts:
+        - name: data-volume
+          mountPath: /data     # Safe pre-opened path virtualized under WASI
+  
+  volumes:
+    - name: data-volume
+      hostPath:
+        path: /var/lib/zygos/data
+        type: DirectoryOrCreate

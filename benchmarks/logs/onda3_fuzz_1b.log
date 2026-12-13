@@ -1,0 +1,13 @@
+1/1 fuzz_campaign_test.test.parallel mutation campaign on every core...[FUZZ] 109543424/1000000000 iter (11.0%) 21675827 iter/s gpu_state=1 hotspot_max=58C batches=4
+[FUZZ] 217264128/1000000000 iter (21.7%) 21493853 iter/s gpu_state=1 hotspot_max=58C batches=10
+[FUZZ] 323940352/1000000000 iter (32.4%) 21353360 iter/s gpu_state=1 hotspot_max=58C batches=15
+[FUZZ] 431144960/1000000000 iter (43.1%) 21304398 iter/s gpu_state=1 hotspot_max=58C batches=20
+[FUZZ] 538144768/1000000000 iter (53.8%) 21264901 iter/s gpu_state=1 hotspot_max=58C batches=26
+[FUZZ] 647843840/1000000000 iter (64.8%) 21326933 iter/s gpu_state=1 hotspot_max=58C batches=31
+[FUZZ] 751665152/1000000000 iter (75.2%) 21219416 iter/s gpu_state=1 hotspot_max=59C batches=37
+[FUZZ] 856162304/1000000000 iter (85.6%) 21151106 iter/s gpu_state=1 hotspot_max=60C batches=42
+[FUZZ] 956260352/1000000000 iter (95.6%) 20999996 iter/s gpu_state=1 hotspot_max=60C batches=47
+[FUZZ-RESULT] threads=16 iterations=1000000000 elapsed=48028 ms rate=20821182 iter/s decoded=243485144 validated=198280586 rejected=801719414 leak_samples=976563 leaks=0 exec_checked=48193 exec_fuel=58 exec_mismatches=0
+[FUZZ-GPU] requested=true state=ok batches=51 gpu_seeds=51416446 cpu_seeds=948583554 paused_ms=0 max_hotspot=60C
+OK
+All 1 tests passed.

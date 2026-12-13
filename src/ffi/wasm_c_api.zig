@@ -1,0 +1,100 @@
+const c_types = @import("wasm_c_types.zig");
+const c_runtime = @import("wasm_c_runtime.zig");
+const c_externs = @import("wasm_c_externs.zig");
+const ref_types = @import("wasm_c_ref_types.zig");
+
+pub const wasm_val_t = c_types.wasm_val_t;
+pub const wasm_val_vec_stub = c_types.wasm_val_vec_stub;
+pub const wasm_byte_vec_t = c_types.wasm_byte_vec_t;
+pub const wasm_engine_t = c_types.wasm_engine_t;
+pub const wasm_store_t = c_types.wasm_store_t;
+pub const wasm_valtype_t = c_types.wasm_valtype_t;
+pub const wasm_module_t = c_types.wasm_module_t;
+pub const wasm_instance_t = c_types.wasm_instance_t;
+pub const wasm_extern_t = c_types.wasm_extern_t;
+pub const wasm_func_t = c_types.wasm_func_t;
+pub const wasm_memory_t = c_types.wasm_memory_t;
+pub const wasm_global_t = c_types.wasm_global_t;
+pub const wasm_table_t = c_types.wasm_table_t;
+pub const wasm_extern_vec_stub = c_types.wasm_extern_vec_stub;
+pub const wasm_valtype_vec_stub = c_types.wasm_valtype_vec_stub;
+pub const wasm_limits_t = c_types.wasm_limits_t;
+pub const FuncDetails = c_types.FuncDetails;
+pub const MemoryDetails = c_types.MemoryDetails;
+pub const TableDetails = c_types.TableDetails;
+pub const GlobalDetails = c_types.GlobalDetails;
+pub const TagDetails = c_types.TagDetails;
+pub const wasm_trap_t = c_types.wasm_trap_t;
+pub const wasm_functype_t = c_types.wasm_functype_t;
+
+pub const valTypeToCKind = c_types.valTypeToCKind;
+pub const wasm_trap_delete = c_types.wasm_trap_delete;
+pub const wasm_valtype_new = c_types.wasm_valtype_new;
+pub const wasm_valtype_delete = c_types.wasm_valtype_delete;
+pub const wasm_valtype_kind = c_types.wasm_valtype_kind;
+pub const wasm_valtype_vec_new_empty = c_types.wasm_valtype_vec_new_empty;
+pub const wasm_valtype_vec_new_uninitialized = c_types.wasm_valtype_vec_new_uninitialized;
+pub const wasm_valtype_vec_delete = c_types.wasm_valtype_vec_delete;
+pub const wasm_val_vec_new_empty = c_types.wasm_val_vec_new_empty;
+pub const wasm_val_vec_new_uninitialized = c_types.wasm_val_vec_new_uninitialized;
+pub const wasm_val_vec_delete = c_types.wasm_val_vec_delete;
+pub const wasm_valtype_new_i32 = c_types.wasm_valtype_new_i32;
+pub const wasm_valtype_new_i64 = c_types.wasm_valtype_new_i64;
+pub const wasm_valtype_new_f32 = c_types.wasm_valtype_new_f32;
+pub const wasm_valtype_new_f64 = c_types.wasm_valtype_new_f64;
+pub const wasm_valtype_new_anyref = c_types.wasm_valtype_new_anyref;
+pub const wasm_valtype_new_funcref = c_types.wasm_valtype_new_funcref;
+pub const wasm_functype_new = c_types.wasm_functype_new;
+pub const wasm_functype_delete = c_types.wasm_functype_delete;
+
+pub const wasm_engine_new = c_runtime.wasm_engine_new;
+pub const wasm_engine_delete = c_runtime.wasm_engine_delete;
+pub const wasm_store_new = c_runtime.wasm_store_new;
+pub const wasm_store_delete = c_runtime.wasm_store_delete;
+pub const wasm_module_new = c_runtime.wasm_module_new;
+pub const wasm_module_validate = c_runtime.wasm_module_validate;
+pub const wasm_module_delete = c_runtime.wasm_module_delete;
+pub const wasm_instance_new = c_runtime.wasm_instance_new;
+pub const wasm_instance_delete = c_runtime.wasm_instance_delete;
+pub const wasm_instance_exports = c_runtime.wasm_instance_exports;
+
+pub const wasm_func_call = c_externs.wasm_func_call;
+pub const wasm_extern_as_func = c_externs.wasm_extern_as_func;
+pub const wasm_memory_new = c_externs.wasm_memory_new;
+pub const wasm_memory_delete = c_externs.wasm_memory_delete;
+pub const wasm_memory_data = c_externs.wasm_memory_data;
+pub const wasm_memory_data_size = c_externs.wasm_memory_data_size;
+pub const wasm_global_new = c_externs.wasm_global_new;
+pub const wasm_global_delete = c_externs.wasm_global_delete;
+pub const wasm_global_get = c_externs.wasm_global_get;
+pub const wasm_global_set = c_externs.wasm_global_set;
+pub const wasm_extern_kind = c_externs.wasm_extern_kind;
+pub const wasm_func_as_extern = c_externs.wasm_func_as_extern;
+pub const wasm_global_as_extern = c_externs.wasm_global_as_extern;
+pub const wasm_memory_as_extern = c_externs.wasm_memory_as_extern;
+pub const wasm_extern_as_memory = c_externs.wasm_extern_as_memory;
+pub const wasm_extern_as_global = c_externs.wasm_extern_as_global;
+pub const wasm_extern_vec_new_empty = c_externs.wasm_extern_vec_new_empty;
+pub const wasm_extern_vec_copy = c_externs.wasm_extern_vec_copy;
+pub const wasm_extern_vec_delete = c_externs.wasm_extern_vec_delete;
+
+// --- W3C Reflection Types C API Extensions ---
+pub const wasm_globaltype_t = ref_types.wasm_globaltype_t;
+pub const wasm_memorytype_t = ref_types.wasm_memorytype_t;
+pub const wasm_tabletype_t = ref_types.wasm_tabletype_t;
+pub const wasm_globaltype_new = ref_types.wasm_globaltype_new;
+pub const wasm_globaltype_delete = ref_types.wasm_globaltype_delete;
+pub const wasm_memorytype_new = ref_types.wasm_memorytype_new;
+pub const wasm_memorytype_delete = ref_types.wasm_memorytype_delete;
+pub const wasm_tabletype_new = ref_types.wasm_tabletype_new;
+pub const wasm_tabletype_delete = ref_types.wasm_tabletype_delete;
+pub const wasm_globaltype_content = ref_types.wasm_globaltype_content;
+pub const wasm_memorytype_limits = ref_types.wasm_memorytype_limits;
+pub const wasm_tabletype_limits = ref_types.wasm_tabletype_limits;
+
+comptime {
+    _ = c_types;
+    _ = c_runtime;
+    _ = c_externs;
+    _ = ref_types;
+}

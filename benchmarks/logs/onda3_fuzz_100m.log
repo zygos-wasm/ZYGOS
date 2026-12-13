@@ -1,0 +1,6 @@
+fuzz-campaign
++- run test stderr
+[FUZZ-RESULT] threads=16 iterations=100000000 elapsed=4512 ms rate=22160616 iter/s decoded=24354186 validated=19833080 rejected=80166920 leak_samples=97657 leaks=0 exec_checked=4880 exec_fuel=6 exec_mismatches=0
+[FUZZ-GPU] requested=false state=off batches=0 gpu_seeds=0 cpu_seeds=100000000 paused_ms=0 max_hotspot=0C
+failed command: ".\\.zig-cache\\o\\0f4c38a6cac532857282405f4cc9e0a7\\test.exe" "--cache-dir=.\\.zig-cache" --seed=0x55c56020 --listen=-
+

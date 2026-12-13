@@ -1,0 +1,15 @@
+FROM alpine:3.23
+
+RUN apk add --no-cache \
+    bash \
+    curl \
+    ovmf \
+    qemu-x86_64 \
+    qemu-aarch64 \
+    qemu-riscv64 \
+    qemu-loongarch64 \
+    qemu-system-x86_64 \
+    qemu-system-aarch64 \
+    qemu-system-riscv64
+
+WORKDIR /workspace

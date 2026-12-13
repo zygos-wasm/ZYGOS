@@ -1,0 +1,204 @@
+name: ZYGOS Enterprise CI Pipeline
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-format:
+    name: Code Style, SAST Hygiene & ABI Verification
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
+      - name: Verify Code Formatting
+        run: zig fmt --check src tests tools build build.zig
+
+      - name: Static Security Hygiene Audit
+        run: |
+          if grep -rnE "mock_mode|=====|@panic\(\"TODO\"\)" src/security/ src/jit/formal_lean4.zig; then
+            echo "Forbidden placeholder or mock pattern detected"
+            exit 1
+          fi
+
+      - name: Check C ABI SemVer Compatibility
+        run: zig build ffi-c-test --summary all
+
+  cross-target-builds:
+    name: Cross-Target Builds (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86_64-linux
+            flags: -Dtarget=x86_64-linux -Doptimize=ReleaseFast
+            check_size: false
+          - name: aarch64-linux
+            flags: -Dtarget=aarch64-linux -Doptimize=ReleaseFast
+            check_size: false
+          - name: wasm32-freestanding-minimal
+            flags: -Dtarget=wasm32-freestanding -Dwasm-freestanding-minimal=true -Doptimize=ReleaseSmall
+            check_size: true
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
+      - name: Build Cross-Target Artifact
+        run: zig build ${{ matrix.flags }} --summary all
+
+      - name: Assert Freestanding Minimal Size (< 90KB)
+        if: matrix.check_size
+        run: |
+          zig build freestanding-wasm --summary all
+          ARTIFACT="zig-out/bin/zygos_freestanding.wasm"
+          test -f "$ARTIFACT"
+          SIZE_BYTES=$(stat -c%s "$ARTIFACT")
+          echo "Freestanding minimal artifact size: ${SIZE_BYTES} bytes (limit: 92160 bytes)"
+          test "$SIZE_BYTES" -lt 92160
+
+  test-matrix:
+    name: Test Suite (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
+      - name: Run Full ZYGOS Test Suite
+        run: zig build test --summary all
+
+      - name: Build Production Release Binaries
+        run: zig build -Doptimize=ReleaseFast --summary all
+
+  formal-verification:
+    name: Formal Verification (Lean 4 & Z3 SMT)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
+      - name: Setup Lean 4 Prover
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain leanprover/lean4:v4.33.1
+          rm -f elan-init.sh
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+
+      - name: Install Z3 SMT Solver
+        run: sudo apt-get update && sudo apt-get install -y z3 libz3-dev
+
+      - name: Run Lean 4 Proof Assistant & Semantic Preservation Tests
+        run: |
+          zig build formal-lean4-test --summary all
+          zig build lean4-proof-assistant-test --summary all
+
+      - name: Run Z3 SMT Codegen & Equivalence Verification Tests
+        run: |
+          zig build formal-verification-test --summary all
+          zig build formal-smt-codegen-test --summary all
+
+  security-and-cve-replay:
+    name: Security Hardening & CVE Exploit Replay
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
+      - name: Run CVE Replay, Speculation, Enclave & Library Security Tests
+        run: |
+          zig build cve-replay-test --summary all
+          zig build security-speculation-test --summary all
+          zig build enclave-security-test --summary all
+          zig build enclave-hardware-test --summary all
+          zig build spectre-mitigation-test --summary all
+          zig build sandbox-zero-day-audit-test --summary all
+          zig build lib-unit-tests --summary all
+
+      - name: Run Sanitizer-Instrumented FFI & Fuzz Checks (ASan + UBSan)
+        run: |
+          zig build -Duse-asan=true -Duse-ubsan=true test-compile --summary all
+          zig build -Duse-asan=true -Duse-ubsan=true sanitizer-ffi-test --summary all
+          zig build -Duse-asan=true -Duse-ubsan=true fuzz-sanitized-compile --summary all
+
+  benchmark-report:
+    name: Performance Benchmarks & Regression Report
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
+      - name: Build ReleaseFast Binaries & Verify Bench Tracker
+        run: |
+          zig build -Doptimize=ReleaseFast --summary all
+          zig build bench-tracking-test --summary all
+          zig build benchmark-test --summary all
+
+      - name: Generate Structured JSON & Markdown Benchmark Reports
+        run: |
+          ./zig-out/bin/benchmark --json > benchmark-report.json
+          ./zig-out/bin/benchmark --md > benchmark-report.md
+          cat benchmark-report.md
+
+      - name: Upload Benchmark Reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: zygos-benchmark-reports
+          path: |
+            benchmark-report.json
+            benchmark-report.md

@@ -1,0 +1,10 @@
+[package]
+name = "zygos"
+version = "0.1.0"
+edition = "2021"
+authors = ["ZYGOS Core Team"]
+description = "Safe High-Performance WebAssembly Runtime Bindings for ZYGOS Engine"
+license = "MIT OR Apache-2.0"
+build = "build.rs"
+
+[dependencies]

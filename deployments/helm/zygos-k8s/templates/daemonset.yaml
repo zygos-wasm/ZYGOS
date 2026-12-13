@@ -1,0 +1,131 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "zygos-k8s.fullname" . }}-installer
+  labels:
+    app.kubernetes.io/name: {{ include "zygos-k8s.name" . }}
+    helm.sh/chart: {{ include "zygos-k8s.chart" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "zygos-k8s.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "zygos-k8s.name" . }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      automountServiceAccountToken: false
+      {{- if .Values.installer.restartContainerd }}
+      hostPID: true
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: shim-installer
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              echo "[ZYGOS Installer] Installing containerd-shim-zygos-v1 and zygos binaries..."
+              cp -f /bin/containerd-shim-zygos-v1 /host/opt/containerd/bin/containerd-shim-zygos-v1
+              cp -f /bin/zygos /host/opt/containerd/bin/zygos
+              chmod 0755 /host/opt/containerd/bin/containerd-shim-zygos-v1 /host/opt/containerd/bin/zygos
+
+              CONTAINERD_CONFIG="/host/etc/containerd/config.toml"
+              if [ -f "$CONTAINERD_CONFIG" ]; then
+                echo "[ZYGOS Installer] Checking containerd runtime configuration..."
+                if ! grep -q "io.containerd.zygos.v1" "$CONTAINERD_CONFIG"; then
+                  if grep -qE '^\s*version\s*=\s*3\b|io\.containerd\.cri\.v1\.runtime' "$CONTAINERD_CONFIG"; then
+                    echo "[ZYGOS Installer] Injecting ZYGOS runtime handler for containerd 2.x..."
+                    cat << 'EOF' >> "$CONTAINERD_CONFIG"
+
+              [plugins."io.containerd.cri.v1.runtime".containerd.runtimes.zygos]
+                runtime_type = "io.containerd.zygos.v1"
+                privileged_without_host_devices = false
+              EOF
+                  else
+                    echo "[ZYGOS Installer] Injecting ZYGOS runtime handler for containerd 1.x..."
+                    cat << 'EOF' >> "$CONTAINERD_CONFIG"
+
+              [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.zygos]
+                runtime_type = "io.containerd.zygos.v1"
+                runtime_engine = ""
+                runtime_root = ""
+                privileged_without_host_devices = false
+              EOF
+                  fi
+                  {{- if .Values.installer.restartContainerd }}
+                  echo "[ZYGOS Installer] Reloading containerd daemon..."
+                  pkill -SIGHUP containerd || true
+                  {{- end }}
+                fi
+              fi
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - DAC_OVERRIDE
+                - FOWNER
+                - CHOWN
+                {{- if .Values.installer.restartContainerd }}
+                - KILL
+                - SYS_PTRACE
+                {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: host-containerd-bin
+              mountPath: /host/opt/containerd/bin
+            - name: host-containerd-config
+              mountPath: /host/etc/containerd
+      containers:
+        - name: pause
+          image: "{{ .Values.pauseImage.repository }}:{{ .Values.pauseImage.tag }}"
+          imagePullPolicy: {{ .Values.pauseImage.pullPolicy }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: host-containerd-bin
+          hostPath:
+            path: {{ .Values.installer.hostInstallPath }}
+            type: DirectoryOrCreate
+        - name: host-containerd-config
+          hostPath:
+            path: {{ .Values.installer.hostContainerdConfigPath }}
+            type: DirectoryOrCreate
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

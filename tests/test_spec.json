@@ -1,0 +1,25 @@
+{
+  "source_filename": "test.wast",
+  "commands": [
+    {
+      "type": "module",
+      "line": 3,
+      "filename": "test.0.wasm"
+    },
+    {
+      "type": "assert_return",
+      "line": 4,
+      "action": {
+        "type": "invoke",
+        "field": "get",
+        "args": []
+      },
+      "expected": [
+        {
+          "type": "i32",
+          "value": "42"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,164 @@
+name: ZYGOS Enterprise Release & SLSA 3 Supply Chain
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build & Package (${{ matrix.target.os }}-${{ matrix.target.arch }})
+    runs-on: ${{ matrix.target.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - os: linux
+            arch: x86_64
+            runner: ubuntu-24.04
+            triple: x86_64-linux
+            ext: ""
+          - os: linux
+            arch: aarch64
+            runner: ubuntu-24.04
+            triple: aarch64-linux
+            ext: ""
+          - os: macos
+            arch: arm64
+            runner: macos-14
+            triple: aarch64-macos
+            ext: ""
+          - os: macos
+            arch: x86_64
+            runner: macos-15-intel
+            triple: x86_64-macos
+            ext: ""
+          - os: windows
+            arch: x86_64
+            runner: windows-2022
+            triple: x86_64-windows
+            ext: ".exe"
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
+      - name: Build ZYGOS Release Artifacts
+        run: |
+          zig build -Doptimize=ReleaseFast -Dtarget=${{ matrix.target.triple }} --summary all
+
+      - name: Package Distribution Bundle (Unix)
+        if: matrix.target.os != 'windows'
+        run: |
+          mkdir -p dist
+          cp zig-out/bin/zygos dist/
+          cp zig-out/bin/containerd-shim-zygos-v1 dist/
+          cp zig-out/lib/* dist/ 2>/dev/null || true
+          tar -czf zygos-${{ matrix.target.os }}-${{ matrix.target.arch }}.tar.gz -C dist .
+          sha256sum zygos-${{ matrix.target.os }}-${{ matrix.target.arch }}.tar.gz > zygos-${{ matrix.target.os }}-${{ matrix.target.arch }}.tar.gz.sha256
+
+      - name: Package Distribution Bundle (Windows)
+        if: matrix.target.os == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item zig-out/bin/zygos.exe dist/
+          Copy-Item zig-out/bin/containerd-shim-zygos-v1.exe dist/
+          Copy-Item zig-out/bin/*.dll dist/ -ErrorAction SilentlyContinue
+          Copy-Item zig-out/lib/* dist/ -ErrorAction SilentlyContinue
+          Compress-Archive -Path dist/* -DestinationPath zygos-windows-x86_64.zip
+          $hash = (Get-FileHash zygos-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  zygos-windows-x86_64.zip" | Out-File zygos-windows-x86_64.zip.sha256 -Encoding ascii
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: binaries-${{ matrix.target.os }}-${{ matrix.target.arch }}
+          path: |
+            zygos-${{ matrix.target.os }}-${{ matrix.target.arch }}.tar.gz*
+            zygos-windows-x86_64.zip*
+
+  provenance-and-sbom:
+    name: Generate SBOM & Sign Release Artifacts
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
+      - name: Install Cosign (Sigstore)
+        uses: sigstore/cosign-installer@59acb6260d9c0ba8f4a2f9d9b48431a222b68e20 # v3.5.0
+
+      - name: Download All Binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: release_assets
+          merge-multiple: true
+
+      - name: Generate SPDX 2.3 and CycloneDX 1.5 SBOM
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION="${RELEASE_TAG#v}"
+          zig run scripts/generate_sbom.zig -- --format all --out-dir release_assets --version "$VERSION"
+          cd release_assets
+          sha256sum sbom.spdx.json > sbom.spdx.json.sha256
+          sha256sum sbom.cyclonedx.json > sbom.cyclonedx.json.sha256
+
+      - name: Keyless Cryptographic Signing via Sigstore
+        run: |
+          cd release_assets
+          for file in *.tar.gz *.zip *.json; do
+            if [ -f "$file" ]; then
+              echo "Signing $file with Sigstore/Cosign..."
+              cosign sign-blob \
+                --yes \
+                --output-signature "${file}.sig" \
+                --output-certificate "${file}.pem" \
+                "$file"
+            fi
+          done
+
+      - name: Attest Build Provenance (SLSA 3)
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: |
+            release_assets/*.tar.gz
+            release_assets/*.zip
+
+      - name: Create GitHub Enterprise Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: |
+            release_assets/*
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

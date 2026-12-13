@@ -1,0 +1,443 @@
+const std = @import("std");
+const types = @import("../../types.zig");
+const errors = @import("../../errors.zig");
+const module = @import("../../module.zig");
+const helpers = @import("../helpers.zig");
+const store_def = @import("store_def.zig");
+const instance_store = @import("instance_store.zig");
+const memory_store = @import("memory_store.zig");
+const table_store = @import("table_store.zig");
+const linker_mod = @import("../linker.zig");
+const invoke_mod = @import("invoke.zig");
+
+const WasmError = errors.WasmError;
+const Module = module.Module;
+const Store = store_def.Store;
+const Instance = instance_store.Instance;
+const FunctionInstance = instance_store.FunctionInstance;
+const GlobalInstance = instance_store.GlobalInstance;
+const TagInstance = instance_store.TagInstance;
+const ExternalValue = instance_store.ExternalValue;
+const ExportInstance = instance_store.ExportInstance;
+const MemoryInstance = memory_store.MemoryInstance;
+const TableInstance = table_store.TableInstance;
+const Linker = linker_mod.Linker;
+const PAGE_SIZE = instance_store.PAGE_SIZE;
+const cloneFuncType = instance_store.cloneFuncType;
+const cloneCompositeTypes = instance_store.cloneCompositeTypes;
+const buildJumpTable = helpers.buildJumpTable;
+const evaluateConstExpr = helpers.evaluateConstExpr;
+
+pub fn instantiate(
+    allocator: std.mem.Allocator,
+    store: *Store,
+    module_val: *const Module,
+    linker: *const Linker,
+) WasmError!*Instance {
+    var transferred_quota = false;
+    if (store.tenant_quota) |tq| {
+        if (!tq.reserveInstance()) return error.TenantInstanceQuotaExceeded;
+    }
+    errdefer if (!transferred_quota) {
+        if (store.tenant_quota) |tq| tq.releaseInstance();
+    };
+
+    const start_time = @import("../../debug/telemetry.zig").getNsTimestamp();
+    // Telemetry span of the instantiation, when the Store has an active manager.
+    var span_inst: ?@import("../../debug/telemetry.zig").Span = null;
+    if (store.telemetry) |tel| span_inst = tel.startSpan("instantiate");
+    defer if (store.telemetry) |tel| {
+        if (span_inst) |*s| tel.endSpan(s);
+    };
+    store.epoch +%= 1;
+
+    if (store.enforce_security_audit) {
+        if (comptime !@import("build_options").wasm_freestanding_minimal) {
+            const sec = @import("../../security/analyzer.zig");
+            var analyzer = sec.BinarySecurityAnalyzer.init(allocator, .{});
+            const report = analyzer.analyze(module_val) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.ValidationError,
+            };
+            if (!report.is_safe) return error.ValidationError;
+        }
+    }
+
+    // Strict allocation bounds for tables, memories, and globals at instantiation time
+    if (module_val.tables.len > 64) return error.ValidationError;
+    if (module_val.globals.len > 10_000) return error.ValidationError;
+    if (module_val.memories.len > 64) return error.ValidationError;
+    if (module_val.elements.len > 10_000) return error.ValidationError;
+    if (module_val.datas.len > 10_000) return error.ValidationError;
+
+    var total_table_elements: u64 = 0;
+    for (module_val.tables) |t| {
+        total_table_elements += t.limits.min;
+    }
+    if (total_table_elements > 10_000_000) return error.ValidationError;
+
+    for (module_val.memories) |m| {
+        if (m.limits.min > 2048) return error.ValidationError;
+    }
+
+    var func_addrs = std.ArrayList(u32).empty;
+    defer func_addrs.deinit(allocator);
+    var table_addrs = std.ArrayList(u32).empty;
+    defer table_addrs.deinit(allocator);
+    var mem_addrs = std.ArrayList(u32).empty;
+    defer mem_addrs.deinit(allocator);
+    var global_addrs = std.ArrayList(u32).empty;
+    defer global_addrs.deinit(allocator);
+    var tag_addrs = std.ArrayList(u32).empty;
+    defer tag_addrs.deinit(allocator);
+
+    for (module_val.imports) |imp| {
+        const ext_val = linker.resolve(imp.module, imp.name) orelse {
+            return error.LinkError;
+        };
+
+        switch (imp.desc) {
+            .func => |type_idx| {
+                if (ext_val != .func) return error.LinkError;
+                const func_addr = ext_val.func;
+                if (func_addr >= store.funcs.items.len) return error.LinkError;
+                const func_inst = store.funcs.items[func_addr];
+
+                if (type_idx >= module_val.types.len) return error.LinkError;
+                const expected_type = switch (module_val.types[type_idx].def) {
+                    .func => |f| f,
+                    else => return error.LinkError,
+                };
+                switch (func_inst) {
+                    .wasm => |w| {
+                        if (!types.CompositeType.areRecTypesEquivalent(
+                            module_val.types,
+                            type_idx,
+                            w.module_instance.types,
+                            w.type_idx,
+                        )) return error.LinkError;
+                    },
+                    .host => |h| {
+                        if (!expected_type.equals(h.type)) return error.LinkError;
+                    },
+                }
+                try func_addrs.append(allocator, func_addr);
+            },
+            .table => |table_type| {
+                if (ext_val != .table) return error.LinkError;
+                const table_addr = ext_val.table;
+                if (table_addr >= store.tables.items.len) return error.LinkError;
+                const table_inst = store.tables.items[table_addr];
+
+                if (!types.isValTypeEquivalent(
+                    table_inst.owner_types,
+                    table_inst.ref_type.toValType(),
+                    table_inst.ref_meta,
+                    0,
+                    0,
+                    module_val.types,
+                    table_type.ref_type.toValType(),
+                    table_type.ref_meta,
+                    0,
+                    0,
+                )) return error.LinkError;
+                if (table_inst.elements.len < table_type.limits.min) return error.LinkError;
+                if (table_type.limits.max) |max| {
+                    if (table_inst.limits.max == null or table_inst.limits.max.? > max) return error.LinkError;
+                }
+                try table_addrs.append(allocator, table_addr);
+            },
+            .memory => |mem_type| {
+                if (ext_val != .memory) return error.LinkError;
+                const mem_addr = ext_val.memory;
+                if (mem_addr >= store.mems.items.len) return error.LinkError;
+                const mem_inst = store.mems.items[mem_addr];
+
+                const current_pages = @divExact(mem_inst.data.len, PAGE_SIZE);
+                if (current_pages < mem_type.limits.min) return error.LinkError;
+                if (mem_type.limits.max) |max| {
+                    if (mem_inst.limits.max == null or mem_inst.limits.max.? > max) return error.LinkError;
+                }
+                try mem_addrs.append(allocator, mem_addr);
+            },
+            .global => |global_type| {
+                if (ext_val != .global) return error.LinkError;
+                const global_addr = ext_val.global;
+                if (global_addr >= store.globals.items.len) return error.LinkError;
+                const global_inst = store.globals.items[global_addr];
+
+                if (global_inst.mutable != global_type.mutable) return error.LinkError;
+                const g_compatible = if (global_type.mutable)
+                    types.isValTypeEquivalent(
+                        global_inst.owner_types,
+                        global_inst.val_type,
+                        global_inst.ref_meta,
+                        0,
+                        0,
+                        module_val.types,
+                        global_type.val_type,
+                        global_type.ref_meta,
+                        0,
+                        0,
+                    )
+                else
+                    types.isValTypeSubtype(
+                        global_inst.val_type,
+                        global_inst.ref_meta,
+                        global_type.val_type,
+                        global_type.ref_meta,
+                        global_inst.owner_types,
+                        module_val.types,
+                    );
+                if (!g_compatible) return error.LinkError;
+                try global_addrs.append(allocator, global_addr);
+            },
+            .tag => |tag_type| {
+                if (ext_val != .tag) return error.LinkError;
+                const tag_addr = ext_val.tag;
+                if (tag_addr >= store.tags.items.len) return error.LinkError;
+                const tag_inst = store.tags.items[tag_addr];
+                if (tag_inst.type.attribute != tag_type.attribute) return error.LinkError;
+                if (tag_type.type_idx >= module_val.types.len) return error.LinkError;
+                const expected_ft = switch (module_val.types[tag_type.type_idx].def) {
+                    .func => |f| f,
+                    else => return error.LinkError,
+                };
+                if (!expected_ft.equals(tag_inst.func_type)) {
+                    return error.LinkError;
+                }
+                try tag_addrs.append(allocator, tag_addr);
+            },
+        }
+    }
+
+    var instance = try allocator.create(Instance);
+    instance.* = .{
+        .store = store,
+        .module = module_val,
+        .allocator = allocator,
+        .types = &.{},
+        .func_addrs = &.{},
+        .table_addrs = &.{},
+        .mem_addrs = &.{},
+        .global_addrs = &.{},
+        .tag_addrs = &.{},
+        .exports = &.{},
+        .id = @intFromPtr(instance),
+        .telemetry = store.telemetry,
+    };
+    transferred_quota = true;
+    var retire_on_err = false;
+    errdefer {
+        if (retire_on_err) {
+            store.retired_instances.append(allocator, instance) catch instance.deinit();
+        } else {
+            instance.deinit();
+        }
+    }
+
+    instance.types = try cloneCompositeTypes(allocator, module_val.types);
+    instance.func_addrs = try func_addrs.toOwnedSlice(allocator);
+    instance.table_addrs = try table_addrs.toOwnedSlice(allocator);
+    instance.mem_addrs = try mem_addrs.toOwnedSlice(allocator);
+    instance.global_addrs = try global_addrs.toOwnedSlice(allocator);
+    instance.tag_addrs = try tag_addrs.toOwnedSlice(allocator);
+    instance.module_datas = module_val.datas;
+    instance.module_elems = module_val.elements;
+    instance.dropped_datas = try allocator.alloc(bool, module_val.datas.len);
+    @memset(instance.dropped_datas, false);
+    instance.dropped_elems = try allocator.alloc(bool, module_val.elements.len);
+    @memset(instance.dropped_elems, false);
+
+    var allocated_tables = std.ArrayList(u32).empty;
+    defer allocated_tables.deinit(allocator);
+    for (module_val.tables) |t| {
+        const initial_elems = @as(usize, @intCast(t.limits.min));
+        if (store.tenant_quota) |tq| {
+            if (!tq.reserveTableElements(initial_elems)) return error.TenantQuotaExceeded;
+        }
+        errdefer if (store.tenant_quota) |tq| tq.releaseTableElements(initial_elems);
+        var table_inst = try TableInstance.init(allocator, t.ref_type, t.limits);
+        table_inst.ref_meta = types.RefMeta.resolve(t.ref_type.toValType(), t.ref_meta);
+        table_inst.owner_types = instance.types;
+        errdefer table_inst.deinit(allocator);
+        if (store.tenant_quota) |tq| {
+            table_inst.tenant_quota = tq.ref();
+        }
+        const addr = @as(u32, @intCast(store.tables.items.len));
+        try store.tables.append(allocator, table_inst);
+        try allocated_tables.append(allocator, addr);
+    }
+    if (allocated_tables.items.len > 0) {
+        const old_len = instance.table_addrs.len;
+        instance.table_addrs = try allocator.realloc(instance.table_addrs, old_len + allocated_tables.items.len);
+        @memcpy(instance.table_addrs[old_len..], allocated_tables.items);
+    }
+
+    var allocated_mems = std.ArrayList(u32).empty;
+    defer allocated_mems.deinit(allocator);
+    for (module_val.memories) |m| {
+        const initial_bytes = @as(usize, @intCast(m.limits.min)) * PAGE_SIZE;
+        if (store.tenant_quota) |tq| {
+            if (!tq.reserveMemory(initial_bytes)) return error.TenantQuotaExceeded;
+        }
+        errdefer if (store.tenant_quota) |tq| tq.releaseMemory(initial_bytes);
+        var mem_inst = try MemoryInstance.init(allocator, m.limits);
+        errdefer mem_inst.deinit(allocator);
+        if (store.tenant_quota) |tq| {
+            mem_inst.tenant_quota = tq.ref();
+        }
+        const addr = @as(u32, @intCast(store.mems.items.len));
+        try store.mems.append(allocator, mem_inst);
+        try allocated_mems.append(allocator, addr);
+    }
+    if (allocated_mems.items.len > 0) {
+        const old_len = instance.mem_addrs.len;
+        instance.mem_addrs = try allocator.realloc(instance.mem_addrs, old_len + allocated_mems.items.len);
+        @memcpy(instance.mem_addrs[old_len..], allocated_mems.items);
+    }
+
+    // Defined functions are created before any initializer is
+    // evaluated: the spec allocates every function address first,
+    // so a global or table initializer may reference a defined
+    // function with ref.func. Function creation reads only the
+    // module's types and code, never instance state, so the
+    // remaining phases (exports, active segments, start function)
+    // are unaffected by the move.
+    if (module_val.functions.len != module_val.codes.len) return error.ValidationError;
+    var allocated_funcs = std.ArrayList(u32).empty;
+    defer allocated_funcs.deinit(allocator);
+    for (module_val.functions, module_val.codes) |type_idx, code| {
+        if (type_idx >= module_val.types.len) return error.ValidationError;
+        const expected_type = module_val.types[type_idx];
+        const ft = switch (expected_type.def) {
+            .func => |f| f,
+            else => return error.ValidationError,
+        };
+        var cloned_type = try cloneFuncType(allocator, ft);
+        errdefer cloned_type.deinit(allocator);
+
+        const jump_table = try buildJumpTable(allocator, code.code, cloned_type);
+        const func_inst = FunctionInstance{
+            .wasm = .{
+                .type = cloned_type,
+                .type_idx = type_idx,
+                .module_instance = instance,
+                .code = code,
+                .jump_table = jump_table,
+            },
+        };
+        const addr = @as(u32, @intCast(store.funcs.items.len));
+        try store.funcs.append(allocator, func_inst);
+        try allocated_funcs.append(allocator, addr);
+    }
+    if (allocated_funcs.items.len > 0) {
+        const old_len = instance.func_addrs.len;
+        instance.func_addrs = try allocator.realloc(instance.func_addrs, old_len + allocated_funcs.items.len);
+        @memcpy(instance.func_addrs[old_len..], allocated_funcs.items);
+    }
+
+    if (module_val.globals.len > 0) {
+        const old_len = instance.global_addrs.len;
+        const full_slice = try allocator.realloc(instance.global_addrs, old_len + module_val.globals.len);
+        instance.global_addrs = full_slice;
+        errdefer instance.global_addrs = full_slice;
+
+        var init_count: usize = old_len;
+        for (module_val.globals) |g| {
+            instance.global_addrs = full_slice[0..init_count];
+            const init_val = try evaluateConstExpr(allocator, store, instance, g.init_expr);
+            var global_inst = GlobalInstance.init(init_val, g.type.mutable);
+            global_inst.val_type = g.type.val_type;
+            global_inst.ref_meta = types.RefMeta.resolve(g.type.val_type, g.type.ref_meta);
+            global_inst.owner_types = instance.types;
+            const addr = @as(u32, @intCast(store.globals.items.len));
+            try store.globals.append(allocator, global_inst);
+            full_slice[init_count] = addr;
+            init_count += 1;
+        }
+        instance.global_addrs = full_slice;
+    }
+
+    for (module_val.tables, allocated_tables.items) |t, table_addr| {
+        if (t.has_init_expr) {
+            const init_val = try evaluateConstExpr(allocator, store, instance, t.init_expr);
+            const elem_val: ?u32 = switch (init_val) {
+                .funcref => |f| f,
+                .externref => |e| e,
+                else => null,
+            };
+            @memset(store.tables.items[table_addr].elements, elem_val);
+        }
+    }
+
+    var allocated_tags = std.ArrayList(u32).empty;
+    defer allocated_tags.deinit(allocator);
+    for (module_val.tags) |tag| {
+        if (tag.type.type_idx >= module_val.types.len) return error.ValidationError;
+        const ft = switch (module_val.types[tag.type.type_idx].def) {
+            .func => |f| f,
+            else => return error.ValidationError,
+        };
+        var cloned_ft = try cloneFuncType(allocator, ft);
+        errdefer cloned_ft.deinit(allocator);
+        const tag_inst = TagInstance{ .type = tag.type, .func_type = cloned_ft };
+        const addr = @as(u32, @intCast(store.tags.items.len));
+        try store.tags.append(allocator, tag_inst);
+        try allocated_tags.append(allocator, addr);
+    }
+    if (allocated_tags.items.len > 0) {
+        const old_len = instance.tag_addrs.len;
+        instance.tag_addrs = try allocator.realloc(instance.tag_addrs, old_len + allocated_tags.items.len);
+        @memcpy(instance.tag_addrs[old_len..], allocated_tags.items);
+    }
+
+    var exports_list = std.ArrayList(ExportInstance).empty;
+    var exports_transferred = false;
+    errdefer if (!exports_transferred) {
+        for (exports_list.items) |*e| e.deinit(allocator);
+        exports_list.deinit(allocator);
+    };
+    for (module_val.exports) |exp| {
+        const name_copy = try allocator.dupe(u8, exp.name);
+        errdefer allocator.free(name_copy);
+        const ext_val = switch (exp.desc) {
+            .func => |idx| if (idx >= instance.func_addrs.len) return error.InstantiationError else ExternalValue{ .func = instance.func_addrs[idx] },
+            .table => |idx| if (idx >= instance.table_addrs.len) return error.InstantiationError else ExternalValue{ .table = instance.table_addrs[idx] },
+            .memory => |idx| if (idx >= instance.mem_addrs.len) return error.InstantiationError else ExternalValue{ .memory = instance.mem_addrs[idx] },
+            .global => |idx| if (idx >= instance.global_addrs.len) return error.InstantiationError else ExternalValue{ .global = instance.global_addrs[idx] },
+            .tag => |idx| if (idx >= instance.tag_addrs.len) return error.InstantiationError else ExternalValue{ .tag = instance.tag_addrs[idx] },
+        };
+        try exports_list.append(allocator, .{
+            .name = name_copy,
+            .value = ext_val,
+        });
+    }
+    instance.exports = try exports_list.toOwnedSlice(allocator);
+    exports_transferred = true;
+
+    retire_on_err = true;
+    try instance_store.initActiveSegments(allocator, store, instance, module_val);
+
+    if (module_val.start) |start_idx| {
+        if (start_idx >= instance.func_addrs.len) return error.InstantiationError;
+        const start_addr = instance.func_addrs[start_idx];
+        const results = try invoke_mod.invokeFunction(allocator, store, start_addr, &.{});
+        allocator.free(results);
+    }
+
+    if (store.telemetry) |tel| {
+        const duration = @as(u64, @intCast(@import("../../debug/telemetry.zig").getNsTimestamp() - start_time));
+        tel.recordInstantiationTime(duration);
+        tel.logInstanceCreate(instance.id, "anonymous-module");
+    }
+
+    store.updateTelemetryHeap();
+    store.updateTelemetryLinearMem();
+    if (comptime !@import("build_options").wasm_freestanding_minimal) {
+        const prometheus = @import("../../metrics/prometheus.zig");
+        prometheus.global_metrics.instances_created.inc();
+        prometheus.global_metrics.instances_active.inc();
+    }
+    return instance;
+}

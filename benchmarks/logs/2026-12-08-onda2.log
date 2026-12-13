@@ -1,0 +1,766 @@
+=== ZYGOS ONDA 2 RAW BENCHMARK LOG ===
+Date: 2026-12-08T17:23:33.8169177-03:00
+Zig: 0.17.1
+Wasmtime: wasmtime 46.0.1 (823d1b8f2 2026-06-24)
+PowerPlan: GUID do Esquema de Energia: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (Alto desempenho)
+CPU: AMD Ryzen 7 5800X3D 8-Core Processor (8C/16T)
+OS: Microsoft Windows 11 Pro 10.0.26300 64 bits
+
+=== BUILD (ReleaseFast) & BINARY SIZES (zig build -Doptimize=ReleaseFast) ===
+ABI compatibility verification: SUCCESS (20 functions verified across zygos.h, zygos_abi.sig, and FFI)
+Build Summary: 45/45 steps succeeded
+install success
++- install zygos_static cached
+|  +- compile lib zygos_static fast native cached 84ms MaxRSS:20M
+|     +- run exe abi_checker success 24ms
+|     |  +- compile exe abi_checker fast native cached 115ms MaxRSS:20M
+|     |     +- options cached
+|     +- options (reused)
++- install zygos cached
+|  +- compile lib zygos fast native cached 98ms MaxRSS:20M
+|     +- run exe abi_checker (+1 more reused dependencies)
+|     +- options (reused)
++- install ffi_test cached
+|  +- compile exe ffi_test fast native cached 68ms MaxRSS:20M
+|     +- WriteFile cached
+|     +- compile lib zygos fast native (+2 more reused dependencies)
+|     +- compile lib zygos fast native (+2 more reused dependencies)
++- install wasm_c_api_test cached
+|  +- compile exe wasm_c_api_test fast native cached 67ms MaxRSS:20M
+|     +- WriteFile (reused)
+|     +- compile lib zygos fast native (+2 more reused dependencies)
+|     +- compile lib zygos fast native (+2 more reused dependencies)
++- install containerd-shim-zygos-v1 cached
+|  +- compile exe containerd-shim-zygos-v1 fast native cached 216ms MaxRSS:20M
+|     +- options (reused)
+|     +- options (reused)
++- install zygos_fuzz_target cached
+|  +- compile lib zygos_fuzz_target fast native cached 103ms MaxRSS:20M
+|     +- options (reused)
++- install spec_runner cached
+|  +- compile exe spec_runner fast native cached 201ms MaxRSS:20M
+|     +- options (reused)
+|     +- options (reused)
++- install sightglass-runner cached
+|  +- compile exe sightglass-runner fast native cached 108ms MaxRSS:20M
+|     +- options (reused)
+|     +- options (reused)
++- install diff_fuzz cached
+|  +- compile exe diff_fuzz fast native cached 103ms MaxRSS:20M
+|     +- options (reused)
+|     +- options (reused)
++- install oom_fuzz cached
+|  +- compile exe oom_fuzz fast native cached 192ms MaxRSS:20M
+|     +- options (reused)
+|     +- options (reused)
++- install osr_test cached
+|  +- compile exe osr_test fast native cached 121ms MaxRSS:20M
+|     +- options (reused)
+|     +- options (reused)
++- install benchmark cached
+|  +- compile exe benchmark fast native cached 117ms MaxRSS:20M
+|     +- options (reused)
+|     +- options (reused)
++- install edge_server_stress_bench cached
+|  +- compile exe edge_server_stress_bench fast native cached 106ms MaxRSS:20M
+|     +- options (reused)
+|     +- options (reused)
++- install aot_bench_test cached
+|  +- compile exe aot_bench_test fast native cached 105ms MaxRSS:20M
+|     +- options (reused)
+|     +- options (reused)
++- install sightglass-adapter-bench cached
+|  +- compile exe sightglass-adapter-bench fast native cached 177ms MaxRSS:20M
+|     +- options (reused)
++- install heavy_cloud_disadvantage_bench cached
+|  +- compile exe heavy_cloud_disadvantage_bench fast native cached 117ms MaxRSS:20M
+|     +- options (reused)
++- install unbiased_realworld_disadvantage_bench cached
+|  +- compile exe unbiased_realworld_disadvantage_bench fast native cached 143ms MaxRSS:20M
+|     +- options (reused)
++- install llvm_tier3_bench cached
+|  +- compile exe llvm_tier3_bench fast native cached 162ms MaxRSS:20M
+|     +- options (reused)
++- install cold_startup_bench cached
+|  +- compile exe cold_startup_bench fast native cached 125ms MaxRSS:20M
+|     +- options (reused)
++- install zygos success
+   +- compile exe zygos fast native cached 110ms MaxRSS:20M
+      +- options (reused)
+      +- options (reused)
+
+C:\Users\build\.config\development-ide\scratch\zwasm\zig-out\bin\zygos.dll: 2039808 bytes | 1.945 MiB | 2.04 MB
+C:\Users\build\.config\development-ide\scratch\zwasm\zig-out\bin\zygos.exe: 5744128 bytes | 5.478 MiB | 5.744 MB
+C:\Users\build\.config\development-ide\scratch\zwasm\zig-out\lib\zygos_static.lib: 10322348 bytes | 9.844 MiB | 10.322 MB
+C:\Users\build\.config\development-ide\scratch\zwasm\zig-out\lib\zygos.lib: 20284 bytes | 0.019 MiB | 0.02 MB
+C:\Users\build\.config\development-ide\scratch\zwasm\zig-out\bin\zygos_freestanding.wasm: 16852 bytes | 0.016 MiB | 0.017 MB
+
+=== WASI P1, DLPACK & W3C MANIFEST VERIFICATION ===
+wasi_snapshot_preview1_syscalls=18
+dlpack_occurrences_in_src=0
+w3c_spec_manifests=97
+
+=== 1M TIGHT LOOP BENCHMARK (5 runs x 15 iters each, zig-out/bin/benchmark.exe --json) ===
+--- BENCH_JSON_RUN 1/5 ---
+{
+  "timestamp_unix_s": 1796761434,
+  "warmup_ms": 50,
+  "cooldown_ms": 100,
+  "runs_per_bench": 15,
+  "benchmarks": [
+    {"name": "1. Pure Interpreter (No Fuel/Epoch)", "supported": true, "iqm_ns": 139073155, "min_ns": 112748200, "median_ns": 139591600, "max_ns": 185490900, "iqm_ms": 139.073, "min_ms": 112.748, "median_ms": 139.592, "max_ms": 185.491},
+    {"name": "2. Interpreter with Fuel Costing", "supported": true, "iqm_ns": 134606644, "min_ns": 114031500, "median_ns": 135279900, "max_ns": 169827900, "iqm_ms": 134.607, "min_ms": 114.032, "median_ms": 135.280, "max_ms": 169.828},
+    {"name": "3. Interpreter with Epoch Manager", "supported": true, "iqm_ns": 121892533, "min_ns": 112182400, "median_ns": 122167200, "max_ns": 144104800, "iqm_ms": 121.893, "min_ms": 112.182, "median_ms": 122.167, "max_ms": 144.105},
+    {"name": "4. JIT (Tier-1 Baseline)", "supported": true, "iqm_ns": 6955533, "min_ns": 6503000, "median_ns": 6701700, "max_ns": 9019300, "iqm_ms": 6.956, "min_ms": 6.503, "median_ms": 6.702, "max_ms": 9.019},
+    {"name": "5. JIT (Tier-2 Optimizing)", "supported": true, "iqm_ns": 6021022, "min_ns": 5832500, "median_ns": 5942700, "max_ns": 9126600, "iqm_ms": 6.021, "min_ms": 5.833, "median_ms": 5.943, "max_ms": 9.127}
+  ]
+}
+--- BENCH_JSON_RUN 2/5 ---
+{
+  "timestamp_unix_s": 1796761452,
+  "warmup_ms": 50,
+  "cooldown_ms": 100,
+  "runs_per_bench": 15,
+  "benchmarks": [
+    {"name": "1. Pure Interpreter (No Fuel/Epoch)", "supported": true, "iqm_ns": 125221677, "min_ns": 113775900, "median_ns": 122142200, "max_ns": 140685200, "iqm_ms": 125.222, "min_ms": 113.776, "median_ms": 122.142, "max_ms": 140.685},
+    {"name": "2. Interpreter with Fuel Costing", "supported": true, "iqm_ns": 127807333, "min_ns": 118744000, "median_ns": 127845000, "max_ns": 145557500, "iqm_ms": 127.807, "min_ms": 118.744, "median_ms": 127.845, "max_ms": 145.558},
+    {"name": "3. Interpreter with Epoch Manager", "supported": true, "iqm_ns": 126808933, "min_ns": 113814000, "median_ns": 122093100, "max_ns": 150397000, "iqm_ms": 126.809, "min_ms": 113.814, "median_ms": 122.093, "max_ms": 150.397},
+    {"name": "4. JIT (Tier-1 Baseline)", "supported": true, "iqm_ns": 7183255, "min_ns": 6507800, "median_ns": 7011400, "max_ns": 9479900, "iqm_ms": 7.183, "min_ms": 6.508, "median_ms": 7.011, "max_ms": 9.480},
+    {"name": "5. JIT (Tier-2 Optimizing)", "supported": true, "iqm_ns": 5937633, "min_ns": 5832600, "median_ns": 5889500, "max_ns": 8941900, "iqm_ms": 5.938, "min_ms": 5.833, "median_ms": 5.890, "max_ms": 8.942}
+  ]
+}
+--- BENCH_JSON_RUN 3/5 ---
+{
+  "timestamp_unix_s": 1796761470,
+  "warmup_ms": 50,
+  "cooldown_ms": 100,
+  "runs_per_bench": 15,
+  "benchmarks": [
+    {"name": "1. Pure Interpreter (No Fuel/Epoch)", "supported": true, "iqm_ns": 122685211, "min_ns": 111860400, "median_ns": 121698500, "max_ns": 152270300, "iqm_ms": 122.685, "min_ms": 111.860, "median_ms": 121.699, "max_ms": 152.270},
+    {"name": "2. Interpreter with Fuel Costing", "supported": true, "iqm_ns": 126571533, "min_ns": 116264100, "median_ns": 127589700, "max_ns": 149244400, "iqm_ms": 126.572, "min_ms": 116.264, "median_ms": 127.590, "max_ms": 149.244},
+    {"name": "3. Interpreter with Epoch Manager", "supported": true, "iqm_ns": 122836400, "min_ns": 113176200, "median_ns": 119831000, "max_ns": 149375000, "iqm_ms": 122.836, "min_ms": 113.176, "median_ms": 119.831, "max_ms": 149.375},
+    {"name": "4. JIT (Tier-1 Baseline)", "supported": true, "iqm_ns": 7055933, "min_ns": 6029000, "median_ns": 6759700, "max_ns": 9450100, "iqm_ms": 7.056, "min_ms": 6.029, "median_ms": 6.760, "max_ms": 9.450},
+    {"name": "5. JIT (Tier-2 Optimizing)", "supported": true, "iqm_ns": 6137100, "min_ns": 5815500, "median_ns": 5937100, "max_ns": 8800100, "iqm_ms": 6.137, "min_ms": 5.816, "median_ms": 5.937, "max_ms": 8.800}
+  ]
+}
+--- BENCH_JSON_RUN 4/5 ---
+{
+  "timestamp_unix_s": 1796761488,
+  "warmup_ms": 50,
+  "cooldown_ms": 100,
+  "runs_per_bench": 15,
+  "benchmarks": [
+    {"name": "1. Pure Interpreter (No Fuel/Epoch)", "supported": true, "iqm_ns": 129131533, "min_ns": 114379100, "median_ns": 130040900, "max_ns": 147626200, "iqm_ms": 129.132, "min_ms": 114.379, "median_ms": 130.041, "max_ms": 147.626},
+    {"name": "2. Interpreter with Fuel Costing", "supported": true, "iqm_ns": 126772044, "min_ns": 114388200, "median_ns": 124356500, "max_ns": 147927500, "iqm_ms": 126.772, "min_ms": 114.388, "median_ms": 124.357, "max_ms": 147.928},
+    {"name": "3. Interpreter with Epoch Manager", "supported": true, "iqm_ns": 119929922, "min_ns": 113926600, "median_ns": 118748400, "max_ns": 148398800, "iqm_ms": 119.930, "min_ms": 113.927, "median_ms": 118.748, "max_ms": 148.399},
+    {"name": "4. JIT (Tier-1 Baseline)", "supported": true, "iqm_ns": 6809944, "min_ns": 6171000, "median_ns": 6584400, "max_ns": 9528900, "iqm_ms": 6.810, "min_ms": 6.171, "median_ms": 6.584, "max_ms": 9.529},
+    {"name": "5. JIT (Tier-2 Optimizing)", "supported": true, "iqm_ns": 6563811, "min_ns": 5840000, "median_ns": 6115600, "max_ns": 9031700, "iqm_ms": 6.564, "min_ms": 5.840, "median_ms": 6.116, "max_ms": 9.032}
+  ]
+}
+--- BENCH_JSON_RUN 5/5 ---
+{
+  "timestamp_unix_s": 1796761506,
+  "warmup_ms": 50,
+  "cooldown_ms": 100,
+  "runs_per_bench": 15,
+  "benchmarks": [
+    {"name": "1. Pure Interpreter (No Fuel/Epoch)", "supported": true, "iqm_ns": 123936177, "min_ns": 112320800, "median_ns": 121428200, "max_ns": 146524600, "iqm_ms": 123.936, "min_ms": 112.321, "median_ms": 121.428, "max_ms": 146.525},
+    {"name": "2. Interpreter with Fuel Costing", "supported": true, "iqm_ns": 124755144, "min_ns": 116798000, "median_ns": 124348900, "max_ns": 139078000, "iqm_ms": 124.755, "min_ms": 116.798, "median_ms": 124.349, "max_ms": 139.078},
+    {"name": "3. Interpreter with Epoch Manager", "supported": true, "iqm_ns": 123411022, "min_ns": 113698800, "median_ns": 121120100, "max_ns": 144429500, "iqm_ms": 123.411, "min_ms": 113.699, "median_ms": 121.120, "max_ms": 144.430},
+    {"name": "4. JIT (Tier-1 Baseline)", "supported": true, "iqm_ns": 6914255, "min_ns": 6024700, "median_ns": 6745900, "max_ns": 16734300, "iqm_ms": 6.914, "min_ms": 6.025, "median_ms": 6.746, "max_ms": 16.734},
+    {"name": "5. JIT (Tier-2 Optimizing)", "supported": true, "iqm_ns": 6032322, "min_ns": 5844700, "median_ns": 5961000, "max_ns": 9066400, "iqm_ms": 6.032, "min_ms": 5.845, "median_ms": 5.961, "max_ms": 9.066}
+  ]
+}
+
+=== NATIVE C BASELINE (zig cc -O3 benchmarks/native_loop.c) ===
+Native C (zig cc -O3, dead-loop elided) | IQM: 0.000ms | Min: 0.000ms | Med: 0.000ms | Max: 0.000ms
+Native C (zig cc -O3, 1M reg loop) | IQM: 0.240ms | Min: 0.225ms | Med: 0.229ms | Max: 0.497ms
+
+=== WASMTIME 46.0.1 1M vs 100M LOOP REFERENCE (15 runs each, CLI wall-clock) ===
+wasmtime_1m_runs_ms=43.937,38.345,38.32,42.127,45.869,47.447,43.482,40.26,37.304,41.815,44.049,43.055,40.952,49.791,42.283
+wasmtime_100m_runs_ms=71.289,87.654,63.081,78.352,65.067,75.589,64.49,75.748,62.62,82.899,67.876,77.77,87.238,85.407,75.602
+wasmtime_1m_median_ms=42.283 min_ms=37.304 max_ms=49.791
+wasmtime_100m_median_ms=75.602 min_ms=62.62 max_ms=87.654
+wasmtime_marginal_per_1m_ms=0.337
+
+=== EDGE BENCH (3 runs, zig-out/bin/edge_server_stress_bench.exe) ===
+--- EDGE_RUN 1/3 ---
+
+----------------------------------------------------------------------------------------------------
+       ZYGOS: THE EDGE SERVER & HIGH-DENSITY MULTITENANCY STRESS BENCHMARK        
+----------------------------------------------------------------------------------------------------
+
+--- METRIC 1: Cold Start Instantiation Latency (Module Size: 41 bytes) ---
+  [Methodology]: Full cycle measurement (Decode + Validate + Memory Reserve + Instantiate) per run.
+  [ZYGOS v2.0] Cold Start Instantiations/sec :   35145.68 ops/sec
+  [ZYGOS v2.0] IQM Instantiation Latency     :      28.45 us/inst
+  [ZYGOS v2.0] Median Instantiation Latency  :      27.30 us/inst
+  [ZYGOS v2.0] Min / Max Latency             : 22.10 us / 152.20 us
+--- METRIC 2: Resident Set Size (RSS) Memory Scalability (1,000 Active Concurrent Instances) ---
+  [ZYGOS v2.0] Active Concurrent Instances   : 1000 instances
+  [ZYGOS v2.0] Total Linear Memories Active  : 1000 memories
+  [ZYGOS v2.0] Struct Metadata Footprint     :   8.46 KB/instance (@sizeOf Instance + MemoryInstance)
+  [ZYGOS v2.0] OS WorkingSet RSS Delta       : 74008 KB total ( 74.01 KB/instance incl. 64 KiB backing pages)
+--- METRIC 3: Dynamic JIT Compilation Throughput (Module Size: 41 bytes) ---
+  [Methodology]: 41-byte WASM module submitted to dynamic JIT compilation.
+  [ZYGOS v2.0] Dynamic JIT Throughput        :   21308.79 functions/sec
+  [ZYGOS v2.0] Dynamic JIT Compile Latency   :      46.93 us/func (IQM)
+--- METRIC 4: Lock-Free Epoch Preemption Latency (Infinite Loop Interruption) ---
+  [ZYGOS v2.0] Interruption Target Deadline  : 1,000.00 us (1.0 ms)
+  [ZYGOS v2.0] Actual Preemption Time (IQM)  :      42.92 us
+  [ZYGOS v2.0] Preemption Overhead Delta     :       0.00 us over target
+  >> ZYGOS Lock-Free Epoch Safepoint         : SUB-MILLISECOND PRECISION INTERRUPT!
+
+----------------------------------------------------------------------------------------------------
+BENCHMARK CONCLUSION: HIGH-DENSITY EDGE SERVER & SERVERLESS COLD STARTS COMPLETED
+----------------------------------------------------------------------------------------------------
+
+--- EDGE_RUN 2/3 ---
+
+----------------------------------------------------------------------------------------------------
+       ZYGOS: THE EDGE SERVER & HIGH-DENSITY MULTITENANCY STRESS BENCHMARK        
+----------------------------------------------------------------------------------------------------
+
+--- METRIC 1: Cold Start Instantiation Latency (Module Size: 41 bytes) ---
+  [Methodology]: Full cycle measurement (Decode + Validate + Memory Reserve + Instantiate) per run.
+  [ZYGOS v2.0] Cold Start Instantiations/sec :   34104.09 ops/sec
+  [ZYGOS v2.0] IQM Instantiation Latency     :      29.32 us/inst
+  [ZYGOS v2.0] Median Instantiation Latency  :      27.50 us/inst
+  [ZYGOS v2.0] Min / Max Latency             : 22.20 us / 125.50 us
+--- METRIC 2: Resident Set Size (RSS) Memory Scalability (1,000 Active Concurrent Instances) ---
+  [ZYGOS v2.0] Active Concurrent Instances   : 1000 instances
+  [ZYGOS v2.0] Total Linear Memories Active  : 1000 memories
+  [ZYGOS v2.0] Struct Metadata Footprint     :   8.46 KB/instance (@sizeOf Instance + MemoryInstance)
+  [ZYGOS v2.0] OS WorkingSet RSS Delta       : 73992 KB total ( 73.99 KB/instance incl. 64 KiB backing pages)
+--- METRIC 3: Dynamic JIT Compilation Throughput (Module Size: 41 bytes) ---
+  [Methodology]: 41-byte WASM module submitted to dynamic JIT compilation.
+  [ZYGOS v2.0] Dynamic JIT Throughput        :   20828.13 functions/sec
+  [ZYGOS v2.0] Dynamic JIT Compile Latency   :      48.01 us/func (IQM)
+--- METRIC 4: Lock-Free Epoch Preemption Latency (Infinite Loop Interruption) ---
+  [ZYGOS v2.0] Interruption Target Deadline  : 1,000.00 us (1.0 ms)
+  [ZYGOS v2.0] Actual Preemption Time (IQM)  :      43.55 us
+  [ZYGOS v2.0] Preemption Overhead Delta     :       0.00 us over target
+  >> ZYGOS Lock-Free Epoch Safepoint         : SUB-MILLISECOND PRECISION INTERRUPT!
+
+----------------------------------------------------------------------------------------------------
+BENCHMARK CONCLUSION: HIGH-DENSITY EDGE SERVER & SERVERLESS COLD STARTS COMPLETED
+----------------------------------------------------------------------------------------------------
+
+--- EDGE_RUN 3/3 ---
+
+----------------------------------------------------------------------------------------------------
+       ZYGOS: THE EDGE SERVER & HIGH-DENSITY MULTITENANCY STRESS BENCHMARK        
+----------------------------------------------------------------------------------------------------
+
+--- METRIC 1: Cold Start Instantiation Latency (Module Size: 41 bytes) ---
+  [Methodology]: Full cycle measurement (Decode + Validate + Memory Reserve + Instantiate) per run.
+  [ZYGOS v2.0] Cold Start Instantiations/sec :   37485.47 ops/sec
+  [ZYGOS v2.0] IQM Instantiation Latency     :      26.68 us/inst
+  [ZYGOS v2.0] Median Instantiation Latency  :      27.20 us/inst
+  [ZYGOS v2.0] Min / Max Latency             : 22.30 us / 136.80 us
+--- METRIC 2: Resident Set Size (RSS) Memory Scalability (1,000 Active Concurrent Instances) ---
+  [ZYGOS v2.0] Active Concurrent Instances   : 1000 instances
+  [ZYGOS v2.0] Total Linear Memories Active  : 1000 memories
+  [ZYGOS v2.0] Struct Metadata Footprint     :   8.46 KB/instance (@sizeOf Instance + MemoryInstance)
+  [ZYGOS v2.0] OS WorkingSet RSS Delta       : 74004 KB total ( 74.00 KB/instance incl. 64 KiB backing pages)
+--- METRIC 3: Dynamic JIT Compilation Throughput (Module Size: 41 bytes) ---
+  [Methodology]: 41-byte WASM module submitted to dynamic JIT compilation.
+  [ZYGOS v2.0] Dynamic JIT Throughput        :   39731.42 functions/sec
+  [ZYGOS v2.0] Dynamic JIT Compile Latency   :      25.17 us/func (IQM)
+--- METRIC 4: Lock-Free Epoch Preemption Latency (Infinite Loop Interruption) ---
+  [ZYGOS v2.0] Interruption Target Deadline  : 1,000.00 us (1.0 ms)
+  [ZYGOS v2.0] Actual Preemption Time (IQM)  :      42.59 us
+  [ZYGOS v2.0] Preemption Overhead Delta     :       0.00 us over target
+  >> ZYGOS Lock-Free Epoch Safepoint         : SUB-MILLISECOND PRECISION INTERRUPT!
+
+----------------------------------------------------------------------------------------------------
+BENCHMARK CONCLUSION: HIGH-DENSITY EDGE SERVER & SERVERLESS COLD STARTS COMPLETED
+----------------------------------------------------------------------------------------------------
+
+
+=== COLD STARTUP BENCH (>10 MiB, 5 runs, zig-out/bin/cold_startup_bench.exe) ===
+--- COLD_STARTUP_RUN 1/5 ---
+
+----------------------------------------------------------------------------------------------------
+   ZYGOS COLD STARTUP & DECODER BENCHMARK SUITE (>10 MiB MODULE)   
+----------------------------------------------------------------------------------------------------
+
+--- COLD STARTUP BENCHMARK RESULT ---
+  [Module Size]          : 10.00 MiB (3874 functions)
+  [Cold Startup Latency] : 151.0947 ms
+
+--- COLD_STARTUP_RUN 2/5 ---
+
+----------------------------------------------------------------------------------------------------
+   ZYGOS COLD STARTUP & DECODER BENCHMARK SUITE (>10 MiB MODULE)   
+----------------------------------------------------------------------------------------------------
+
+--- COLD STARTUP BENCHMARK RESULT ---
+  [Module Size]          : 10.00 MiB (3874 functions)
+  [Cold Startup Latency] : 146.0921 ms
+
+--- COLD_STARTUP_RUN 3/5 ---
+
+----------------------------------------------------------------------------------------------------
+   ZYGOS COLD STARTUP & DECODER BENCHMARK SUITE (>10 MiB MODULE)   
+----------------------------------------------------------------------------------------------------
+
+--- COLD STARTUP BENCHMARK RESULT ---
+  [Module Size]          : 10.00 MiB (3874 functions)
+  [Cold Startup Latency] : 153.7093 ms
+
+--- COLD_STARTUP_RUN 4/5 ---
+
+----------------------------------------------------------------------------------------------------
+   ZYGOS COLD STARTUP & DECODER BENCHMARK SUITE (>10 MiB MODULE)   
+----------------------------------------------------------------------------------------------------
+
+--- COLD STARTUP BENCHMARK RESULT ---
+  [Module Size]          : 10.00 MiB (3874 functions)
+  [Cold Startup Latency] : 152.8472 ms
+
+--- COLD_STARTUP_RUN 5/5 ---
+
+----------------------------------------------------------------------------------------------------
+   ZYGOS COLD STARTUP & DECODER BENCHMARK SUITE (>10 MiB MODULE)   
+----------------------------------------------------------------------------------------------------
+
+--- COLD STARTUP BENCHMARK RESULT ---
+  [Module Size]          : 10.00 MiB (3874 functions)
+  [Cold Startup Latency] : 147.4201 ms
+
+
+=== HEAVY BENCH (3 runs, zig-out/bin/heavy_cloud_disadvantage_bench.exe) ===
+--- HEAVY_RUN 1/3 ---
+
+----------------------------------------------------------------------------------------------------
+   ZYGOS CLOUD WORKLOAD & COMPUTE THROUGHPUT BENCHMARK SUITE   
+----------------------------------------------------------------------------------------------------
+
+--- WORKLOAD 1: Warm Run - Heavy WASM Compute Throughput (50M Loop Iterations) ---
+  [Methodology]: Genuine Wasm bytecode compiled via ZYGOS Native JIT (50,000,000 iterations).
+  [ZYGOS WASM Loop] 50M Iterations Warm Time  :   346.31 ms
+  [ZYGOS WASM Loop] Measured Iteration Rate   :   144.38 M iters/sec
+
+--- WORKLOAD 2: WASM GC Stress Test (100,000 StructRef Allocations & Mark-and-Sweep) ---
+  [Methodology]: Allocation of 100,000 structref instances with TLABs and collection cycles.
+  [ZYGOS TLAB GC] Total Objects Managed : 100000 objects
+  [ZYGOS TLAB GC] Total Allocation Time : 5.67 ms
+  [ZYGOS TLAB GC] Allocation Throughput : 17633263.39 obj/sec
+
+--- WORKLOAD 3: Runtime Capabilities & W3C Suite Reference ---
+  [ZYGOS] Native JIT Backend Active             : YES (x86_64/ARM64)
+  [ZYGOS] W3C Suite (zig build test-w3c-spec)   : See tests/w3c_conformance_real_report.md (19,236 executed assertions)
+
+----------------------------------------------------------------------------------------------------
+BENCHMARK SUMMARY: COMPLETED CLOUD WORKLOAD SUITE
+----------------------------------------------------------------------------------------------------
+
+--- HEAVY_RUN 2/3 ---
+
+----------------------------------------------------------------------------------------------------
+   ZYGOS CLOUD WORKLOAD & COMPUTE THROUGHPUT BENCHMARK SUITE   
+----------------------------------------------------------------------------------------------------
+
+--- WORKLOAD 1: Warm Run - Heavy WASM Compute Throughput (50M Loop Iterations) ---
+  [Methodology]: Genuine Wasm bytecode compiled via ZYGOS Native JIT (50,000,000 iterations).
+  [ZYGOS WASM Loop] 50M Iterations Warm Time  :   352.83 ms
+  [ZYGOS WASM Loop] Measured Iteration Rate   :   141.71 M iters/sec
+
+--- WORKLOAD 2: WASM GC Stress Test (100,000 StructRef Allocations & Mark-and-Sweep) ---
+  [Methodology]: Allocation of 100,000 structref instances with TLABs and collection cycles.
+  [ZYGOS TLAB GC] Total Objects Managed : 100000 objects
+  [ZYGOS TLAB GC] Total Allocation Time : 5.22 ms
+  [ZYGOS TLAB GC] Allocation Throughput : 19166634.72 obj/sec
+
+--- WORKLOAD 3: Runtime Capabilities & W3C Suite Reference ---
+  [ZYGOS] Native JIT Backend Active             : YES (x86_64/ARM64)
+  [ZYGOS] W3C Suite (zig build test-w3c-spec)   : See tests/w3c_conformance_real_report.md (19,236 executed assertions)
+
+----------------------------------------------------------------------------------------------------
+BENCHMARK SUMMARY: COMPLETED CLOUD WORKLOAD SUITE
+----------------------------------------------------------------------------------------------------
+
+--- HEAVY_RUN 3/3 ---
+
+----------------------------------------------------------------------------------------------------
+   ZYGOS CLOUD WORKLOAD & COMPUTE THROUGHPUT BENCHMARK SUITE   
+----------------------------------------------------------------------------------------------------
+
+--- WORKLOAD 1: Warm Run - Heavy WASM Compute Throughput (50M Loop Iterations) ---
+  [Methodology]: Genuine Wasm bytecode compiled via ZYGOS Native JIT (50,000,000 iterations).
+  [ZYGOS WASM Loop] 50M Iterations Warm Time  :   332.25 ms
+  [ZYGOS WASM Loop] Measured Iteration Rate   :   150.49 M iters/sec
+
+--- WORKLOAD 2: WASM GC Stress Test (100,000 StructRef Allocations & Mark-and-Sweep) ---
+  [Methodology]: Allocation of 100,000 structref instances with TLABs and collection cycles.
+  [ZYGOS TLAB GC] Total Objects Managed : 100000 objects
+  [ZYGOS TLAB GC] Total Allocation Time : 5.31 ms
+  [ZYGOS TLAB GC] Allocation Throughput : 18838422.85 obj/sec
+
+--- WORKLOAD 3: Runtime Capabilities & W3C Suite Reference ---
+  [ZYGOS] Native JIT Backend Active             : YES (x86_64/ARM64)
+  [ZYGOS] W3C Suite (zig build test-w3c-spec)   : See tests/w3c_conformance_real_report.md (19,236 executed assertions)
+
+----------------------------------------------------------------------------------------------------
+BENCHMARK SUMMARY: COMPLETED CLOUD WORKLOAD SUITE
+----------------------------------------------------------------------------------------------------
+
+
+=== UNBIASED BENCH (5 runs, zig-out/bin/unbiased_realworld_disadvantage_bench.exe) ===
+--- UNBIASED_RUN 1/5 ---
+
+----------------------------------------------------------------------------------------------------
+   ZYGOS vs WASMTIME: MACRO MODULE WORKLOAD BENCHMARK SUITE   
+----------------------------------------------------------------------------------------------------
+
+-> Generated Macro Module: 30198 bytes (29.5 KB | 21 Functions | 10,000+ Instructions)
+
+--- TEST 1: Cold Start Latency on Macro Module (In-Process & CLI Subprocess) ---
+  [Methodology]: Measures full parse+validate+instantiate in-process AND equal CLI subprocess launches.
+  [ZYGOS In-Process] Macro Module Cold Start Median    :  1250.50 us/inst
+  [ZYGOS CLI Subprocess] `zygos run` End-to-End        :   151.90 ms
+  [WASMTIME CLI Subprocess] `wasmtime run` End-to-End  :    55.16 ms
+  >> CLI-to-CLI Ratio (`wasmtime` vs `zygos`)          : 2.75x faster
+
+--- TEST 2: Dynamic JIT Compilation on Macro Module (20 Funcs / 10,000 Opcodes) ---
+  [Methodology]: Measuring ZYGOS in-process JIT compiler latency (vs `wasmtime compile` CLI reference).
+  [ZYGOS In-Process JIT] Single-Pass Compile Median    : 12833.70 us/module
+  [WASMTIME CLI Compile] `wasmtime compile` (incl CLI) :    58.05 ms
+
+--- TEST 3: WASM GC with Cyclic Graphs (Complex Struct References) ---
+  [Methodology]: Testing GC with cross-pointer graph allocations.
+  [ZYGOS TLAB GC] Cyclic Graph Objects Managed          : 50000 objects
+  [ZYGOS TLAB GC] Allocation and Sweep Time             : 2.64 ms
+  [ZYGOS TLAB GC] Throughput in Cyclic Graph            : 18913602.66 obj/sec
+--- TEST 4: Macro Module Execution Throughput ---
+  [Methodology]: Executing macro module workload via ZYGOS JIT and Wasmtime subprocess.
+  [ZYGOS In-Process JIT] Macro Workload (10k invokes)  :    11.19 ms (1.12 us/op)
+  [ZYGOS CLI Subprocess] Single `_start` Run           :    55.36 ms
+  [WASMTIME CLI Subprocess] Single `_start` Run        :    55.45 ms
+
+----------------------------------------------------------------------------------------------------
+BENCHMARK SUMMARY: COMPLETED MACRO WORKLOAD BENCHMARK SUITE
+----------------------------------------------------------------------------------------------------
+
+--- UNBIASED_RUN 2/5 ---
+
+----------------------------------------------------------------------------------------------------
+   ZYGOS vs WASMTIME: MACRO MODULE WORKLOAD BENCHMARK SUITE   
+----------------------------------------------------------------------------------------------------
+
+-> Generated Macro Module: 30198 bytes (29.5 KB | 21 Functions | 10,000+ Instructions)
+
+--- TEST 1: Cold Start Latency on Macro Module (In-Process & CLI Subprocess) ---
+  [Methodology]: Measures full parse+validate+instantiate in-process AND equal CLI subprocess launches.
+  [ZYGOS In-Process] Macro Module Cold Start Median    :  1239.70 us/inst
+  [ZYGOS CLI Subprocess] `zygos run` End-to-End        :    58.11 ms
+  [WASMTIME CLI Subprocess] `wasmtime run` End-to-End  :    51.49 ms
+  >> CLI-to-CLI Ratio (`wasmtime` vs `zygos`)          : 1.13x faster
+
+--- TEST 2: Dynamic JIT Compilation on Macro Module (20 Funcs / 10,000 Opcodes) ---
+  [Methodology]: Measuring ZYGOS in-process JIT compiler latency (vs `wasmtime compile` CLI reference).
+  [ZYGOS In-Process JIT] Single-Pass Compile Median    : 13103.10 us/module
+  [WASMTIME CLI Compile] `wasmtime compile` (incl CLI) :    59.56 ms
+
+--- TEST 3: WASM GC with Cyclic Graphs (Complex Struct References) ---
+  [Methodology]: Testing GC with cross-pointer graph allocations.
+  [ZYGOS TLAB GC] Cyclic Graph Objects Managed          : 50000 objects
+  [ZYGOS TLAB GC] Allocation and Sweep Time             : 4.26 ms
+  [ZYGOS TLAB GC] Throughput in Cyclic Graph            : 11745912.42 obj/sec
+--- TEST 4: Macro Module Execution Throughput ---
+  [Methodology]: Executing macro module workload via ZYGOS JIT and Wasmtime subprocess.
+  [ZYGOS In-Process JIT] Macro Workload (10k invokes)  :    12.52 ms (1.25 us/op)
+  [ZYGOS CLI Subprocess] Single `_start` Run           :    61.78 ms
+  [WASMTIME CLI Subprocess] Single `_start` Run        :    61.39 ms
+
+----------------------------------------------------------------------------------------------------
+BENCHMARK SUMMARY: COMPLETED MACRO WORKLOAD BENCHMARK SUITE
+----------------------------------------------------------------------------------------------------
+
+--- UNBIASED_RUN 3/5 ---
+
+----------------------------------------------------------------------------------------------------
+   ZYGOS vs WASMTIME: MACRO MODULE WORKLOAD BENCHMARK SUITE   
+----------------------------------------------------------------------------------------------------
+
+-> Generated Macro Module: 30198 bytes (29.5 KB | 21 Functions | 10,000+ Instructions)
+
+--- TEST 1: Cold Start Latency on Macro Module (In-Process & CLI Subprocess) ---
+  [Methodology]: Measures full parse+validate+instantiate in-process AND equal CLI subprocess launches.
+  [ZYGOS In-Process] Macro Module Cold Start Median    :  1284.50 us/inst
+  [ZYGOS CLI Subprocess] `zygos run` End-to-End        :    51.87 ms
+  [WASMTIME CLI Subprocess] `wasmtime run` End-to-End  :    49.99 ms
+  >> CLI-to-CLI Ratio (`wasmtime` vs `zygos`)          : 1.04x faster
+
+--- TEST 2: Dynamic JIT Compilation on Macro Module (20 Funcs / 10,000 Opcodes) ---
+  [Methodology]: Measuring ZYGOS in-process JIT compiler latency (vs `wasmtime compile` CLI reference).
+  [ZYGOS In-Process JIT] Single-Pass Compile Median    : 13157.50 us/module
+  [WASMTIME CLI Compile] `wasmtime compile` (incl CLI) :    54.97 ms
+
+--- TEST 3: WASM GC with Cyclic Graphs (Complex Struct References) ---
+  [Methodology]: Testing GC with cross-pointer graph allocations.
+  [ZYGOS TLAB GC] Cyclic Graph Objects Managed          : 50000 objects
+  [ZYGOS TLAB GC] Allocation and Sweep Time             : 2.72 ms
+  [ZYGOS TLAB GC] Throughput in Cyclic Graph            : 18364123.85 obj/sec
+--- TEST 4: Macro Module Execution Throughput ---
+  [Methodology]: Executing macro module workload via ZYGOS JIT and Wasmtime subprocess.
+  [ZYGOS In-Process JIT] Macro Workload (10k invokes)  :    10.55 ms (1.05 us/op)
+  [ZYGOS CLI Subprocess] Single `_start` Run           :    49.76 ms
+  [WASMTIME CLI Subprocess] Single `_start` Run        :    52.49 ms
+
+----------------------------------------------------------------------------------------------------
+BENCHMARK SUMMARY: COMPLETED MACRO WORKLOAD BENCHMARK SUITE
+----------------------------------------------------------------------------------------------------
+
+--- UNBIASED_RUN 4/5 ---
+
+----------------------------------------------------------------------------------------------------
+   ZYGOS vs WASMTIME: MACRO MODULE WORKLOAD BENCHMARK SUITE   
+----------------------------------------------------------------------------------------------------
+
+-> Generated Macro Module: 30198 bytes (29.5 KB | 21 Functions | 10,000+ Instructions)
+
+--- TEST 1: Cold Start Latency on Macro Module (In-Process & CLI Subprocess) ---
+  [Methodology]: Measures full parse+validate+instantiate in-process AND equal CLI subprocess launches.
+  [ZYGOS In-Process] Macro Module Cold Start Median    :  1256.00 us/inst
+  [ZYGOS CLI Subprocess] `zygos run` End-to-End        :    51.06 ms
+  [WASMTIME CLI Subprocess] `wasmtime run` End-to-End  :    53.41 ms
+  >> CLI-to-CLI Ratio (`zygos` vs `wasmtime`)          : 1.05x faster
+
+--- TEST 2: Dynamic JIT Compilation on Macro Module (20 Funcs / 10,000 Opcodes) ---
+  [Methodology]: Measuring ZYGOS in-process JIT compiler latency (vs `wasmtime compile` CLI reference).
+  [ZYGOS In-Process JIT] Single-Pass Compile Median    : 12594.90 us/module
+  [WASMTIME CLI Compile] `wasmtime compile` (incl CLI) :    60.42 ms
+
+--- TEST 3: WASM GC with Cyclic Graphs (Complex Struct References) ---
+  [Methodology]: Testing GC with cross-pointer graph allocations.
+  [ZYGOS TLAB GC] Cyclic Graph Objects Managed          : 50000 objects
+  [ZYGOS TLAB GC] Allocation and Sweep Time             : 2.69 ms
+  [ZYGOS TLAB GC] Throughput in Cyclic Graph            : 18584597.09 obj/sec
+--- TEST 4: Macro Module Execution Throughput ---
+  [Methodology]: Executing macro module workload via ZYGOS JIT and Wasmtime subprocess.
+  [ZYGOS In-Process JIT] Macro Workload (10k invokes)  :    12.74 ms (1.27 us/op)
+  [ZYGOS CLI Subprocess] Single `_start` Run           :    56.82 ms
+  [WASMTIME CLI Subprocess] Single `_start` Run        :    61.87 ms
+
+----------------------------------------------------------------------------------------------------
+BENCHMARK SUMMARY: COMPLETED MACRO WORKLOAD BENCHMARK SUITE
+----------------------------------------------------------------------------------------------------
+
+--- UNBIASED_RUN 5/5 ---
+
+----------------------------------------------------------------------------------------------------
+   ZYGOS vs WASMTIME: MACRO MODULE WORKLOAD BENCHMARK SUITE   
+----------------------------------------------------------------------------------------------------
+
+-> Generated Macro Module: 30198 bytes (29.5 KB | 21 Functions | 10,000+ Instructions)
+
+--- TEST 1: Cold Start Latency on Macro Module (In-Process & CLI Subprocess) ---
+  [Methodology]: Measures full parse+validate+instantiate in-process AND equal CLI subprocess launches.
+  [ZYGOS In-Process] Macro Module Cold Start Median    :  1300.10 us/inst
+  [ZYGOS CLI Subprocess] `zygos run` End-to-End        :    58.54 ms
+  [WASMTIME CLI Subprocess] `wasmtime run` End-to-End  :    50.02 ms
+  >> CLI-to-CLI Ratio (`wasmtime` vs `zygos`)          : 1.17x faster
+
+--- TEST 2: Dynamic JIT Compilation on Macro Module (20 Funcs / 10,000 Opcodes) ---
+  [Methodology]: Measuring ZYGOS in-process JIT compiler latency (vs `wasmtime compile` CLI reference).
+  [ZYGOS In-Process JIT] Single-Pass Compile Median    : 12675.00 us/module
+  [WASMTIME CLI Compile] `wasmtime compile` (incl CLI) :    62.61 ms
+
+--- TEST 3: WASM GC with Cyclic Graphs (Complex Struct References) ---
+  [Methodology]: Testing GC with cross-pointer graph allocations.
+  [ZYGOS TLAB GC] Cyclic Graph Objects Managed          : 50000 objects
+  [ZYGOS TLAB GC] Allocation and Sweep Time             : 2.76 ms
+  [ZYGOS TLAB GC] Throughput in Cyclic Graph            : 18146844.26 obj/sec
+--- TEST 4: Macro Module Execution Throughput ---
+  [Methodology]: Executing macro module workload via ZYGOS JIT and Wasmtime subprocess.
+  [ZYGOS In-Process JIT] Macro Workload (10k invokes)  :    13.08 ms (1.31 us/op)
+  [ZYGOS CLI Subprocess] Single `_start` Run           :    47.00 ms
+  [WASMTIME CLI Subprocess] Single `_start` Run        :    47.77 ms
+
+----------------------------------------------------------------------------------------------------
+BENCHMARK SUMMARY: COMPLETED MACRO WORKLOAD BENCHMARK SUITE
+----------------------------------------------------------------------------------------------------
+
+
+=== SIGHTGLASS BENCH (3 runs JIT, zig-out/bin/sightglass-runner.exe --jit) ===
+--- SIGHTGLASS_JIT_RUN 1/3 ---
+
+------------------------------------------------------------
+  ZYGOS Official Sightglass Bytecode Alliance Benchmark Runner
+------------------------------------------------------------
+
+  [Sightglass Workload: shootout-ackermann(3,1) (JIT)]
+    Compilation Time   :    76200 ns (0.076 ms)
+    Instantiation Time :    76300 ns (76.300 us)
+    Total Exec (1000 it):  2027700 ns (2.028 ms)
+    Avg Invocation     :     2027 ns/op
+    Throughput         :     0.49 Mops/sec
+    Estimated RSS      :     6820 KB
+------------------------------------------------------------
+  [Sightglass Workload: shootout-fib2(15) (JIT)]
+    Compilation Time   :    18000 ns (0.018 ms)
+    Instantiation Time :    47600 ns (47.600 us)
+    Total Exec (1000 it): 15818100 ns (15.818 ms)
+    Avg Invocation     :    15818 ns/op
+    Throughput         :     0.06 Mops/sec
+    Estimated RSS      :     7012 KB
+------------------------------------------------------------
+  [Sightglass Workload: shootout-matrix(12x12) (JIT)]
+    Compilation Time   :    20000 ns (0.020 ms)
+    Instantiation Time :    34800 ns (34.800 us)
+    Total Exec (1000 it): 1725217700 ns (1725.218 ms)
+    Avg Invocation     :  1725217 ns/op
+    Throughput         :     0.00 Mops/sec
+    Estimated RSS      :     7236 KB
+------------------------------------------------------------
+--- SIGHTGLASS_JIT_RUN 2/3 ---
+
+------------------------------------------------------------
+  ZYGOS Official Sightglass Bytecode Alliance Benchmark Runner
+------------------------------------------------------------
+
+  [Sightglass Workload: shootout-ackermann(3,1) (JIT)]
+    Compilation Time   :    75100 ns (0.075 ms)
+    Instantiation Time :    65100 ns (65.100 us)
+    Total Exec (1000 it):  3196500 ns (3.197 ms)
+    Avg Invocation     :     3196 ns/op
+    Throughput         :     0.31 Mops/sec
+    Estimated RSS      :     6852 KB
+------------------------------------------------------------
+  [Sightglass Workload: shootout-fib2(15) (JIT)]
+    Compilation Time   :    17000 ns (0.017 ms)
+    Instantiation Time :    41900 ns (41.900 us)
+    Total Exec (1000 it): 17693000 ns (17.693 ms)
+    Avg Invocation     :    17693 ns/op
+    Throughput         :     0.06 Mops/sec
+    Estimated RSS      :     6952 KB
+------------------------------------------------------------
+  [Sightglass Workload: shootout-matrix(12x12) (JIT)]
+    Compilation Time   :    18600 ns (0.019 ms)
+    Instantiation Time :    34700 ns (34.700 us)
+    Total Exec (1000 it): 1771371000 ns (1771.371 ms)
+    Avg Invocation     :  1771371 ns/op
+    Throughput         :     0.00 Mops/sec
+    Estimated RSS      :     7284 KB
+------------------------------------------------------------
+--- SIGHTGLASS_JIT_RUN 3/3 ---
+
+------------------------------------------------------------
+  ZYGOS Official Sightglass Bytecode Alliance Benchmark Runner
+------------------------------------------------------------
+
+  [Sightglass Workload: shootout-ackermann(3,1) (JIT)]
+    Compilation Time   :    71800 ns (0.072 ms)
+    Instantiation Time :    93800 ns (93.800 us)
+    Total Exec (1000 it):  3231400 ns (3.231 ms)
+    Avg Invocation     :     3231 ns/op
+    Throughput         :     0.31 Mops/sec
+    Estimated RSS      :     6820 KB
+------------------------------------------------------------
+  [Sightglass Workload: shootout-fib2(15) (JIT)]
+    Compilation Time   :    18900 ns (0.019 ms)
+    Instantiation Time :    40400 ns (40.400 us)
+    Total Exec (1000 it): 16942100 ns (16.942 ms)
+    Avg Invocation     :    16942 ns/op
+    Throughput         :     0.06 Mops/sec
+    Estimated RSS      :     6908 KB
+------------------------------------------------------------
+  [Sightglass Workload: shootout-matrix(12x12) (JIT)]
+    Compilation Time   :    27800 ns (0.028 ms)
+    Instantiation Time :    34500 ns (34.500 us)
+    Total Exec (1000 it): 1701000600 ns (1701.001 ms)
+    Avg Invocation     :  1701000 ns/op
+    Throughput         :     0.00 Mops/sec
+    Estimated RSS      :     7232 KB
+------------------------------------------------------------
+
+=== SIGHTGLASS ADAPTER BENCH (3 runs, zig-out/bin/sightglass-adapter-bench.exe) ===
+--- SIGHTGLASS_ADAPTER_RUN 1/3 ---
+Sightglass Official Benchmark Results:
+  Engine: ZYGOS 0.1.0-dev
+  Execution Tier: JIT
+  Startup Latency: 172.50 micros
+  Throughput (JIT): 1163072 ops/sec
+  Measured Footprint: 30440 bytes
+--- SIGHTGLASS_ADAPTER_RUN 2/3 ---
+Sightglass Official Benchmark Results:
+  Engine: ZYGOS 0.1.0-dev
+  Execution Tier: JIT
+  Startup Latency: 228.80 micros
+  Throughput (JIT): 837037 ops/sec
+  Measured Footprint: 30440 bytes
+--- SIGHTGLASS_ADAPTER_RUN 3/3 ---
+Sightglass Official Benchmark Results:
+  Engine: ZYGOS 0.1.0-dev
+  Execution Tier: JIT
+  Startup Latency: 245.50 micros
+  Throughput (JIT): 1140805 ops/sec
+  Measured Footprint: 30440 bytes
+
+=== W3C SPEC SUITE (zig build test-w3c-spec -Doptimize=ReleaseSafe --summary all) ===
+Build Summary: 4/4 steps succeeded
+test-w3c-spec success
++- run test cached
+   +- compile test safe native cached 135ms MaxRSS:20M
+      +- options cached
+      +- options (reused)
+
+--- W3C SPEC DIRECT UN-CACHED RUN (ReleaseSafe binary) ---
+Binary: .zig-cache/o\e24404eea88d644147797a3f8f641602\test.exe
+1/1 w3c_official_suite_runner.test.W3C Spec Runner Harness - Canonical NaN and Spec Value Verification...  [w3c] module call_ref.wast.0.wasm: ValidationError
+  [w3c] module data.wast.9.wasm: ValidationError
+  [w3c] module data.wast.10.wasm: ValidationError
+  [w3c] module elem.wast.2.wasm: ValidationError
+  [w3c] module elem.wast.11.wasm: ValidationError
+  [w3c] module elem.wast.12.wasm: ValidationError
+  [w3c] module elem.wast.47.wasm: ValidationError
+  [w3c] module elem.wast.48.wasm: ValidationError
+  [w3c] module elem.wast.49.wasm: ValidationError
+  [w3c] module elem.wast.50.wasm: ValidationError
+  [w3c] module elem.wast.51.wasm: ValidationError
+  [w3c] module elem.wast.52.wasm: ValidationError
+  [w3c] module elem.wast.53.wasm: ValidationError
+  [w3c] module elem.wast.54.wasm: ValidationError
+  [w3c] module elem.wast.57.wasm: ValidationError
+  [w3c] module elem.wast.58.wasm: ValidationError
+  [w3c] module elem.wast.59.wasm: ValidationError
+  [w3c] module elem.wast.60.wasm: ValidationError
+  [w3c] module elem.wast.61.wasm: ValidationError
+  [w3c] module elem.wast.62.wasm: ValidationError
+  [w3c] module elem.wast.108.wasm: ValidationError
+  [w3c] module elem.wast.109.wasm: LinkError
+  [w3c] module global.wast.50.wasm: ValidationError
+  [w3c] module instance.wast.1.wasm: LinkError
+  [w3c] module instance.wast.2.wasm: LinkError
+  [w3c] module instance.wast.4.wasm: LinkError
+  [w3c] module linking.wast.9.wasm: ValidationError
+  [w3c] module linking.wast.10.wasm: LinkError
+  [w3c] module ref_func.wast.1.wasm: ValidationError
+  [w3c] module ref_func.wast.3.wasm: ValidationError
+  [w3c] module ref_null.wast.1.wasm: TypeMismatch
+  [w3c] module return_call_ref.wast.0.wasm: ValidationError
+  [w3c] module table.wast.32.wasm: ValidationError
+  [w3c] module table.wast.33.wasm: LinkError
+  [w3c] module type-rec.wast.3.wasm: ValidationError
+  [w3c] module type-rec.wast.4.wasm: ValidationError
+  [w3c] module type-rec.wast.7.wasm: ValidationError
+  [w3c] module type-rec.wast.8.wasm: ValidationError
+  [w3c] module type-rec.wast.20.wasm: ValidationError
+
+-------------------------------------------------------
+  W3C OFFICIAL SPECIFICATION SUITE EXECUTION SUMMARY
+-------------------------------------------------------
+  Total Spec Assertions Executed : 19236
+  Passed Assertions              : 19236
+  Failed Assertions              : 0
+  Skipped (unsupported by runner): 798 (text/.wat=662, uninstantiated-module=119, Wasm3-values=17)
+  Unparsed Manifests             : 0
+  Module Load/Instantiate Errors : 39
+-------------------------------------------------------
+
+  W3C Spec Conformance Rate: 100.00%
+OK
+All 1 tests passed.
+ONDA2_MEASURE_DONE exit=0

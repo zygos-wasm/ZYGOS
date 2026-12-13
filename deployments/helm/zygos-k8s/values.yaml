@@ -1,0 +1,38 @@
+image:
+  repository: ghcr.io/zygos-runtime/zygos-shim-installer
+  pullPolicy: IfNotPresent
+  tag: "0.1.0-dev"
+
+pauseImage:
+  repository: registry.k8s.io/pause
+  pullPolicy: IfNotPresent
+  tag: "3.10"
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+runtimeClass:
+  create: true
+  name: "zygos"
+  handler: "zygos"
+
+installer:
+  hostInstallPath: "/opt/containerd/bin"
+  hostContainerdConfigPath: "/etc/containerd"
+  restartContainerd: true
+
+resources:
+  limits:
+    cpu: 100m
+    memory: 64Mi
+  requests:
+    cpu: 20m
+    memory: 16Mi
+
+nodeSelector: {}
+
+# Configure node tolerations explicitly per cluster policy (avoid unrestricted NoExecute by default).
+tolerations: []
+
+affinity: {}
