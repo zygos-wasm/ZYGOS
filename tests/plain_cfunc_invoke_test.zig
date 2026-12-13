@@ -278,15 +278,19 @@ test "plain c_func outside the scalar class: named refusal, target never called"
     try std.testing.expectError(error.UnsupportedHostSignature, zygos.vm.invokeFunction(allocator, &store, av, &.{.{ .v128 = 7 }}));
     try std.testing.expectEqual(@as(u32, 0), TrapProbe.calls);
 
-    // funcref parameter.
-    const ftf = try zygos.vm.cloneFuncType(allocator, .{ .params = &.{.funcref}, .results = &.{.i32} });
+    // Heap-reference (anyref) parameter: refused by name on every
+    // route. (funcref/externref parameters are inside the served
+    // class since the funnel widening — funnel_ref_widening_test
+    // pins their service; a heap reference's raw word is a GC heap
+    // pointer and stays refused.)
+    const ftf = try zygos.vm.cloneFuncType(allocator, .{ .params = &.{.anyref}, .results = &.{.i32} });
     defer allocator.free(ftf.params);
     defer allocator.free(ftf.results);
     const af = try zygos.vm.createHostFunction(allocator, &store, ftf, Probe.dummy, null);
     store.funcs.items[af].host.c_func = @ptrCast(&TrapProbe.target);
 
     TrapProbe.calls = 0;
-    try std.testing.expectError(error.UnsupportedHostSignature, zygos.vm.invokeFunction(allocator, &store, af, &.{.{ .funcref = null }}));
+    try std.testing.expectError(error.UnsupportedHostSignature, zygos.vm.invokeFunction(allocator, &store, af, &.{.{ .anyref = null }}));
     try std.testing.expectEqual(@as(u32, 0), TrapProbe.calls);
 
     // Two results: a plain C function cannot return two values.

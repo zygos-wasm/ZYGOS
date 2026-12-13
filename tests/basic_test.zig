@@ -63,6 +63,7 @@ comptime {
     _ = @import("funcref_conv_bridge_test.zig");
     _ = @import("ref_null_family_jit_test.zig");
     _ = @import("ref_eq_jit_test.zig");
+    _ = @import("funnel_ref_widening_test.zig");
     _ = @import("dwarf_test.zig");
     _ = @import("gdb_server_test.zig");
     _ = @import("gdb_test.zig");
