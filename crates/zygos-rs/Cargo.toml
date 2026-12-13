@@ -1,7 +1,7 @@
 [package]
 name = "zygos-rs"
 version = "0.1.0"
-authors = ["ZYGOS Contributors <dev@zygos.org>"]
+authors = ["ZYGOS Contributors"]
 edition = "2021"
 description = "Safe, idiomatic Rust API bindings for ZYGOS WebAssembly Runtime"
 license = "Apache-2.0 WITH LLVM-exception"

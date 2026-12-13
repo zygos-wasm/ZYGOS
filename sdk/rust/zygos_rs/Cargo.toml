@@ -2,7 +2,7 @@
 name = "zygos_rs"
 version = "0.1.0"
 edition = "2021"
-authors = ["ZYGOS Contributors <dev@zygos.org>"]
+authors = ["ZYGOS Contributors"]
 description = "Safe Rust SDK for the ZYGOS WebAssembly Native Runtime"
 license = "MIT"
 
