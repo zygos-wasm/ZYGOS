@@ -26,7 +26,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/wasi_net_test.zig", .step_name = "wasi-net-test", .step_desc = "Run WASI Networking & Loopback HTTP Server tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/benchmark.zig", .step_name = "benchmark-test", .step_desc = "Run Benchmark Harness IQM, Affinity & Warm-Up unit tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/oci_test.zig", .step_name = "oci-test", .step_desc = "Run OCI container lifecycle and bundle parsing tests", .install_bin = false, .in_test_step = true },
-    .{ .file = "tests/fuzz_runner_test.zig", .step_name = "fuzz-targets-test", .step_desc = "Run Google OSS-Fuzz Targets integration suite", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/fuzz_runner_test.zig", .step_name = "fuzz-targets-test", .step_desc = "Run project fuzz targets suite", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi_nn_gpu_test.zig", .step_name = "wasi-nn-gpu-test", .step_desc = "Run WASI-NN AI & WASI-WebGPU GPU acceleration tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi03_component_test.zig", .step_name = "wasi03-component-test", .step_desc = "Run WASI 0.3 Component Model & WASI-Cloud unit tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/polyglot_bindings_test.zig", .step_name = "polyglot-bindings-test", .step_desc = "Run polyglot bindings & cross-language FFI unit tests", .install_bin = false, .in_test_step = true },
