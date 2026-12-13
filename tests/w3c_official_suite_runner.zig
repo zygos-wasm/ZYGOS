@@ -72,6 +72,9 @@ pub const W3CSuiteRunner = struct {
     current_instance: ?*vm.Instance = null,
     current_module: ?vm.Module = null,
     registered_modules: std.StringHashMap(*vm.Instance),
+    /// Named module definitions from `module_definition` commands, kept as
+    /// raw wasm bytes so a later `module_instance` can instantiate them.
+    module_definitions: std.StringHashMap([]const u8),
     manifest_modules: std.ArrayList(*vm.Module) = .empty,
     manifest_instances: std.ArrayList(*vm.Instance) = .empty,
     passed_assertions: usize = 0,
@@ -95,6 +98,7 @@ pub const W3CSuiteRunner = struct {
             .store = store,
             .linker = vm.Linker.init(allocator),
             .registered_modules = std.StringHashMap(*vm.Instance).init(allocator),
+            .module_definitions = std.StringHashMap([]const u8).init(allocator),
         };
     }
 
@@ -120,6 +124,13 @@ pub const W3CSuiteRunner = struct {
             self.allocator.free(kv.key_ptr.*);
         }
         self.registered_modules.clearRetainingCapacity();
+
+        var dit = self.module_definitions.iterator();
+        while (dit.next()) |entry| {
+            self.allocator.free(entry.key_ptr.*);
+            self.allocator.free(entry.value_ptr.*);
+        }
+        self.module_definitions.clearRetainingCapacity();
         self.current_instance = null;
         if (self.current_module) |*mod| {
             mod.deinit();
@@ -141,6 +152,7 @@ pub const W3CSuiteRunner = struct {
             self.current_instance = null;
         }
         self.registered_modules.deinit();
+        self.module_definitions.deinit();
         self.linker.deinit();
         self.store.deinit();
     }
@@ -407,6 +419,8 @@ pub const W3CSuiteRunner = struct {
         module_type: ?[]const u8 = null,
         text: ?[]const u8 = null,
         as: ?[]const u8 = null,
+        module: ?[]const u8 = null,
+        instance: ?[]const u8 = null,
         action: ?JsonActionSpec = null,
         expected: ?[]const JsonValueSpec = null,
     };
@@ -570,6 +584,57 @@ pub const W3CSuiteRunner = struct {
         }
     }
 
+    /// Handles a `module_definition` command. The module is parsed and
+    /// validated immediately, so an invalid definition is reported and
+    /// counted where it is written; a named definition keeps its wasm bytes
+    /// so a later `module_instance` command can instantiate it.
+    fn loadManifestDefinition(self: *W3CSuiteRunner, dir_path: []const u8, fname: []const u8, def_name: ?[]const u8) !void {
+        const wasm_path = try std.fs.path.join(self.allocator, &.{ dir_path, fname });
+        defer self.allocator.free(wasm_path);
+        const wasm_bytes = readFileAlloc(self.allocator, wasm_path) catch {
+            self.module_failures += 1;
+            return;
+        };
+        var stored = false;
+        defer if (!stored) self.allocator.free(wasm_bytes);
+        var mod = zygos.parseAndValidate(self.allocator, wasm_bytes) catch |err| {
+            std.debug.print("  [w3c] module {s}: {s}\n", .{ fname, @errorName(err) });
+            self.module_failures += 1;
+            return;
+        };
+        mod.deinit();
+        const name = def_name orelse return;
+        const dup_name = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(dup_name);
+        if (self.module_definitions.fetchRemove(dup_name)) |old| {
+            self.allocator.free(old.key);
+            self.allocator.free(old.value);
+        }
+        try self.module_definitions.put(dup_name, wasm_bytes);
+        stored = true;
+    }
+
+    /// Handles a `module_instance` command: instantiates a definition stored
+    /// by an earlier `module_definition` and binds the resulting instance to
+    /// the given instance name, so `register` commands and named actions can
+    /// resolve it. A definition that fails to instantiate is reported and
+    /// counted exactly like a plain module load failure; the failure is
+    /// never silently swallowed.
+    fn instantiateManifestDefinition(self: *W3CSuiteRunner, def_name: []const u8, inst_name: ?[]const u8) !void {
+        self.module_ready = false;
+        const wasm_bytes = self.module_definitions.get(def_name) orelse {
+            std.debug.print("  [w3c] module instance of unknown definition {s}\n", .{def_name});
+            self.module_failures += 1;
+            return;
+        };
+        _ = self.loadAndInstantiateWasmNamed(wasm_bytes, inst_name) catch |err| {
+            std.debug.print("  [w3c] module instance {s} of definition {s}: {s}\n", .{ inst_name orelse "(unnamed)", def_name, @errorName(err) });
+            self.module_failures += 1;
+            return;
+        };
+        self.module_ready = true;
+    }
+
     pub fn runSpecManifestFile(self: *W3CSuiteRunner, json_path: []const u8) !usize {
         const content = readFileAlloc(self.allocator, json_path) catch {
             self.unparsed_manifests += 1;
@@ -601,6 +666,22 @@ pub const W3CSuiteRunner = struct {
                     } else {
                         self.module_ready = false;
                     }
+                }
+                continue;
+            }
+
+            if (std.mem.eql(u8, ctype, "module_definition")) {
+                if (jcmd.filename) |fname| {
+                    if (std.mem.endsWith(u8, fname, ".wasm")) {
+                        try self.loadManifestDefinition(dir_path, fname, jcmd.name);
+                    }
+                }
+                continue;
+            }
+
+            if (std.mem.eql(u8, ctype, "module_instance")) {
+                if (jcmd.module) |def_name| {
+                    try self.instantiateManifestDefinition(def_name, jcmd.instance);
                 }
                 continue;
             }
@@ -950,4 +1031,99 @@ test "W3C Spec Runner Harness - Canonical NaN and Spec Value Verification" {
     try std.testing.expect(runner.passed_assertions > 0);
     std.debug.print("  W3C Spec Conformance Rate: {d:.2}%\n", .{pass_rate});
     try std.testing.expectEqual(@as(usize, 0), runner.failed_assertions);
+}
+
+// ---------------------------------------------------------------------------
+// Directed regression for `module_definition` / `module_instance` handling.
+// The three modules below are hand-assembled; each one was decoded back
+// against an independent decoder before being embedded here.
+//   directed_def_wasm:      exports func "answer" () -> i32 (= 42) and
+//                           global "g" (i32 = 7).
+//   directed_consumer_wasm: imports "I1"."answer" and re-exports it as
+//                           "get_answer"; it instantiates only when the
+//                           definition was instantiated and registered.
+//   directed_bad_wasm:      imports "ghost"."x"; it validates, but its
+//                           instantiation must fail with a link error.
+// ---------------------------------------------------------------------------
+const directed_def_wasm = [_]u8{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60,
+    0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x06, 0x06, 0x01, 0x7f, 0x00,
+    0x41, 0x07, 0x0b, 0x07, 0x0e, 0x02, 0x06, 0x61, 0x6e, 0x73, 0x77, 0x65,
+    0x72, 0x00, 0x00, 0x01, 0x67, 0x03, 0x00, 0x0a, 0x06, 0x01, 0x04, 0x00,
+    0x41, 0x2a, 0x0b,
+};
+
+const directed_consumer_wasm = [_]u8{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60,
+    0x00, 0x01, 0x7f, 0x02, 0x0d, 0x01, 0x02, 0x49, 0x31, 0x06, 0x61, 0x6e,
+    0x73, 0x77, 0x65, 0x72, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x0e,
+    0x01, 0x0a, 0x67, 0x65, 0x74, 0x5f, 0x61, 0x6e, 0x73, 0x77, 0x65, 0x72,
+    0x00, 0x01, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x10, 0x00, 0x0b,
+};
+
+const directed_bad_wasm = [_]u8{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
+    0x00, 0x00, 0x02, 0x0b, 0x01, 0x05, 0x67, 0x68, 0x6f, 0x73, 0x74, 0x01,
+    0x78, 0x00, 0x00,
+};
+
+const directed_manifest =
+    \\{
+    \\  "source_filename": "directed.wast",
+    \\  "commands": [
+    \\    { "type": "module_definition", "line": 1, "name": "M", "filename": "def.wasm", "module_type": "binary" },
+    \\    { "type": "module_instance", "line": 2, "instance": "I1", "module": "M" },
+    \\    { "type": "register", "line": 3, "name": "I1", "as": "I1" },
+    \\    { "type": "module", "line": 4, "filename": "consumer.wasm", "module_type": "binary" },
+    \\    { "type": "assert_return", "line": 5, "action": { "type": "invoke", "field": "get_answer", "args": [] }, "expected": [ { "type": "i32", "value": "42" } ] }
+    \\  ]
+    \\}
+;
+
+const directed_negative_manifest =
+    \\{
+    \\  "source_filename": "directed-negative.wast",
+    \\  "commands": [
+    \\    { "type": "module_definition", "line": 1, "name": "Bad", "filename": "bad.wasm", "module_type": "binary" },
+    \\    { "type": "module_instance", "line": 2, "instance": "IBad", "module": "Bad" }
+    \\  ]
+    \\}
+;
+
+test "W3C Spec Runner Harness - module_definition and module_instance" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "def.wasm", .data = &directed_def_wasm });
+    try tmp.dir.writeFile(io, .{ .sub_path = "consumer.wasm", .data = &directed_consumer_wasm });
+    try tmp.dir.writeFile(io, .{ .sub_path = "bad.wasm", .data = &directed_bad_wasm });
+    try tmp.dir.writeFile(io, .{ .sub_path = "directed.wast.json", .data = directed_manifest });
+    try tmp.dir.writeFile(io, .{ .sub_path = "directed-negative.wast.json", .data = directed_negative_manifest });
+
+    const allocator = std.testing.allocator;
+    const sub_path: []const u8 = &tmp.sub_path;
+    const dir_path = try std.fs.path.join(allocator, &.{ std.testing.TmpDir.parent_dir_path, sub_path });
+    defer allocator.free(dir_path);
+    const json_path = try std.fs.path.join(allocator, &.{ dir_path, "directed.wast.json" });
+    defer allocator.free(json_path);
+    const neg_json_path = try std.fs.path.join(allocator, &.{ dir_path, "directed-negative.wast.json" });
+    defer allocator.free(neg_json_path);
+
+    var runner = W3CSuiteRunner.init(allocator);
+    defer runner.deinit();
+
+    // Definition + instance + register + consumer: the consumer instantiates
+    // and its assertion executes and passes. On the previous runner the two
+    // commands were ignored, the consumer died with a link error that was
+    // counted as a module failure, and the assertion never ran.
+    _ = try runner.runSpecManifestFile(json_path);
+    try std.testing.expectEqual(@as(usize, 0), runner.module_failures);
+    try std.testing.expectEqual(@as(usize, 1), runner.passed_assertions);
+    try std.testing.expectEqual(@as(usize, 0), runner.failed_assertions);
+
+    // Negative control: a definition whose instantiation really fails (it
+    // imports a module that was never registered) must still be counted as
+    // a module failure, never silently swallowed.
+    _ = try runner.runSpecManifestFile(neg_json_path);
+    try std.testing.expectEqual(@as(usize, 1), runner.module_failures);
 }
