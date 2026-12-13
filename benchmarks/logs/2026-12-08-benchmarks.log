@@ -1,8 +1,8 @@
-=== ZYGOS ONDA 2 RAW BENCHMARK LOG ===
+=== ZYGOS RAW BENCHMARK LOG ===
 Date: 2026-12-08T17:23:33.8169177-03:00
 Zig: 0.17.1
 Wasmtime: wasmtime 46.0.1 (823d1b8f2 2026-06-24)
-PowerPlan: GUID do Esquema de Energia: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (Alto desempenho)
+PowerPlan: Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c (High performance)
 CPU: AMD Ryzen 7 5800X3D 8-Core Processor (8C/16T)
 OS: Microsoft Windows 11 Pro 10.0.26300 64 bits
 
@@ -763,4 +763,4 @@ Binary: .zig-cache/o\e24404eea88d644147797a3f8f641602\test.exe
   W3C Spec Conformance Rate: 100.00%
 OK
 All 1 tests passed.
-ONDA2_MEASURE_DONE exit=0
+MEASURE_DONE exit=0

@@ -7,7 +7,7 @@ This file follows Keep a Changelog (https://keepachangelog.com/en/1.1.0/) and Se
 
 ## [0.1.0-dev] - 2026-12-08 (Public truth correction)
 
-Public correction of the documents (`README.md`, `BENCHMARKS.md`, `benchmark_results.json`) under the project's evidence protocol (Section 7) after an external audit (base `1ce8fc9`). Raw measurements in [`benchmarks/logs/2026-12-08-onda2.log`](benchmarks/logs/2026-12-08-onda2.log), executed on `2026-12-08T17:23:33.8169177-03:00` (`AMD Ryzen 7 5800X3D 8C/16T`, Windows 11 Pro `10.0.26300`, High performance plan, `Zig 0.17.1`, `wasmtime 46.0.1`, `-Doptimize=ReleaseFast`, W3C `-Doptimize=ReleaseSafe`) via `pwsh -NoProfile -ExecutionPolicy Bypass -File benchmarks/measure_onda2.ps1` and deterministically consolidated by `benchmarks/generate_onda2_json.py`.
+Public correction of the documents (`README.md`, `BENCHMARKS.md`, `benchmark_results.json`) under the project's evidence protocol (Section 7) after an external audit (base `1ce8fc9`). Raw measurements in [`benchmarks/logs/2026-12-08-benchmarks.log`](benchmarks/logs/2026-12-08-benchmarks.log), executed on `2026-12-08T17:23:33.8169177-03:00` (`AMD Ryzen 7 5800X3D 8C/16T`, Windows 11 Pro `10.0.26300`, High performance plan, `Zig 0.17.1`, `wasmtime 46.0.1`, `-Doptimize=ReleaseFast`, W3C `-Doptimize=ReleaseSafe`) via `pwsh -NoProfile -ExecutionPolicy Bypass -File benchmarks/measure_benchmarks.ps1` and deterministically consolidated by `benchmarks/generate_results_json.py`.
 
 ### Symmetric record (Published before -> Measured now -> Published now)
 

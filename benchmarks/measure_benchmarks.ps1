@@ -1,6 +1,6 @@
 $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force -Path "benchmarks\logs" | Out-Null
-$log = "benchmarks\logs\2026-12-08-onda2.log"
+$log = "benchmarks\logs\2026-12-08-benchmarks.log"
 
 $wasmBytes = [byte[]]@(
     0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
@@ -18,7 +18,7 @@ $wasmBytes = [byte[]]@(
 )
 [System.IO.File]::WriteAllBytes((Join-Path $PWD "benchmarks\bench_loop_1m.wasm"), $wasmBytes)
 
-"=== ZYGOS ONDA 2 RAW BENCHMARK LOG ===" | Set-Content -Encoding UTF8 $log
+"=== ZYGOS RAW BENCHMARK LOG ===" | Set-Content -Encoding UTF8 $log
 "Date: $(Get-Date -Format 'o')" | Add-Content -Encoding UTF8 $log
 "Zig: $(zig version)" | Add-Content -Encoding UTF8 $log
 "Wasmtime: $(wasmtime --version)" | Add-Content -Encoding UTF8 $log
@@ -138,4 +138,4 @@ sys.exit(1)
 ' *>> $log
     $w3cExit = $LASTEXITCODE
 }
-"ONDA2_MEASURE_DONE exit=$w3cExit" | Add-Content -Encoding UTF8 $log
+"MEASURE_DONE exit=$w3cExit" | Add-Content -Encoding UTF8 $log

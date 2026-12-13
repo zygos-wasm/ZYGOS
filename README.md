@@ -11,7 +11,7 @@
 
 > **Why ZYGOS?** Unlike monolithic runtimes, ZYGOS is written entirely in Zig — **the core interpreter and two-tier JIT engine are 100% LLVM-independent**, enabling deployment on bare-metal, microcontrollers, embedded systems, and WASM-in-WASM environments with zero external C/Rust dependencies (`1.945 MiB` / `2,039,808 B` `zygos.dll`, `5.478 MiB` / `5,744,128 B` standalone `zygos.exe` CLI on Windows x64 built with `zig build -Doptimize=ReleaseFast`). For server workloads requiring static compilation, an **optional Tier-3 LLVM AOT backend** can be enabled at build time (`-Dllvm=true`).
 
-> **Status: under active development.** ZYGOS is pre-1.0. An independent audit of the project's own 859-item master plan currently verifies **554 items as fully implemented and connected**, 33 as built but not yet wired end-to-end, and the remainder as partial or pending; the count moves as items close. The W3C WebAssembly spec suite runs green (19,301 assertions executed, 0 failures, measured 2026-12-12) and the full test suite passes (`zig build test`, 296/296 steps). Every performance number in this README was reproduced by running it on the stated machine; anything not yet measured is not claimed.
+> **Status: under active development.** ZYGOS is pre-1.0. We audit our own 859-item master plan as the work lands: the current audit verifies **554 items as fully implemented and connected**, 33 as built but not yet wired end-to-end, and the remainder as partial or pending; the count moves as items close. The W3C WebAssembly spec suite runs green (19,301 assertions executed, 0 failures, measured 2026-12-12) and the full test suite passes (`zig build test`, 296/296 steps). Every performance number in this README was reproduced by running it on the stated machine; anything not yet measured is not claimed.
 
 **Platforms:** ZYGOS targets Windows, Linux and macOS, on x86_64, aarch64, riscv64 and loongarch64. Platform support is validated continuously in CI; any platform that fails there is treated as a defect and fixed as part of ongoing development.
 
@@ -99,7 +99,7 @@ graph TD
 
 ## Features Checklist
 
-- [x] **W3C WebAssembly Core 2.0 / 3.0 & Proposals Conformance:** 19,236 / 19,236 executed official spec assertions passing across 97 `.wast.json` manifests with zero failures (`zig build test-w3c-spec -Doptimize=ReleaseSafe --summary all`; 798 skipped broken down into 662 `text/.wat` assertions, 119 uninstantiated Wasm 3.0/`0x63`/`0x64` prerequisite modules, and 17 unsupported `Wasm3-values` JSON specs; 39 module load/instantiate errors — see [tests/w3c_conformance_real_report.md](tests/w3c_conformance_real_report.md) and [benchmarks/logs/2026-12-08-onda2.log](benchmarks/logs/2026-12-08-onda2.log)). Covers NaN canonicalization, stack-polymorphism, multi-value control blocks, bulk memory, sign-extension, Memory64, Tail Calls, Relaxed SIMD, Exception Handling, GC, and Component Model tests.
+- [x] **W3C WebAssembly Core 2.0 / 3.0 & Proposals Conformance:** 19,236 / 19,236 executed official spec assertions passing across 97 `.wast.json` manifests with zero failures (`zig build test-w3c-spec -Doptimize=ReleaseSafe --summary all`; 798 skipped broken down into 662 `text/.wat` assertions, 119 uninstantiated Wasm 3.0/`0x63`/`0x64` prerequisite modules, and 17 unsupported `Wasm3-values` JSON specs; 39 module load/instantiate errors — see [tests/w3c_conformance_real_report.md](tests/w3c_conformance_real_report.md) and [benchmarks/logs/2026-12-08-benchmarks.log](benchmarks/logs/2026-12-08-benchmarks.log)). Covers NaN canonicalization, stack-polymorphism, multi-value control blocks, bulk memory, sign-extension, Memory64, Tail Calls, Relaxed SIMD, Exception Handling, GC, and Component Model tests.
 - [x] **WasmFX / Native Stack Switching:** Support for delimited continuations (`cont.new`, `cont.bind`, `suspend`, `resume`) backed by native assembly fiber context switching preserving callee-saved registers on x86_64 (`RBX`, `RBP`, `R12-R15`) and ARM64 (`X19-X28`, `FP`, `LR`).
 - [x] **Wasm Threads & Shared Memory Concurrency:** Concurrent execution with shared linear memory, atomic operators (`0xFE` prefix), 64-bit CAS (`@cmpxchgStrong`), and wait/notify backed by OS primitives (`WaitOnAddress` on Windows, `sys_futex` on Linux).
 - [x] **Formal Verification (Lean 4 & Z3 SMT):** Lean 4 theorem generation and kernel verification harness (`tests/formal_lean4_test.zig`) and SMT-LIB2 BitVector equivalence checks (`tests/formal_verification_z3_test.zig`).
@@ -121,7 +121,7 @@ graph TD
 
 ## Performance Benchmarks
 
-Measured via `pwsh -NoProfile -ExecutionPolicy Bypass -File benchmarks/measure_onda2.ps1` on **AMD Ryzen 7 5800X3D** (`8C/16T`), Microsoft Windows 11 Pro `10.0.26300` x86-64, Power Plan `Alto desempenho`, `Zig 0.17.1` (`ReleaseFast`), with single-core affinity (`SetThreadAffinityMask` core 0), `50 ms` warm-up, `100 ms` cool-down, and IQM across `15` inner iterations (`n = 5` independent runs for `benchmark.exe --json`). Raw log: [benchmarks/logs/2026-12-08-onda2.log](benchmarks/logs/2026-12-08-onda2.log); full statistics: [BENCHMARKS.md](BENCHMARKS.md) and [benchmark_results.json](benchmark_results.json).
+Measured via `pwsh -NoProfile -ExecutionPolicy Bypass -File benchmarks/measure_benchmarks.ps1` on **AMD Ryzen 7 5800X3D** (`8C/16T`), Microsoft Windows 11 Pro `10.0.26300` x86-64, Power Plan `High performance`, `Zig 0.17.1` (`ReleaseFast`), with single-core affinity (`SetThreadAffinityMask` core 0), `50 ms` warm-up, `100 ms` cool-down, and IQM across `15` inner iterations (`n = 5` independent runs for `benchmark.exe --json`). Raw log: [benchmarks/logs/2026-12-08-benchmarks.log](benchmarks/logs/2026-12-08-benchmarks.log); full statistics: [BENCHMARKS.md](BENCHMARKS.md) and [benchmark_results.json](benchmark_results.json).
 
 | Execution Tier / Mode | Workload | Median (Min–Max Across Runs) | Throughput / Notes | Architectural Highlights |
 |---|---|---|---|---|
@@ -144,9 +144,9 @@ A rigorous engineering evaluation recognizes that runtimes are tailored to disti
 
 | Engineering Dimension | **ZYGOS (Pure Zig)** | **Wasmtime (Cranelift/Rust)** | Rationale |
 |---|---|---|---|
-| **Static Binary Footprint** | **5.478 MiB** CLI (`5,744,128` B `zygos.exe`) / **1.945 MiB** DLL (`2,039,808` B `zygos.dll`) / **9.844 MiB** static lib (`10,322,348` B) in `ReleaseFast` Windows x64 | External Rust/Cranelift toolchain dependency | Measured from `zig build -Doptimize=ReleaseFast --summary all` artifacts ([benchmarks/logs/2026-12-08-onda2.log](benchmarks/logs/2026-12-08-onda2.log)) |
+| **Static Binary Footprint** | **5.478 MiB** CLI (`5,744,128` B `zygos.exe`) / **1.945 MiB** DLL (`2,039,808` B `zygos.dll`) / **9.844 MiB** static lib (`10,322,348` B) in `ReleaseFast` Windows x64 | External Rust/Cranelift toolchain dependency | Measured from `zig build -Doptimize=ReleaseFast --summary all` artifacts ([benchmarks/logs/2026-12-08-benchmarks.log](benchmarks/logs/2026-12-08-benchmarks.log)) |
 | **Cold Start Latency** | **28.45 µs** (41 B in-proc) / **1,256.00 µs** (29.5 KB in-proc) / **151.095 ms** (10 MiB) / **58.11 ms** CLI (`zygos run`) | **51.49 ms** CLI (`wasmtime run`) | Fast in-process decoder/instantiation; CLI subprocess latency currently slightly behind or tied with Wasmtime |
-| **Peak Loop Throughput** | **6.032 ms / 1M iters** (`144.38 M iters/sec` in `heavy-bench`) | **0.337 ms / 1M iters** marginal (Cranelift `-O3`) | Unconditional inline `lock add` PGO branch counters + stack-frame locals/safepoints explain current JIT loop overhead (tracked in [docs/ONDA_2_VERDADE_PUBLICA.md](docs/ONDA_2_VERDADE_PUBLICA.md)) |
+| **Peak Loop Throughput** | **6.032 ms / 1M iters** (`144.38 M iters/sec` in `heavy-bench`) | **0.337 ms / 1M iters** marginal (Cranelift `-O3`) | Unconditional inline `lock add` PGO branch counters + stack-frame locals/safepoints explain current JIT loop overhead (tracked in [BENCHMARKS.md](BENCHMARKS.md)) |
 | **Embedded / No-OS Target** | **Supported** (`16,852 B` `zygos_freestanding.wasm`, PAL) | Not Supported (Requires OS threads/MMU) | ZYGOS compiles to bare-metal and WASM-in-WASM targets |
 | **Formal Verification** | **Lean 4 Proofs & Z3 SMT** | VeriWasm (external tool) | Lean 4 theorem definitions/kernel harness and SMT-LIB2 equivalence exporter |
 | **Interactive Debugging** | **Embedded TCP GDB RSP Server** | External unwinder / CLI | Native GDB/LLDB remote debugging server |
@@ -520,7 +520,7 @@ During initialization, the OCI manager automatically maps container limits to ZY
 
 ## Tests & Verification
 
-### Measured Spec Conformance (`benchmarks/logs/2026-12-08-onda2.log`)
+### Measured Spec Conformance (`benchmarks/logs/2026-12-08-benchmarks.log`)
 
 - **`zig build test-w3c-spec -Doptimize=ReleaseSafe --summary all`**: **19,236 / 19,236** executed assertions passing across **97** `.wast.json` manifests (`0` failed assertions; `798` skipped: `662` `text/.wat`, `119` uninstantiated prerequisite modules, `17` unsupported `Wasm3-values`; `39` module load/instantiate errors). See [tests/w3c_conformance_real_report.md](tests/w3c_conformance_real_report.md).
 
@@ -534,7 +534,7 @@ zig build test-w3c-spec -Doptimize=ReleaseSafe --summary all
 Compiles `ReleaseFast` artifacts and executes the reproducible benchmark suite:
 ```bash
 zig build -Doptimize=ReleaseFast --summary all
-pwsh -NoProfile -ExecutionPolicy Bypass -File benchmarks/measure_onda2.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File benchmarks/measure_benchmarks.ps1
 ```
 
 ### Run FFI / C Integration Tests

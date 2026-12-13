@@ -1,15 +1,15 @@
 {
   "engine": "ZYGOS",
-  "wave": "Onda 2 - Verdade Publica",
+  "wave": "Benchmark run 2026-12-08",
   "provenance": {
-    "command": "pwsh -NoProfile -ExecutionPolicy Bypass -File benchmarks/measure_onda2.ps1",
-    "raw_log": "benchmarks/logs/2026-12-08-onda2.log",
+    "command": "pwsh -NoProfile -ExecutionPolicy Bypass -File benchmarks/measure_benchmarks.ps1",
+    "raw_log": "benchmarks/logs/2026-12-08-benchmarks.log",
     "measured_at": "2026-12-08T17:23:33.8169177-03:00",
     "build_mode": "ReleaseFast (W3C spec runner: ReleaseSafe)",
     "environment": {
       "cpu": "AMD Ryzen 7 5800X3D 8-Core Processor (8C/16T)",
       "os": "Microsoft Windows 11 Pro 10.0.26300 64 bits",
-      "power_plan": "GUID do Esquema de Energia: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (Alto desempenho)",
+      "power_plan": "Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c (High performance)",
       "zig": "0.17.1",
       "wasmtime": "wasmtime 46.0.1 (823d1b8f2 2026-06-24)"
     }

@@ -226,10 +226,10 @@ def parse_log(log_path: Path):
 
     return {
         "engine": "ZYGOS",
-        "wave": "Onda 2 - Verdade Publica",
+        "wave": "Benchmark run 2026-12-08",
         "provenance": {
-            "command": "pwsh -NoProfile -ExecutionPolicy Bypass -File benchmarks/measure_onda2.ps1",
-            "raw_log": "benchmarks/logs/2026-12-08-onda2.log",
+            "command": "pwsh -NoProfile -ExecutionPolicy Bypass -File benchmarks/measure_benchmarks.ps1",
+            "raw_log": "benchmarks/logs/2026-12-08-benchmarks.log",
             "measured_at": meta.get("date"),
             "build_mode": "ReleaseFast (W3C spec runner: ReleaseSafe)",
             "environment": {
@@ -273,7 +273,7 @@ def parse_log(log_path: Path):
 
 
 def main():
-    log_path = Path("benchmarks/logs/2026-12-08-onda2.log")
+    log_path = Path("benchmarks/logs/2026-12-08-benchmarks.log")
     out_path = Path("benchmark_results.json")
     data = parse_log(log_path)
     out_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")

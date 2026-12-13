@@ -4,14 +4,14 @@
 
 All numbers in this document are derived from a single reproducible run and saved verbatim in the repository raw log.
 
-- **Command:** `pwsh -NoProfile -ExecutionPolicy Bypass -File benchmarks/measure_onda2.ps1` (post-processes raw outputs via `benchmarks/generate_onda2_json.py` into [benchmark_results.json](benchmark_results.json))
-- **Raw Log:** [benchmarks/logs/2026-12-08-onda2.log](benchmarks/logs/2026-12-08-onda2.log)
+- **Command:** `pwsh -NoProfile -ExecutionPolicy Bypass -File benchmarks/measure_benchmarks.ps1` (post-processes raw outputs via `benchmarks/generate_results_json.py` into [benchmark_results.json](benchmark_results.json))
+- **Raw Log:** [benchmarks/logs/2026-12-08-benchmarks.log](benchmarks/logs/2026-12-08-benchmarks.log)
 - **Measured At:** `2026-12-08T17:23:33.8169177-03:00`
 - **Build Mode:** `zig build -Doptimize=ReleaseFast` (`zig build test-w3c-spec -Doptimize=ReleaseSafe` for W3C spec assertions)
 - **Host Environment:**
   - **CPU:** `AMD Ryzen 7 5800X3D 8-Core Processor (8C/16T)`
   - **OS:** `Microsoft Windows 11 Pro 10.0.26300 64 bits`
-  - **Power Plan:** `8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c (Alto desempenho)`
+  - **Power Plan:** `8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c (High performance)`
   - **Toolchain / Reference:** `Zig 0.17.1`, `wasmtime 46.0.1 (823d1b8f2 2026-06-24)`
 - **Tight-Loop Isolation (`tests/benchmark.zig` & `benchmarks/native_loop.c`):** Single-core affinity (`SetThreadAffinityMask` core 0), `50 ms` warm-up, `100 ms` thermal cool-down, `15` inner iterations per run (Interquartile Mean, IQM), repeated across `n = 5` independent invocations of `zig-out/bin/benchmark.exe --json`.
 
@@ -32,13 +32,13 @@ Workload: `bench(n)` decrement-and-branch loop (`local.get 0; i32.const 1; i32.s
 | **Native C (`zig cc -O3`, 1M reg loop)** | 1 (x15) | **0.240 ms** IQM | Min `0.225 ms` / Max `0.497 ms` | Med `0.229 ms` | Register countdown with compiler barrier preventing dead-loop deletion ([benchmarks/native_loop.c](benchmarks/native_loop.c)) |
 | **Native C (`zig cc -O3`, unconstrained)** | 1 (x15) | **0.000 ms** IQM | `0.000–0.000 ms` | Med `0.000 ms` | Clang `-O3` eliminates pure side-effect-free countdown loop at compile time |
 
-> **Historical note (`0.929 / 0.934 ms` -> `6.956 / 6.032 ms`):** Prior `2026-11-22` numbers (`0.929 ms` Tier-1 / `0.934 ms` Tier-2) were recorded before inline PGO atomic `lock add` branch instrumentation was unconditionally enabled during JIT emission in `call_bridge.zig`. That regression is documented in [docs/ONDA_2_VERDADE_PUBLICA.md](docs/ONDA_2_VERDADE_PUBLICA.md).
+> **Historical note (`0.929 / 0.934 ms` -> `6.956 / 6.032 ms`):** Prior `2026-11-22` numbers (`0.929 ms` Tier-1 / `0.934 ms` Tier-2) were recorded before inline PGO atomic `lock add` branch instrumentation was unconditionally enabled during JIT emission in `call_bridge.zig`. That regression is documented in this file.
 
 ---
 
 ## 2. Cold Startup & Multitenancy Scalability (`edge-bench`, `cold-startup-bench`)
 
-Measured with `zig-out/bin/edge_server_stress_bench.exe` (`n = 3`) and `zig-out/bin/cold_startup_bench.exe` (`n = 5`) in [benchmarks/logs/2026-12-08-onda2.log](benchmarks/logs/2026-12-08-onda2.log):
+Measured with `zig-out/bin/edge_server_stress_bench.exe` (`n = 3`) and `zig-out/bin/cold_startup_bench.exe` (`n = 5`) in [benchmarks/logs/2026-12-08-benchmarks.log](benchmarks/logs/2026-12-08-benchmarks.log):
 
 | Metric | Runs (`n`) | Median | Min–Max (Spread) | Notes |
 |---|---:|---:|---:|---|
@@ -100,4 +100,4 @@ Measured across `n = 3` runs each (`heavy_cloud_disadvantage_bench.exe`, `sightg
 |---|---:|---:|---:|---:|
 | W3C Official Core + Extensions (`97` `.wast.json` manifests) | 19,236 | 19,236 | 0 | **100.00%** |
 
-Skips breakdown (`798` total): `662` text/`.wat` assertions, `119` dependent on uninstantiated prerequisite modules, and `17` unsupported `Wasm3-values` JSON specs (`39` module load/instantiate errors). Command: `zig build test-w3c-spec -Doptimize=ReleaseSafe --summary all` (detailed manifest summary in [tests/w3c_conformance_real_report.md](tests/w3c_conformance_real_report.md), raw run log in [benchmarks/logs/2026-12-08-onda2.log](benchmarks/logs/2026-12-08-onda2.log)).
+Skips breakdown (`798` total): `662` text/`.wat` assertions, `119` dependent on uninstantiated prerequisite modules, and `17` unsupported `Wasm3-values` JSON specs (`39` module load/instantiate errors). Command: `zig build test-w3c-spec -Doptimize=ReleaseSafe --summary all` (detailed manifest summary in [tests/w3c_conformance_real_report.md](tests/w3c_conformance_real_report.md), raw run log in [benchmarks/logs/2026-12-08-benchmarks.log](benchmarks/logs/2026-12-08-benchmarks.log)).
