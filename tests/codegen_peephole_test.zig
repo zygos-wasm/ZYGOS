@@ -268,8 +268,17 @@ test "CodegenPeephole: Leaf Function Prologue and Epilogue Skip" {
     const code = enc.getCode();
     try std.testing.expectEqual(@as(u8, 0xF3), code[0]); // endbr64
     try std.testing.expect(code[4] != 0x55); // push rbp genuinely suppressed
-    // Leaf epilogue skips `mov rsp, rbp` and `pop rbp` (only `ret` = 1 byte)
-    try std.testing.expectEqual(@as(usize, 1), code.len - pre_epi_len);
+    // The leaf epilogue skips `mov rsp, rbp` and `pop rbp`. On Windows it
+    // is a bare `ret` (1 byte). Off Windows the frameless prologue reserved
+    // 48 bytes under the context home (`sub rsp, 48` right after endbr64),
+    // so the epilogue releases the reserve first (`add rsp, 48`, then `ret`).
+    if (builtin.os.tag == .windows) {
+        try std.testing.expectEqual(@as(usize, 1), code.len - pre_epi_len);
+    } else {
+        try std.testing.expectEqualSlices(u8, &[_]u8{ 0x48, 0x83, 0xEC, 0x30 }, code[4..8]); // sub rsp, 48
+        try std.testing.expectEqual(@as(usize, 5), code.len - pre_epi_len);
+        try std.testing.expectEqualSlices(u8, &[_]u8{ 0x48, 0x83, 0xC4, 0x30 }, code[pre_epi_len .. code.len - 1]); // add rsp, 48
+    }
     try std.testing.expectEqual(@as(u8, 0xC3), code[code.len - 1]);
 
     // Non-leaf CFG must not skip frame
