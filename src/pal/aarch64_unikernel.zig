@@ -294,7 +294,7 @@ pub export fn aarch64_on_exception(esr: u64, far: u64, elr: u64) callconv(.c) no
 }
 
 pub export fn aarch64_exception_trampoline() callconv(.naked) void {
-    if (comptime is_aarch64) {
+    if (comptime is_aarch64 and builtin.os.tag == .freestanding) {
         asm volatile (
             \\mrs x0, esr_el1
             \\mrs x1, far_el1
@@ -307,7 +307,7 @@ pub export fn aarch64_exception_trampoline() callconv(.naked) void {
 }
 
 pub export fn aarch64_vector_table() callconv(.naked) void {
-    if (comptime is_aarch64) {
+    if (comptime is_aarch64 and builtin.os.tag == .freestanding) {
         asm volatile (
             \\.balign 2048
             \\b aarch64_exception_trampoline
@@ -473,7 +473,7 @@ comptime {
 }
 
 pub fn _start() callconv(.naked) noreturn {
-    if (comptime is_aarch64) {
+    if (comptime is_aarch64 and builtin.os.tag == .freestanding) {
         asm volatile (
             \\// Capture entry cycle/timer counter before MMU setup
             \\mrs x19, cntpct_el0
