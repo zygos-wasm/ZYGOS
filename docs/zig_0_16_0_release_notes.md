@@ -1,4 +1,4 @@
-# Zig 0.16.0 Release Notes (Referência Técnica Sem Ruído)
+# Zig 0.16.0 Release Notes (Technical Reference Without Noise)
 
 ## Target Support
 
@@ -92,7 +92,7 @@ Notable changes:
 
 ### Support Table
 
-*(Tabela exaustiva de alvos cruzados omitida. Os alvos Tier 1 suportados com CI oficial são: x86_64-linux, x86_64-windows, x86_64-macos, aarch64-linux, aarch64-macos)*
+*(Exhaustive cross-target table omitted. The Tier 1 targets supported with official CI are: x86_64-linux, x86_64-windows, x86_64-macos, aarch64-linux, aarch64-macos)*
 
 ### OS Version Requirements
 

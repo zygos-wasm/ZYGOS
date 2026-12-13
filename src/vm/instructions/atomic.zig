@@ -210,14 +210,14 @@ pub fn executeAtomic(
                 const address = try getAtomicAddr(mem, addr, offset);
 
                 const res = try self.cmpxchgMemoryAtomicI32(sub_op, mem, address, expected.i32, replacement.i32);
-                // Trava de guest via cmpxchg (0->ocupado / ocupado->0) alimenta
-                // o grafo de espera do detector de deadlock, quando ele existe.
+                // Guest lock via cmpxchg (0->held / held->0) feeds the deadlock
+                // detector's wait graph, when it exists.
                 if (sub_op == 0x48 and res == expected.i32) {
-                    if (self.store.deadlock_detector) |grafo| {
+                    if (self.store.deadlock_detector) |graph| {
                         if (expected.i32 == 0 and replacement.i32 != 0) {
-                            grafo.recordAcquire(self.thread_id, address) catch {};
+                            graph.recordAcquire(self.thread_id, address) catch {};
                         } else if (expected.i32 != 0 and replacement.i32 == 0) {
-                            grafo.recordRelease(self.thread_id, address);
+                            graph.recordRelease(self.thread_id, address);
                         }
                     }
                 }
@@ -233,13 +233,13 @@ pub fn executeAtomic(
                 const address = try getAtomicAddr(mem, addr, offset);
 
                 const res = try self.cmpxchgMemoryAtomicI64(sub_op, mem, address, expected.i64, replacement.i64);
-                // Mesmo registro da trava de guest, na largura de 64 bits.
+                // Same guest lock record, at 64-bit width.
                 if (sub_op == 0x49 and res == expected.i64) {
-                    if (self.store.deadlock_detector) |grafo| {
+                    if (self.store.deadlock_detector) |graph| {
                         if (expected.i64 == 0 and replacement.i64 != 0) {
-                            grafo.recordAcquire(self.thread_id, address) catch {};
+                            graph.recordAcquire(self.thread_id, address) catch {};
                         } else if (expected.i64 != 0 and replacement.i64 == 0) {
-                            grafo.recordRelease(self.thread_id, address);
+                            graph.recordRelease(self.thread_id, address);
                         }
                     }
                 }

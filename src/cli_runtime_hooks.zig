@@ -114,7 +114,7 @@ pub fn emitCliDwarfStackDump(allocator: std.mem.Allocator, mod: *const zygos.Mod
 
 /// Hooks up the CLI Store telemetry: creates the manager and hands it to the Store,
 /// which then records spans in instantiate/invoke and handles destruction.
-pub fn iniciarTelemetria(store: *zygos.Store) void {
+pub fn startTelemetry(store: *zygos.Store) void {
     if (comptime zygos.is_minimal_profile) return;
     if (store.telemetry != null) return;
     store.telemetry = zygos.telemetry.TelemetryManager.init(store.allocator) catch null;
@@ -122,21 +122,21 @@ pub fn iniciarTelemetria(store: *zygos.Store) void {
 
 /// CLI control socket (behind the --control-socket flag, off by
 /// default): brings up the RuntimeControlSocket pointing at the live Store.
-pub fn iniciarSocketControle(allocator: std.mem.Allocator, store: *zygos.Store, ligado: bool) ?*zygos.debug.control_socket.RuntimeControlSocket {
+pub fn startControlSocket(allocator: std.mem.Allocator, store: *zygos.Store, enabled: bool) ?*zygos.debug.control_socket.RuntimeControlSocket {
     if (comptime zygos.is_minimal_profile) return null;
-    if (!ligado) return null;
+    if (!enabled) return null;
     const socket = allocator.create(zygos.debug.control_socket.RuntimeControlSocket) catch return null;
     socket.* = zygos.debug.control_socket.RuntimeControlSocket.init(allocator, store, "zygos-control.sock");
     socket.start() catch {
-        std.debug.print("[Aviso] Nao foi possivel iniciar o socket de controle.\n", .{});
+        std.debug.print("[Warning] Could not start the control socket.\n", .{});
         allocator.destroy(socket);
         return null;
     };
     return socket;
 }
 
-/// Encerra o socket de controle e libera a estrutura criada na subida.
-pub fn pararSocketControle(allocator: std.mem.Allocator, socket: *zygos.debug.control_socket.RuntimeControlSocket) void {
+/// Stops the control socket and frees the structure created at startup.
+pub fn stopControlSocket(allocator: std.mem.Allocator, socket: *zygos.debug.control_socket.RuntimeControlSocket) void {
     socket.stop();
     allocator.destroy(socket);
 }

@@ -556,15 +556,15 @@ pub const NnBackendCache = struct {
 };
 
 /// Weights of a graph already quantized to int8, with the scale used.
-pub const PesosQuantizados = struct {
+pub const QuantizedWeights = struct {
     weights: []i8,
     scale: f32,
 };
 
-/// Quantiza os pesos f32 (little-endian) de um grafo para int8 com o
-/// WeightQuantizer, com a escala derivada do maior peso em valor absoluto.
+/// Quantizes the f32 weights (little-endian) of a graph to int8 with the
+/// WeightQuantizer, with the scale derived from the largest absolute weight.
 /// Returns null when there is nothing to quantize or memory runs out.
-pub fn quantizarPesosDoGrafo(allocator: std.mem.Allocator, bytes: []const u8) ?PesosQuantizados {
+pub fn quantizeGraphWeights(allocator: std.mem.Allocator, bytes: []const u8) ?QuantizedWeights {
     if (bytes.len < @sizeOf(f32)) return null;
     const n = bytes.len / @sizeOf(f32);
     const floats = allocator.alloc(f32, n) catch return null;

@@ -321,11 +321,11 @@ pub const Store = struct {
             .jit_inline_caches_len = 0,
         };
         s.metrics = .{};
-        // Detector de deadlock de guest nasce com a Store: sem ele, o
-        // interpretador consultava um campo sempre nulo nas ops de espera.
-        if (allocator.create(WaitForGraph)) |grafo| {
-            grafo.* = WaitForGraph.init(allocator);
-            s.deadlock_detector = grafo;
+        // The guest deadlock detector starts with the Store: without it, the
+        // interpreter consulted an always-null field in the wait ops.
+        if (allocator.create(WaitForGraph)) |graph| {
+            graph.* = WaitForGraph.init(allocator);
+            s.deadlock_detector = graph;
         } else |_| {}
         return s;
     }
@@ -353,10 +353,10 @@ pub const Store = struct {
             .parent = threadlocal_active_store,
             .preallocated_oom_exception = oom,
         };
-        // Mesmo detector da Store comum, alocado pelo alocador rastreado.
-        if (tracking_alloc.create(WaitForGraph)) |grafo| {
-            grafo.* = WaitForGraph.init(tracking_alloc);
-            s.deadlock_detector = grafo;
+        // Same detector as the common Store, allocated by the tracked allocator.
+        if (tracking_alloc.create(WaitForGraph)) |graph| {
+            graph.* = WaitForGraph.init(tracking_alloc);
+            s.deadlock_detector = graph;
         } else |_| {}
         return s;
     }
@@ -605,9 +605,9 @@ pub const Store = struct {
             self.telemetry = null;
         }
 
-        if (self.deadlock_detector) |grafo| {
-            grafo.deinit();
-            self.allocator.destroy(grafo);
+        if (self.deadlock_detector) |graph| {
+            graph.deinit();
+            self.allocator.destroy(graph);
             self.deadlock_detector = null;
         }
 

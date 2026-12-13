@@ -11,7 +11,7 @@ pub const TestEntry = struct {
 pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/basic_test.zig", .step_name = null, .step_desc = null, .install_bin = true, .in_test_step = true },
     .{ .file = "tests/phase31_test.zig", .step_name = "engine-test", .step_desc = "Run tests", .install_bin = true, .in_test_step = true },
-    .{ .file = "tests/fiacao1_test.zig", .step_name = "fiacao1-test", .step_desc = "Run Fiacao 1 wiring tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/wiring_wave1_test.zig", .step_name = "wiring-wave1-test", .step_desc = "Run wiring wave 1 tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/proj238a_test.zig", .step_name = "proj238a-test", .step_desc = "Run Project 238a escape consumer tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/globals_jit_test.zig", .step_name = "globals-jit-test", .step_desc = "Run JIT globals helper tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/cve_replay_test.zig", .step_name = "cve-replay-test", .step_desc = "Run CVE Exploit Replay tests", .install_bin = false, .in_test_step = true },

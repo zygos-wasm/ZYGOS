@@ -7,14 +7,14 @@ const module = zygos.module;
 const types = zygos.types;
 
 // Minimal valid Wasm module (header + version, no sections).
-const modulo_comum = "\x00asm\x01\x00\x00\x00";
+const common_module = "\x00asm\x01\x00\x00\x00";
 
-test "Fiacao 1 - Pacote 1: modulo comum carrega pelo portao com politica padrao" {
+test "Wiring wave 1 - Package 1: plain module loads through the gate with the default policy" {
     const allocator = std.testing.allocator;
     var sec_mgr = zygos.SecurityManager.init(allocator);
     defer sec_mgr.deinit();
 
-    var mod = try sec_mgr.loadWithGate(allocator, modulo_comum, .{});
+    var mod = try sec_mgr.loadWithGate(allocator, common_module, .{});
     defer mod.deinit();
 
     // And it instantiates as it always has, with no extra policy.
@@ -26,7 +26,7 @@ test "Fiacao 1 - Pacote 1: modulo comum carrega pelo portao com politica padrao"
     defer inst.deinit();
 }
 
-test "Fiacao 1 - Pacote 1: modulo assinado valido carrega pelo portao" {
+test "Wiring wave 1 - Package 1: valid signed module loads through the gate" {
     const allocator = std.testing.allocator;
     var sec_mgr = zygos.SecurityManager.init(allocator);
     defer sec_mgr.deinit();
@@ -34,15 +34,15 @@ test "Fiacao 1 - Pacote 1: modulo assinado valido carrega pelo portao" {
     const kp = try pq.HybridSignatureEngine.HybridKeyPair.generate();
     const sk_bytes = kp.secret_key.toBytes();
     const pk_bytes = kp.public_key.toBytes();
-    const sig = try pq.HybridSignatureEngine.signHybrid(modulo_comum, &sk_bytes);
+    const sig = try pq.HybridSignatureEngine.signHybrid(common_module, &sk_bytes);
 
-    var mod = try sec_mgr.loadWithGate(allocator, modulo_comum, .{
+    var mod = try sec_mgr.loadWithGate(allocator, common_module, .{
         .signed = .{ .signature = sig, .public_key = &pk_bytes },
     });
     defer mod.deinit();
 }
 
-test "Fiacao 1 - Pacote 1: assinatura invalida e barrada no portao" {
+test "Wiring wave 1 - Package 1: invalid signature is blocked at the gate" {
     const allocator = std.testing.allocator;
     var sec_mgr = zygos.SecurityManager.init(allocator);
     defer sec_mgr.deinit();
@@ -51,39 +51,39 @@ test "Fiacao 1 - Pacote 1: assinatura invalida e barrada no portao" {
     const sk_bytes = kp.secret_key.toBytes();
     const pk_bytes = kp.public_key.toBytes();
     // Signs other bytes: the signature does not match the delivered module.
-    const sig = try pq.HybridSignatureEngine.signHybrid("outros-bytes", &sk_bytes);
+    const sig = try pq.HybridSignatureEngine.signHybrid("other-bytes", &sk_bytes);
 
-    const resultado = sec_mgr.loadWithGate(allocator, modulo_comum, .{
+    const result = sec_mgr.loadWithGate(allocator, common_module, .{
         .signed = .{ .signature = sig, .public_key = &pk_bytes },
     });
-    try std.testing.expectError(error.SignatureVerificationFailed, resultado);
+    try std.testing.expectError(error.SignatureVerificationFailed, result);
 }
 
-test "Fiacao 1 - Pacote 1: lista de hashes autorizados barra e libera" {
+test "Wiring wave 1 - Package 1: authorized hash list blocks and allows" {
     const allocator = std.testing.allocator;
     var sec_mgr = zygos.SecurityManager.init(allocator);
     defer sec_mgr.deinit();
 
     // Without authorizing the hash, the list policy blocks the plain module.
-    const barrado = sec_mgr.loadWithGate(allocator, modulo_comum, .{ .require_allowlist = true });
-    try std.testing.expectError(error.UnauthorizedModule, barrado);
+    const blocked = sec_mgr.loadWithGate(allocator, common_module, .{ .require_allowlist = true });
+    try std.testing.expectError(error.UnauthorizedModule, blocked);
 
     // Authorizing the module hash, the same policy allows the load.
     var hash: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(modulo_comum, &hash, .{});
+    std.crypto.hash.sha2.Sha256.hash(common_module, &hash, .{});
     try sec_mgr.authorizeHash(hash);
-    var mod = try sec_mgr.loadWithGate(allocator, modulo_comum, .{ .require_allowlist = true });
+    var mod = try sec_mgr.loadWithGate(allocator, common_module, .{ .require_allowlist = true });
     defer mod.deinit();
 }
 
-test "Fiacao 1 - Pacote 2: Store nasce com o detector de deadlock instalado" {
+test "Wiring wave 1 - Package 2: Store starts with the deadlock detector installed" {
     const allocator = std.testing.allocator;
     var store = zygos.Store.init(allocator);
     defer store.deinit();
     try std.testing.expect(store.deadlock_detector != null);
 }
 
-fn dormirMs(ms: u32) void {
+fn sleepMs(ms: u32) void {
     if (@import("builtin").os.tag == .windows) {
         const kernel32 = struct {
             pub extern "kernel32" fn Sleep(dwMilliseconds: u32) callconv(.winapi) void;
@@ -98,46 +98,46 @@ fn dormirMs(ms: u32) void {
     }
 }
 
-fn corpoFunc(codigo: []const u8) module.FuncBody {
-    return .{ .locals = &.{}, .code = codigo };
+fn funcBody(code: []const u8) module.FuncBody {
+    return .{ .locals = &.{}, .code = code };
 }
 
-const ContextoEspera = struct {
+const WaitContext = struct {
     interp: *vm.Interpreter,
-    codigo: []const u8,
-    tabela: std.AutoHashMap(usize, usize),
-    resultado: ?anyerror = null,
-    terminou: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    code: []const u8,
+    table: std.AutoHashMap(usize, usize),
+    result: ?anyerror = null,
+    finished: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
-    fn entrar(ctx: *ContextoEspera) void {
-        ctx.resultado = if (ctx.interp.run(ctx.codigo, ctx.tabela, 0)) |_| null else |err| err;
-        ctx.terminou.store(true, .release);
+    fn enter(ctx: *WaitContext) void {
+        ctx.result = if (ctx.interp.run(ctx.code, ctx.table, 0)) |_| null else |err| err;
+        ctx.finished.store(true, .release);
     }
 };
 
-fn novoInterpretador(allocator: std.mem.Allocator, store: *zygos.Store, inst: *zygos.Instance, func_idx: u32, tid: i32) !*vm.Interpreter {
+fn newInterpreter(allocator: std.mem.Allocator, store: *zygos.Store, inst: *zygos.Instance, func_idx: u32, tid: i32) !*vm.Interpreter {
     const interp = try allocator.create(vm.Interpreter);
     interp.* = vm.Interpreter.init(allocator, store, inst.func_addrs[func_idx]);
     interp.thread_id = tid;
-    var locais = [_]types.Value{};
+    var locals = [_]types.Value{};
     try interp.frame_stack.frames.append(allocator, .{
         .module_instance = inst,
-        .locals = &locais,
+        .locals = &locals,
         .pc = 0,
     });
     return interp;
 }
 
-test "Fiacao 1 - Pacote 2: deadlock de guest real e detectado pelo caminho do interpretador" {
+test "Wiring wave 1 - Package 2: real guest deadlock is detected through the interpreter path" {
     const allocator = std.testing.allocator;
 
-    // lock_a: trava o endereco 0 via cmpxchg 0->1 e descarta o resultado.
+    // lock_a: locks address 0 via cmpxchg 0->1 and discards the result.
     const lock_a = [_]u8{ 0x41, 0x00, 0x41, 0x00, 0x41, 0x01, 0xFE, 0x48, 0x02, 0x00, 0x1A, 0x0B };
-    // lock_b: trava o endereco 64 via cmpxchg 0->1 e descarta o resultado.
+    // lock_b: locks address 64 via cmpxchg 0->1 and discards the result.
     const lock_b = [_]u8{ 0x41, 0xC0, 0x00, 0x41, 0x00, 0x41, 0x01, 0xFE, 0x48, 0x02, 0x00, 0x1A, 0x0B };
-    // wait_b: espera no endereco 64 (valor esperado 1, sem timeout).
+    // wait_b: waits on address 64 (expected value 1, no timeout).
     const wait_b = [_]u8{ 0x41, 0xC0, 0x00, 0x41, 0x01, 0x42, 0x7F, 0xFE, 0x01, 0x02, 0x00, 0x1A, 0x0B };
-    // wait_a: espera no endereco 0 (valor esperado 1, sem timeout).
+    // wait_a: waits on address 0 (expected value 1, no timeout).
     const wait_a = [_]u8{ 0x41, 0x00, 0x41, 0x01, 0x42, 0x7F, 0xFE, 0x01, 0x02, 0x00, 0x1A, 0x0B };
 
     var store = zygos.Store.init(allocator);
@@ -151,10 +151,10 @@ test "Fiacao 1 - Pacote 2: deadlock de guest real e detectado pelo caminho do in
     };
     var functions = [_]u32{ 0, 0, 0, 0 };
     var codes = [_]module.FuncBody{
-        corpoFunc(&lock_a),
-        corpoFunc(&lock_b),
-        corpoFunc(&wait_b),
-        corpoFunc(&wait_a),
+        funcBody(&lock_a),
+        funcBody(&lock_b),
+        funcBody(&wait_b),
+        funcBody(&wait_a),
     };
     var mod = module.Module{
         .allocator = allocator,
@@ -168,55 +168,55 @@ test "Fiacao 1 - Pacote 2: deadlock de guest real e detectado pelo caminho do in
     const inst = try zygos.instantiate(allocator, &store, &mod, &linker);
     defer inst.deinit();
 
-    const interp1 = try novoInterpretador(allocator, &store, inst, 0, 1);
+    const interp1 = try newInterpreter(allocator, &store, inst, 0, 1);
     defer {
         interp1.deinit();
         allocator.destroy(interp1);
     }
-    const interp2 = try novoInterpretador(allocator, &store, inst, 1, 2);
+    const interp2 = try newInterpreter(allocator, &store, inst, 1, 2);
     defer {
         interp2.deinit();
         allocator.destroy(interp2);
     }
 
-    // Cada interpretador trava o seu endereco, pelo caminho de instrucao real.
+    // Each interpreter locks its own address, through the real instruction path.
     {
-        var tabela = std.AutoHashMap(usize, usize).init(allocator);
-        defer tabela.deinit();
-        try interp1.run(&lock_a, tabela, 0);
+        var table = std.AutoHashMap(usize, usize).init(allocator);
+        defer table.deinit();
+        try interp1.run(&lock_a, table, 0);
     }
     {
-        var tabela = std.AutoHashMap(usize, usize).init(allocator);
-        defer tabela.deinit();
-        try interp2.run(&lock_b, tabela, 0);
+        var table = std.AutoHashMap(usize, usize).init(allocator);
+        defer table.deinit();
+        try interp2.run(&lock_b, table, 0);
     }
-    const grafo = store.deadlock_detector.?;
-    try std.testing.expectEqual(@as(?i32, 1), grafo.holders.get(0));
-    try std.testing.expectEqual(@as(?i32, 2), grafo.holders.get(64));
+    const graph = store.deadlock_detector.?;
+    try std.testing.expectEqual(@as(?i32, 1), graph.holders.get(0));
+    try std.testing.expectEqual(@as(?i32, 2), graph.holders.get(64));
 
-    // Thread 1 espera pelo endereco da thread 2 e bloqueia de verdade.
-    var ctx1 = ContextoEspera{
+    // Thread 1 waits on thread 2's address and really blocks.
+    var ctx1 = WaitContext{
         .interp = interp1,
-        .codigo = &wait_b,
-        .tabela = std.AutoHashMap(usize, usize).init(allocator),
+        .code = &wait_b,
+        .table = std.AutoHashMap(usize, usize).init(allocator),
     };
-    defer ctx1.tabela.deinit();
-    const t1 = try std.Thread.spawn(.{}, ContextoEspera.entrar, .{&ctx1});
-    dormirMs(300);
+    defer ctx1.table.deinit();
+    const t1 = try std.Thread.spawn(.{}, WaitContext.enter, .{&ctx1});
+    sleepMs(300);
 
-    // Thread 2 espera pelo endereco da thread 1: o ciclo fecha e o detector acusa.
-    var ctx2 = ContextoEspera{
+    // Thread 2 waits on thread 1's address: the cycle closes and the detector reports it.
+    var ctx2 = WaitContext{
         .interp = interp2,
-        .codigo = &wait_a,
-        .tabela = std.AutoHashMap(usize, usize).init(allocator),
+        .code = &wait_a,
+        .table = std.AutoHashMap(usize, usize).init(allocator),
     };
-    defer ctx2.tabela.deinit();
-    const t2 = try std.Thread.spawn(.{}, ContextoEspera.entrar, .{&ctx2});
+    defer ctx2.table.deinit();
+    const t2 = try std.Thread.spawn(.{}, WaitContext.enter, .{&ctx2});
 
-    // Espera limitada: se o detector nao acusar, acordamos todos e o teste falha.
-    var esperou_ms: usize = 0;
-    while (!ctx2.terminou.load(.acquire) and esperou_ms < 5000) : (esperou_ms += 20) {
-        dormirMs(20);
+    // Bounded wait: if the detector does not report, wake everyone and fail the test.
+    var waited_ms: usize = 0;
+    while (!ctx2.finished.load(.acquire) and waited_ms < 5000) : (waited_ms += 20) {
+        sleepMs(20);
     }
     const mem = &store.mems.items[inst.mem_addrs[0]];
     const atomic_ops = vm.interpreter_mod.atomic_ops;
@@ -225,16 +225,16 @@ test "Fiacao 1 - Pacote 2: deadlock de guest real e detectado pelo caminho do in
     t2.join();
     t1.join();
 
-    try std.testing.expectEqual(@as(?anyerror, error.GuestDeadlockDetected), ctx2.resultado);
+    try std.testing.expectEqual(@as(?anyerror, error.GuestDeadlockDetected), ctx2.result);
 }
 
-test "Fiacao 1 - Pacote 3: throw captura rastro com os quadros do interpretador" {
+test "Wiring wave 1 - Package 3: throw captures a trace with the interpreter frames" {
     const allocator = std.testing.allocator;
     var store = zygos.Store.init(allocator);
     defer store.deinit();
 
     var tag_params = [_]types.ValType{.i32};
-    var tipos = [_]types.CompositeType{
+    var type_defs = [_]types.CompositeType{
         .{ .def = .{ .func = .{ .params = &tag_params, .results = &.{} } }, .super_types = &.{}, .is_final = true, .rec_group_id = 0 },
         .{ .def = .{ .func = .{ .params = &.{}, .results = &.{} } }, .super_types = &.{}, .is_final = true, .rec_group_id = 0 },
     };
@@ -242,16 +242,16 @@ test "Fiacao 1 - Pacote 3: throw captura rastro com os quadros do interpretador"
         .{ .type = .{ .attribute = 0, .type_idx = 0 } },
     };
     // Function 0: calls function 1. Function 1: throws the tag 0 exception.
-    const codigo_chamador = [_]u8{ 0x10, 0x01, 0x0B };
-    const codigo_lancador = [_]u8{ 0x41, 0x2A, 0x08, 0x00, 0x0B };
+    const caller_code = [_]u8{ 0x10, 0x01, 0x0B };
+    const thrower_code = [_]u8{ 0x41, 0x2A, 0x08, 0x00, 0x0B };
     var functions = [_]u32{ 1, 1 };
     var codes = [_]module.FuncBody{
-        corpoFunc(&codigo_chamador),
-        corpoFunc(&codigo_lancador),
+        funcBody(&caller_code),
+        funcBody(&thrower_code),
     };
     var mod = module.Module{
         .allocator = allocator,
-        .types = &tipos,
+        .types = &type_defs,
         .functions = &functions,
         .tags = &tags,
         .codes = &codes,
@@ -261,9 +261,9 @@ test "Fiacao 1 - Pacote 3: throw captura rastro com os quadros do interpretador"
     const inst = try zygos.instantiate(allocator, &store, &mod, &linker);
     defer inst.deinit();
 
-    const resultado = vm.invoke(allocator, &store, 0, &.{});
-    if (resultado) |valores| {
-        allocator.free(valores);
+    const result = vm.invoke(allocator, &store, 0, &.{});
+    if (result) |values| {
+        allocator.free(values);
         return error.TestUnexpectedResult;
     } else |_| {}
 
@@ -273,7 +273,7 @@ test "Fiacao 1 - Pacote 3: throw captura rastro com os quadros do interpretador"
     try std.testing.expect(exc.stack_trace.len >= 2);
 }
 
-test "Fiacao 1 - Pacote 3: OOM do heap GC lanca a excecao pre-alocada e o erro sobe ao host" {
+test "Wiring wave 1 - Package 3: GC heap OOM throws the preallocated exception and the error rises to the host" {
     const allocator = std.testing.allocator;
     // Store with a tiny quota: the GC heap uses the tracked allocator and runs out.
     var store = try vm.Store.initLimited(allocator, 2048);
@@ -281,20 +281,20 @@ test "Fiacao 1 - Pacote 3: OOM do heap GC lanca a excecao pre-alocada e o erro s
     try std.testing.expect(store.preallocated_oom_exception != null);
     try std.testing.expect(store.active_exception == null);
 
-    var campos = [_]types.FieldType{
+    var fields = [_]types.FieldType{
         .{ .storage = .{ .val = .i32 }, .mutable = true },
     };
-    var tipos = [_]types.CompositeType{
-        .{ .def = .{ .struct_type = .{ .fields = &campos } }, .super_types = &.{}, .is_final = true, .rec_group_id = 0 },
+    var type_defs = [_]types.CompositeType{
+        .{ .def = .{ .struct_type = .{ .fields = &fields } }, .super_types = &.{}, .is_final = true, .rec_group_id = 0 },
         .{ .def = .{ .func = .{ .params = &.{}, .results = &.{} } }, .super_types = &.{}, .is_final = true, .rec_group_id = 0 },
     };
-    // struct.new do tipo 0 com um campo i32, descarta o resultado.
-    const codigo = [_]u8{ 0x41, 0x07, 0xFB, 0x00, 0x00, 0x1A, 0x0B };
+    // struct.new of type 0 with one i32 field, discards the result.
+    const code = [_]u8{ 0x41, 0x07, 0xFB, 0x00, 0x00, 0x1A, 0x0B };
     var functions = [_]u32{1};
-    var codes = [_]module.FuncBody{corpoFunc(&codigo)};
+    var codes = [_]module.FuncBody{funcBody(&code)};
     var mod = module.Module{
         .allocator = allocator,
-        .types = &tipos,
+        .types = &type_defs,
         .functions = &functions,
         .codes = &codes,
     };
@@ -303,10 +303,10 @@ test "Fiacao 1 - Pacote 3: OOM do heap GC lanca a excecao pre-alocada e o erro s
     const inst = try zygos.instantiate(allocator, &store, &mod, &linker);
     defer inst.deinit();
 
-    // Lado do hospedeiro: o erro de esgotamento continua subindo como erro.
-    const resultado = vm.invoke(allocator, &store, 0, &.{});
-    if (resultado) |valores| {
-        allocator.free(valores);
+    // Host side: the exhaustion error keeps rising as an error.
+    const result = vm.invoke(allocator, &store, 0, &.{});
+    if (result) |values| {
+        allocator.free(values);
         return error.TestUnexpectedResult;
     } else |err| {
         try std.testing.expect(err == error.GcHeapExhausted or err == error.OutOfMemory);
@@ -315,7 +315,7 @@ test "Fiacao 1 - Pacote 3: OOM do heap GC lanca a excecao pre-alocada e o erro s
     try std.testing.expect(store.active_exception != null);
 }
 
-test "Fiacao 1 - Pacote 3: memoria nasce pelo caminho com contingencia de memoria virtual" {
+test "Wiring wave 1 - Package 3: memory starts through the virtual memory contingency path" {
     const allocator = std.testing.allocator;
     const limites = module.Limits{ .min = 1, .max = 1 };
     var mem = try vm.MemoryInstance.init(allocator, limites);
@@ -328,19 +328,19 @@ test "Fiacao 1 - Pacote 3: memoria nasce pelo caminho com contingencia de memori
     try std.testing.expect(@intFromPtr(reserva.base_ptr) != 0);
 }
 
-test "Fiacao 1 - Pacote 5: spans de telemetria nascem em instantiate e invoke" {
+test "Wiring wave 1 - Package 5: telemetry spans start in instantiate and invoke" {
     const allocator = std.testing.allocator;
     var store = zygos.Store.init(allocator);
     defer store.deinit();
-    // O gerente que a CLI cria no bootstrap (cli_hooks.iniciarTelemetria).
+    // The manager the CLI creates at bootstrap (cli_hooks.startTelemetry).
     store.telemetry = try zygos.telemetry.TelemetryManager.init(allocator);
 
     var func_types = [_]types.CompositeType{
         .{ .def = .{ .func = .{ .params = &.{}, .results = &.{} } }, .super_types = &.{}, .is_final = true, .rec_group_id = 0 },
     };
     var functions = [_]u32{0};
-    const corpo = [_]u8{0x0B};
-    var codes = [_]module.FuncBody{corpoFunc(&corpo)};
+    const body = [_]u8{0x0B};
+    var codes = [_]module.FuncBody{funcBody(&body)};
     var mod = module.Module{
         .allocator = allocator,
         .types = &func_types,
@@ -352,20 +352,20 @@ test "Fiacao 1 - Pacote 5: spans de telemetria nascem em instantiate e invoke" {
     const inst = try zygos.instantiate(allocator, &store, &mod, &linker);
     defer inst.deinit();
 
-    const valores = try vm.invoke(allocator, &store, 0, &.{});
-    allocator.free(valores);
+    const values = try vm.invoke(allocator, &store, 0, &.{});
+    allocator.free(values);
 
-    // Um span de instantiate e um de invoke, no minimo.
+    // At least one instantiate span and one invoke span.
     const tel = store.telemetry.?;
     try std.testing.expect(tel.spans_recorded_total.load(.monotonic) >= 2);
 }
 
-test "Fiacao 1 - Pacote 5: socket de controle sobe e desce pela API de producao" {
+test "Wiring wave 1 - Package 5: control socket starts and stops through the production API" {
     const allocator = std.testing.allocator;
     var store = zygos.Store.init(allocator);
     defer store.deinit();
 
-    var sock = zygos.debug.control_socket.RuntimeControlSocket.init(allocator, &store, "zygos-fiacao1-ctrl.sock");
+    var sock = zygos.debug.control_socket.RuntimeControlSocket.init(allocator, &store, "zygos-wiring-wave1-ctrl.sock");
     try sock.start();
     defer sock.stop();
     try std.testing.expect(sock.is_running.load(.acquire));
@@ -375,25 +375,25 @@ test "Fiacao 1 - Pacote 5: socket de controle sobe e desce pela API de producao"
     try std.testing.expect(std.mem.startsWith(u8, buf[0..len], "STATUS OK"));
 }
 
-test "Fiacao 1 - Pacote 6: grafo tflite nasce com pesos quantizados e onnx nao" {
+test "Wiring wave 1 - Package 6: tflite graph starts with quantized weights and onnx does not" {
     const allocator = std.testing.allocator;
     var engine = zygos.wasi.WasiNnEngine.init(allocator);
     defer engine.deinit();
 
-    const pesos = [_]f32{ 1.0, -2.0, 0.5, 0.0 };
-    const id = try engine.load(std.mem.sliceAsBytes(&pesos), .tflite, .cpu);
+    const weights = [_]f32{ 1.0, -2.0, 0.5, 0.0 };
+    const id = try engine.load(std.mem.sliceAsBytes(&weights), .tflite, .cpu);
     const g = engine.graphs.get(id).?;
     try std.testing.expect(g.quantized_weights != null);
     const qw = g.quantized_weights.?;
     try std.testing.expectEqual(@as(usize, 4), qw.len);
-    // Escala = maior peso absoluto / 127 = 2/127.
+    // Scale = largest absolute weight / 127 = 2/127.
     try std.testing.expectEqual(@as(i8, 64), qw[0]);
     try std.testing.expectEqual(@as(i8, -127), qw[1]);
     try std.testing.expectEqual(@as(i8, 32), qw[2]);
     try std.testing.expectEqual(@as(i8, 0), qw[3]);
     try std.testing.expectApproxEqAbs(@as(f32, 2.0 / 127.0), g.quant_scale, 0.000001);
 
-    const id2 = try engine.load(std.mem.sliceAsBytes(&pesos), .onnx, .cpu);
+    const id2 = try engine.load(std.mem.sliceAsBytes(&weights), .onnx, .cpu);
     try std.testing.expect(engine.graphs.get(id2).?.quantized_weights == null);
 }
 
@@ -403,7 +403,7 @@ test "DoubleFree micro-wave - Site 1: uncaught rethrow frees the cloned values e
     defer store.deinit();
 
     var tag_params = [_]types.ValType{.i32};
-    var tipos = [_]types.CompositeType{
+    var type_defs = [_]types.CompositeType{
         .{ .def = .{ .func = .{ .params = &tag_params, .results = &.{} } }, .super_types = &.{}, .is_final = true, .rec_group_id = 0 },
         .{ .def = .{ .func = .{ .params = &.{}, .results = &.{} } }, .super_types = &.{}, .is_final = true, .rec_group_id = 0 },
     };
@@ -414,12 +414,12 @@ test "DoubleFree micro-wave - Site 1: uncaught rethrow frees the cloned values e
     // The rethrow finds no outer handler, so propagation fails after the
     // cloned values were handed to the store: the store must be the only
     // owner left, and its deinit must free the buffer exactly once.
-    const codigo = [_]u8{ 0x06, 0x40, 0x41, 0x2A, 0x08, 0x00, 0x07, 0x00, 0x1A, 0x09, 0x00, 0x0B, 0x0B };
+    const code = [_]u8{ 0x06, 0x40, 0x41, 0x2A, 0x08, 0x00, 0x07, 0x00, 0x1A, 0x09, 0x00, 0x0B, 0x0B };
     var functions = [_]u32{1};
-    var codes = [_]module.FuncBody{corpoFunc(&codigo)};
+    var codes = [_]module.FuncBody{funcBody(&code)};
     var mod = module.Module{
         .allocator = allocator,
-        .types = &tipos,
+        .types = &type_defs,
         .functions = &functions,
         .tags = &tags,
         .codes = &codes,
@@ -429,9 +429,9 @@ test "DoubleFree micro-wave - Site 1: uncaught rethrow frees the cloned values e
     const inst = try zygos.instantiate(allocator, &store, &mod, &linker);
     defer inst.deinit();
 
-    const resultado = vm.invoke(allocator, &store, 0, &.{});
-    if (resultado) |valores| {
-        allocator.free(valores);
+    const result = vm.invoke(allocator, &store, 0, &.{});
+    if (result) |values| {
+        allocator.free(values);
         return error.TestUnexpectedResult;
     } else |_| {}
 
@@ -448,7 +448,7 @@ test "DoubleFree micro-wave - Site 2: try_table base stack failure frees the cla
     defer store.deinit();
 
     var tag_params = [_]types.ValType{.i32};
-    var tipos = [_]types.CompositeType{
+    var type_defs = [_]types.CompositeType{
         .{ .def = .{ .func = .{ .params = &tag_params, .results = &.{} } }, .super_types = &.{}, .is_final = true, .rec_group_id = 0 },
         .{ .def = .{ .func = .{ .params = &.{}, .results = &.{} } }, .super_types = &.{}, .is_final = true, .rec_group_id = 0 },
     };
@@ -459,12 +459,12 @@ test "DoubleFree micro-wave - Site 2: try_table base stack failure frees the cla
     // an empty operand stack: the clauses buffer is allocated first, then
     // the base stack check (0 - 1 param) fails and the handler returns an
     // error with the buffer still locally owned.
-    const codigo = [_]u8{ 0x1F, 0x00, 0x01, 0x00, 0x00, 0x00, 0x0B, 0x0B };
+    const code = [_]u8{ 0x1F, 0x00, 0x01, 0x00, 0x00, 0x00, 0x0B, 0x0B };
     var functions = [_]u32{1};
-    var codes = [_]module.FuncBody{corpoFunc(&codigo)};
+    var codes = [_]module.FuncBody{funcBody(&code)};
     var mod = module.Module{
         .allocator = allocator,
-        .types = &tipos,
+        .types = &type_defs,
         .functions = &functions,
         .tags = &tags,
         .codes = &codes,
@@ -474,9 +474,9 @@ test "DoubleFree micro-wave - Site 2: try_table base stack failure frees the cla
     const inst = try zygos.instantiate(allocator, &store, &mod, &linker);
     defer inst.deinit();
 
-    const resultado = vm.invoke(allocator, &store, 0, &.{});
-    if (resultado) |valores| {
-        allocator.free(valores);
+    const result = vm.invoke(allocator, &store, 0, &.{});
+    if (result) |values| {
+        allocator.free(values);
         return error.TestUnexpectedResult;
     } else |err| {
         try std.testing.expectEqual(error.ValidationError, err);
@@ -491,7 +491,7 @@ test "DoubleFree micro-wave - Site 3: end of a catch-less try hands the exceptio
     defer store.deinit();
 
     var tag_params = [_]types.ValType{.i32};
-    var tipos = [_]types.CompositeType{
+    var type_defs = [_]types.CompositeType{
         .{ .def = .{ .func = .{ .params = &tag_params, .results = &.{} } }, .super_types = &.{}, .is_final = true, .rec_group_id = 0 },
         .{ .def = .{ .func = .{ .params = &.{}, .results = &.{} } }, .super_types = &.{}, .is_final = true, .rec_group_id = 0 },
     };
@@ -502,12 +502,12 @@ test "DoubleFree micro-wave - Site 3: end of a catch-less try hands the exceptio
     // the exception on the try frame and execution resumes at the end
     // instruction, which hands the exception back to the store and
     // re-propagates; with no outer handler the store stays the only owner.
-    const codigo = [_]u8{ 0x06, 0x40, 0x41, 0x07, 0x08, 0x00, 0x0B, 0x0B };
+    const code = [_]u8{ 0x06, 0x40, 0x41, 0x07, 0x08, 0x00, 0x0B, 0x0B };
     var functions = [_]u32{1};
-    var codes = [_]module.FuncBody{corpoFunc(&codigo)};
+    var codes = [_]module.FuncBody{funcBody(&code)};
     var mod = module.Module{
         .allocator = allocator,
-        .types = &tipos,
+        .types = &type_defs,
         .functions = &functions,
         .tags = &tags,
         .codes = &codes,
@@ -517,9 +517,9 @@ test "DoubleFree micro-wave - Site 3: end of a catch-less try hands the exceptio
     const inst = try zygos.instantiate(allocator, &store, &mod, &linker);
     defer inst.deinit();
 
-    const resultado = vm.invoke(allocator, &store, 0, &.{});
-    if (resultado) |valores| {
-        allocator.free(valores);
+    const result = vm.invoke(allocator, &store, 0, &.{});
+    if (result) |values| {
+        allocator.free(values);
         return error.TestUnexpectedResult;
     } else |_| {}
 
@@ -529,7 +529,7 @@ test "DoubleFree micro-wave - Site 3: end of a catch-less try hands the exceptio
     // The deferred store.deinit() must free the exception exactly once.
 }
 
-fn liberarCompilacao356b(allocator: std.mem.Allocator, res: anytype) void {
+fn freeCompilation356b(allocator: std.mem.Allocator, res: anytype) void {
     allocator.free(res.code);
     zygos.jit_impl.freeDeoptMetadata(&res.deopt_metadata);
     res.call_patches.deinit();
@@ -544,19 +544,19 @@ test "Project 356b: relaxed-SIMD promotion acts on the production path" {
     // Identity case: v128.and with an all-ones constant. On the promoted
     // stream the pass rewrites the pair (constant, and) into a plain move
     // before selection, so the generated code collapses.
-    var and_id = try zygos.jit.compileFunctionJit(allocator, ft_v128, corpoFunc(&[_]u8{ 0x20, 0x00, 0xFD, 0x0C, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFD, 0x4E, 0x0B }), 0, .baseline, false, null, false);
-    defer liberarCompilacao356b(allocator, &and_id);
+    var and_id = try zygos.jit.compileFunctionJit(allocator, ft_v128, funcBody(&[_]u8{ 0x20, 0x00, 0xFD, 0x0C, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFD, 0x4E, 0x0B }), 0, .baseline, false, null, false);
+    defer freeCompilation356b(allocator, &and_id);
 
     // Identity case: v128.or with a zero constant, same rewrite.
-    var or_zero = try zygos.jit.compileFunctionJit(allocator, ft_v128, corpoFunc(&[_]u8{ 0x20, 0x00, 0xFD, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFD, 0x50, 0x0B }), 0, .baseline, false, null, false);
-    defer liberarCompilacao356b(allocator, &or_zero);
+    var or_zero = try zygos.jit.compileFunctionJit(allocator, ft_v128, funcBody(&[_]u8{ 0x20, 0x00, 0xFD, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFD, 0x50, 0x0B }), 0, .baseline, false, null, false);
+    defer freeCompilation356b(allocator, &or_zero);
 
     // Control case: v128.and with a constant that is not an identity
     // (0xFF..FE). The pass cannot rewrite it, so it keeps the long form in
     // both worlds and normalizes this comparison inside a single run:
     // without the wire, the identity cases are just as long as the control.
-    var and_ctrl = try zygos.jit.compileFunctionJit(allocator, ft_v128, corpoFunc(&[_]u8{ 0x20, 0x00, 0xFD, 0x0C, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE, 0xFD, 0x4E, 0x0B }), 0, .baseline, false, null, false);
-    defer liberarCompilacao356b(allocator, &and_ctrl);
+    var and_ctrl = try zygos.jit.compileFunctionJit(allocator, ft_v128, funcBody(&[_]u8{ 0x20, 0x00, 0xFD, 0x0C, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE, 0xFD, 0x4E, 0x0B }), 0, .baseline, false, null, false);
+    defer freeCompilation356b(allocator, &and_ctrl);
 
     try std.testing.expect(and_id.code.len + 100 < and_ctrl.code.len);
     try std.testing.expect(or_zero.code.len + 100 < and_ctrl.code.len);
@@ -565,7 +565,7 @@ test "Project 356b: relaxed-SIMD promotion acts on the production path" {
     // compile through the production path with the pass wired in. The lane
     // scan reaches the full-width lane (16 bytes) for this constant.
     const ft_const = types.FuncType{ .params = &[_]types.ValType{.v128}, .results = &[_]types.ValType{.v128} };
-    var const_seq = try zygos.jit.compileFunctionJit(allocator, ft_const, corpoFunc(&[_]u8{ 0xFD, 0x0C, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x0B }), 0, .baseline, false, null, false);
-    defer liberarCompilacao356b(allocator, &const_seq);
+    var const_seq = try zygos.jit.compileFunctionJit(allocator, ft_const, funcBody(&[_]u8{ 0xFD, 0x0C, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x0B }), 0, .baseline, false, null, false);
+    defer freeCompilation356b(allocator, &const_seq);
     try std.testing.expect(const_seq.code.len > 0);
 }

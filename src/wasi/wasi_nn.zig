@@ -431,7 +431,7 @@ pub const WasiNnEngine = struct {
         const bytes_copy = try self.allocator.dupe(u8, builder_bytes);
         errdefer self.allocator.free(bytes_copy);
         // Quantization trigger: the graph encoding (tflite quantizes at load).
-        const quant = if (encoding == .tflite) nn_backends.quantizarPesosDoGrafo(self.allocator, bytes_copy) else null;
+        const quant = if (encoding == .tflite) nn_backends.quantizeGraphWeights(self.allocator, bytes_copy) else null;
         errdefer if (quant) |q| self.allocator.free(q.weights);
         try self.graphs.put(id, .{
             .id = id,

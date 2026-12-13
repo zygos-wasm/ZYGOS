@@ -478,9 +478,9 @@ fn runWasmCommand(allocator: std.mem.Allocator, io: std.Io, args: []const []cons
     var store = zygos.Store.init(allocator);
     defer store.deinit();
     store.enforce_security_audit = strict_security;
-    cli_hooks.iniciarTelemetria(&store);
-    const controle = cli_hooks.iniciarSocketControle(allocator, &store, control_socket);
-    defer if (controle) |c| cli_hooks.pararSocketControle(allocator, c);
+    cli_hooks.startTelemetry(&store);
+    const control = cli_hooks.startControlSocket(allocator, &store, control_socket);
+    defer if (control) |c| cli_hooks.stopControlSocket(allocator, c);
     var linker = zygos.Linker.init(allocator);
     defer linker.deinit();
     try zygos.wasi.defineWasi(allocator, &store, &linker);

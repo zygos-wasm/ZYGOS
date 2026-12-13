@@ -10,13 +10,13 @@ scratch/
 z3.exe
 libz3.dll
 
-# --- Auditoria externa (Muse) 2026-12-08: exclusoes do primeiro commit ---
-# Copia embutida de terceiro / referencia (nao e codigo do Zygos)
+# --- External audit 2026-12-08: exclusions from the first commit ---
+# Embedded third-party copy / reference (not Zygos code)
 /clojurewasm_zwasm/
-# Temporarios e saidas acidentais de compilacao
+# Temporaries and accidental build outputs
 /tmp/
 -Dtarget=*/
-# Subdiretorios de cache do Zig que vazaram para a raiz do projeto
+# Zig cache subdirectories that leaked into the project root
 /h/
 /o/
 /z/
