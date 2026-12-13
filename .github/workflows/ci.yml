@@ -28,6 +28,18 @@ jobs:
       - name: Verify Code Formatting
         run: zig fmt --check src tests tools build build.zig
 
+      # Bare `adrp` to a symbol is rejected by the Mach-O assembler in hosted
+      # builds (ADR/ADRP relocations must be GOT relative). The only bare
+      # `adrp` uses allowed are inside the freestanding naked bodies of
+      # src/pal/aarch64_unikernel.zig; hosted aarch64 asm that needs a symbol
+      # address must go through @GOTPAGE/@PAGE instead.
+      - name: Guard Against Bare adrp Outside Freestanding Bodies
+        run: |
+          if grep -rn "adrp" src --include="*.zig" | grep -v "^src/pal/aarch64_unikernel.zig:"; then
+            echo "Bare adrp found outside the freestanding unikernel bodies"
+            exit 1
+          fi
+
       - name: Static Security Hygiene Audit
         run: |
           if grep -rnE "mock_mode|=====|@panic\(\"TODO\"\)" src/security/ src/jit/formal_lean4.zig; then
