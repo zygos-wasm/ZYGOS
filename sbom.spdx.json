@@ -8,7 +8,7 @@
     "created": "2026-11-25T19:15:28Z",
     "creators": [
       "Tool: ZYGOS SBOM Generator 1.0",
-      "Organization: ZYGOS Runtime Project (security@zygos.io)"
+      "Organization: ZYGOS Runtime Project"
     ]
   },
   "packages": [

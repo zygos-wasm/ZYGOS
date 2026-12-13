@@ -1,8 +1,5 @@
 homepage: "https://github.com/zygos-runtime/zygos"
 language: c++
-primary_contact: "security@zygos.io"
-auto_ccs:
-  - "team@zygos.io"
 sanitizers:
   - address
   - memory

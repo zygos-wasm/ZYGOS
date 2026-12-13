@@ -191,7 +191,7 @@ fn buildSpdxJson(
     try appendJsonEscaped(&buf, allocator, version);
     try buf.appendSlice(allocator, "\",\n  \"creationInfo\": {\n    \"created\": \"");
     try buf.appendSlice(allocator, timestamp);
-    try buf.appendSlice(allocator, "\",\n    \"creators\": [\n      \"Tool: ZYGOS SBOM Generator 1.0\",\n      \"Organization: ZYGOS Runtime Project (security@zygos.io)\"\n    ]\n  },\n  \"packages\": [\n");
+    try buf.appendSlice(allocator, "\",\n    \"creators\": [\n      \"Tool: ZYGOS SBOM Generator 1.0\",\n      \"Organization: ZYGOS Runtime Project\"\n    ]\n  },\n  \"packages\": [\n");
 
     const PackageSpec = struct {
         name: []const u8,
