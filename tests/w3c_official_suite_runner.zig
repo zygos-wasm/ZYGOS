@@ -39,6 +39,13 @@ pub const SpecValue = union(enum) {
     null_ref: types.RefType,
     func_ref: ?u32,
     extern_ref: ?u32,
+    /// Spec JSON assertion pattern for `(ref.null)`: a null reference of
+    /// any kind. The JSON form carries neither a value nor a heap type.
+    any_null_ref: void,
+    /// Spec JSON assertion pattern for `(ref.func)`: any non-null function
+    /// reference. The concrete function cannot be named across instances,
+    /// so the JSON form carries no value.
+    any_func_ref: void,
 };
 
 pub const CommandKind = enum {
@@ -531,6 +538,14 @@ pub const W3CSuiteRunner = struct {
                 packed_value |= @as(u128, lane_val) << @intCast(idx * lane_bits);
             }
             return SpecValue{ .v128 = packed_value };
+        } else if (std.mem.eql(u8, spec.type, "refnull")) {
+            // The `(ref.null)` assertion pattern: a null reference of any
+            // kind. The JSON form names no heap type; a value, when one is
+            // present at all, can only be "null".
+            if (vstr) |str| {
+                if (!std.mem.eql(u8, str, "null")) return error.UnsupportedType;
+            }
+            return SpecValue{ .any_null_ref = {} };
         } else if (std.mem.eql(u8, spec.type, "externref")) {
             const str = vstr orelse return error.MissingValue;
             if (std.mem.eql(u8, str, "null")) {
@@ -542,7 +557,9 @@ pub const W3CSuiteRunner = struct {
                 return SpecValue{ .null_ref = .externref };
             }
         } else if (std.mem.eql(u8, spec.type, "funcref")) {
-            const str = vstr orelse return error.MissingValue;
+            // No value at all is the `(ref.func)` assertion pattern: any
+            // non-null function reference.
+            const str = vstr orelse return SpecValue{ .any_func_ref = {} };
             if (std.mem.eql(u8, str, "null")) {
                 return SpecValue{ .null_ref = .funcref };
             }
@@ -926,6 +943,22 @@ pub fn compareValues(act: Value, exp: SpecValue) bool {
                 .contref => act == .contref and act.contref == null,
             };
         },
+        .any_null_ref => {
+            return switch (act) {
+                .funcref => act.funcref == null,
+                .externref => act.externref == null,
+                .anyref => act.anyref == null,
+                .eqref => act.eqref == null,
+                .i31ref => act.i31ref == 0,
+                .structref => act.structref == null,
+                .arrayref => act.arrayref == null,
+                .contref => act.contref == null,
+                else => false,
+            };
+        },
+        .any_func_ref => {
+            return act == .funcref and act.funcref != null;
+        },
         .func_ref => |maybe_addr| {
             return act == .funcref and act.funcref == maybe_addr;
         },
@@ -954,6 +987,12 @@ pub fn toRuntimeValue(spec_val: SpecValue) Value {
         },
         .func_ref => |addr| .{ .funcref = addr },
         .extern_ref => |addr| .{ .externref = addr },
+        // Assertion patterns are not concrete values and never appear in
+        // argument position in the spec JSON (arguments always carry a
+        // value); the conversion stays total by mapping them to the null
+        // function reference, like the `.null_ref` arm above.
+        .any_null_ref => .{ .funcref = null },
+        .any_func_ref => .{ .funcref = null },
     };
 }
 
@@ -1256,4 +1295,62 @@ test "W3C Spec Runner Harness - module failure gate" {
         try std.testing.expect(runner.moduleFailureGateOk(&known_module_failures));
         try std.testing.expect(!runner.moduleFailureGateOk(&.{}));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Directed regression for the value-less reference forms of the spec JSON.
+// `{"type": "refnull"}` is the `(ref.null)` assertion pattern (a null
+// reference of any kind) and a bare `{"type": "funcref"}` is the
+// `(ref.func)` pattern (any non-null function reference). The previous
+// parser rejected both, so every assertion expecting one fell into the
+// unsupported-values skip bucket instead of executing -- instance.wast
+// commands 7, 12 and 20 are the concrete cases in the official suite.
+// ---------------------------------------------------------------------------
+test "W3C Spec Runner Harness - bare refnull and funcref spec values" {
+    // Bare `refnull` parses to the any-null pattern, which matches a null
+    // reference of any kind and nothing else. (On the previous parser the
+    // parse itself errors, so this test fails there at the first line.)
+    const null_pat = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "refnull" });
+    try std.testing.expect(compareValues(.{ .funcref = null }, null_pat));
+    try std.testing.expect(compareValues(.{ .externref = null }, null_pat));
+    try std.testing.expect(compareValues(.{ .structref = null }, null_pat));
+    try std.testing.expect(compareValues(.{ .i31ref = 0 }, null_pat));
+    try std.testing.expect(!compareValues(.{ .funcref = 7 }, null_pat));
+    try std.testing.expect(!compareValues(.{ .i31ref = 5 }, null_pat));
+    try std.testing.expect(!compareValues(.{ .i32 = 0 }, null_pat));
+
+    // Bare `funcref` parses to the any-func pattern, which matches any
+    // non-null function reference and nothing else.
+    const func_pat = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "funcref" });
+    try std.testing.expect(compareValues(.{ .funcref = 7 }, func_pat));
+    try std.testing.expect(!compareValues(.{ .funcref = null }, func_pat));
+    try std.testing.expect(!compareValues(.{ .externref = 7 }, func_pat));
+    try std.testing.expect(!compareValues(.{ .externref = null }, func_pat));
+
+    // Controls: the valued forms keep their previous meaning.
+    const null_func = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "funcref", .value = .{ .string = "null" } });
+    try std.testing.expect(null_func == .null_ref and null_func.null_ref == .funcref);
+    try std.testing.expect(compareValues(.{ .funcref = null }, null_func));
+    try std.testing.expect(!compareValues(.{ .funcref = 7 }, null_func));
+
+    const host_func = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "funcref", .value = .{ .string = "7" } });
+    try std.testing.expect(host_func == .func_ref and host_func.func_ref.? == 7);
+    try std.testing.expect(compareValues(.{ .funcref = 7 }, host_func));
+    try std.testing.expect(!compareValues(.{ .funcref = 8 }, host_func));
+
+    const null_extern = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "externref", .value = .{ .string = "null" } });
+    try std.testing.expect(null_extern == .null_ref and null_extern.null_ref == .externref);
+
+    const host_extern = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "externref", .value = .{ .string = "3" } });
+    try std.testing.expect(host_extern == .extern_ref and host_extern.extern_ref.? == 3);
+
+    // Strictness: `refnull` carrying a non-null value is rejected, the
+    // valued spelling of the same pattern is accepted, and a bare
+    // `externref` (no such pattern in the spec JSON) is still rejected --
+    // this front widens exactly the two named forms and nothing else.
+    const null_pat_valued = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "refnull", .value = .{ .string = "null" } });
+    try std.testing.expect(compareValues(.{ .funcref = null }, null_pat_valued));
+    try std.testing.expect(!compareValues(.{ .funcref = 7 }, null_pat_valued));
+    try std.testing.expectError(error.UnsupportedType, W3CSuiteRunner.parseJsonSpecValue(.{ .type = "refnull", .value = .{ .string = "5" } }));
+    try std.testing.expectError(error.MissingValue, W3CSuiteRunner.parseJsonSpecValue(.{ .type = "externref" }));
 }
