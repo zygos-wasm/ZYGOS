@@ -1,6 +1,6 @@
 apiVersion: v2
 name: zygos-k8s
-description: Helm chart for deploying the ZYGOS WebAssembly OCI containerd shim on Kubernetes (AKS/EKS/GKE/k3s/kubeadm). In development: the installer image is not published yet.
+description: "Helm chart for deploying the ZYGOS WebAssembly OCI containerd shim on Kubernetes (AKS/EKS/GKE/k3s/kubeadm). In development: the installer image is not published yet."
 type: application
 version: 0.1.0
 appVersion: "0.1.0-dev"

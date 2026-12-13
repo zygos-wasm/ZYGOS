@@ -1,0 +1,62 @@
+# ZYGOS shim installer image.
+#
+# Builds the two binaries the Helm chart's installer init container copies
+# onto a Kubernetes node (containerd-shim-zygos-v1 and zygos, both produced
+# from src/main.zig by the default `zig build` step) and packages them in a
+# minimal Alpine image that carries the shell tooling the install script in
+# templates/daemonset.yaml needs (/bin/sh, cp, grep, cat, chmod, pkill).
+#
+# The binaries are built for the musl target so the copies installed on a
+# node do not depend on the node's glibc version.
+#
+# Build (multi-arch, as the publish workflow does):
+#   docker buildx build --platform linux/amd64,linux/arm64 \
+#     -f deployments/helm/zygos-k8s/Dockerfile.installer .
+
+# --- Stage 1: build the shim and CLI binaries with the pinned Zig ---
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS builder
+
+ARG ZIG_VERSION=0.17.1
+ARG TARGETARCH
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl ca-certificates xz-utils \
+ && rm -rf /var/lib/apt/lists/*
+
+# The builder always runs the x86_64 or aarch64 Linux build of Zig matching
+# the build platform; Zig cross-compiles to the image's target architecture.
+RUN set -eu; \
+    case "$(uname -m)" in \
+      x86_64)  ZIG_ARCH=x86_64;  ZIG_SHA256=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a ;; \
+      aarch64) ZIG_ARCH=aarch64; ZIG_SHA256=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 ;; \
+      *) echo "unsupported builder architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-${ZIG_ARCH}-linux-${ZIG_VERSION}.tar.xz" -o /tmp/zig.tar.xz; \
+    echo "${ZIG_SHA256}  /tmp/zig.tar.xz" | sha256sum -c -; \
+    tar -xJf /tmp/zig.tar.xz -C /opt; \
+    ln -s "/opt/zig-${ZIG_ARCH}-linux-${ZIG_VERSION}/zig" /usr/local/bin/zig; \
+    rm -f /tmp/zig.tar.xz
+
+WORKDIR /src
+COPY . .
+
+RUN set -eu; \
+    case "${TARGETARCH}" in \
+      amd64) ZIG_TARGET=x86_64-linux-musl ;; \
+      arm64) ZIG_TARGET=aarch64-linux-musl ;; \
+      *) echo "unsupported target architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    zig build -Dtarget="${ZIG_TARGET}" -Doptimize=ReleaseSafe --summary all; \
+    test -x zig-out/bin/containerd-shim-zygos-v1; \
+    test -x zig-out/bin/zygos
+
+# --- Stage 2: the installer image ---
+FROM alpine:3.21
+
+LABEL org.opencontainers.image.title="zygos-shim-installer" \
+      org.opencontainers.image.description="Installer image for the ZYGOS containerd shim: carries containerd-shim-zygos-v1 and zygos for the Helm chart's node installer." \
+      org.opencontainers.image.source="https://github.com/zygos-wasm/ZYGOS" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
+COPY --from=builder /src/zig-out/bin/containerd-shim-zygos-v1 /bin/containerd-shim-zygos-v1
+COPY --from=builder /src/zig-out/bin/zygos /bin/zygos
