@@ -26,8 +26,8 @@ If you discover a security vulnerability in ZYGOS, please **do not report it via
 Once a vulnerability is reported:
 1. **Validation**: The ZYGOS maintainers will validate the vulnerability in a private security fork.
 2. **Mitigation**: We will develop a security patch.
-3. **Coordination**: We will coordinate with affected parties and integrators to ensure they can apply the update before public disclosure.
-4. **Disclosure & CVE**: We will publish a Security Advisory, request a CVE identifier, publish the fix, and release a new patched version. The process will generally complete within **30 to 90 days** from the initial report.
+3. **Coordination**: We will coordinate the disclosure timing with the reporter before any public disclosure.
+4. **Disclosure & CVE**: We will publish a Security Advisory, request a CVE identifier, and publish the fix on the `main` branch. ZYGOS has no stable release yet, so there is no patched release version to upgrade to: the fix lands on `main` and will be part of the first release published after it. The process will generally complete within **30 to 90 days** from the initial report.
 
 ## Sandboxing Guarantees
 

@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   fuzz:
-    name: OSS-Fuzz Integration & Memory Sanitizers
+    name: Fuzz Targets & Memory Sanitizers
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -26,7 +26,7 @@ jobs:
         with:
           version: 0.17.1
 
-      - name: Run Google OSS-Fuzz Integration Suite
+      - name: Run Project Fuzz Targets Suite
         run: zig build fuzz-targets-test --summary all
 
       - name: Run Fuzz Regression Replay Suite

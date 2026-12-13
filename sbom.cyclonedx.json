@@ -5,7 +5,7 @@
   "serialNumber": "urn:uuid:7f3b8110-8b35-4e31-9f2b-8a89ef239101",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-11-25T19:15:28Z",
+    "timestamp": "2026-12-13T18:07:24Z",
     "tools": [
       {
         "vendor": "ZYGOS Security",
@@ -15,7 +15,7 @@
     ],
     "component": {
       "type": "application",
-      "name": "zygos",
+      "name": "zygos-engine",
       "version": "0.1.0-dev",
       "description": "Deterministic, Sandboxed WebAssembly 3.0 & WASI 0.3 Engine",
       "licenses": [
@@ -31,7 +31,7 @@
       "type": "application",
       "name": "containerd-shim-zygos-v1",
       "version": "0.1.0-dev",
-      "description": "CNCF Containerd Runtime v2 Shim for Kubernetes",
+      "description": "CNCF Containerd Runtime v2 Shim for Kubernetes WebAssembly Workloads",
       "licenses": [
         {
           "expression": "Apache-2.0 WITH LLVM-exception"
@@ -55,7 +55,7 @@
       "type": "library",
       "name": "zygos-rs",
       "version": "0.1.0-dev",
-      "description": "Memory-safe Rust Crate bindings for ZYGOS",
+      "description": "Memory-safe Rust Crate bindings for ZYGOS WebAssembly Engine",
       "licenses": [
         {
           "expression": "Apache-2.0 WITH LLVM-exception"
@@ -67,7 +67,7 @@
       "type": "library",
       "name": "Zygos.NET",
       "version": "0.1.0-dev",
-      "description": "Enterprise .NET 8 / C# bindings for ZYGOS",
+      "description": "Enterprise .NET 8 / C# bindings for ZYGOS WebAssembly Engine",
       "licenses": [
         {
           "expression": "Apache-2.0 WITH LLVM-exception"

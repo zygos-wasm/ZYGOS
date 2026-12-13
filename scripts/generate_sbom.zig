@@ -6,6 +6,69 @@ const ArtifactDigest = struct {
     size: u64,
 };
 
+/// One SBOM component, rendered into both output formats. This table is
+/// the single source of truth for the component list: the SPDX and the
+/// CycloneDX builders both render it, so the two documents cannot diverge.
+const ComponentSpec = struct {
+    name: []const u8,
+    spdx_id: []const u8,
+    comp_type: []const u8,
+    download: []const u8,
+    description: []const u8,
+    purl_prefix: []const u8,
+    license: []const u8,
+};
+
+/// The root component (index 0) is the engine itself; the remaining
+/// components are its dependents in both formats.
+const components = [_]ComponentSpec{
+    .{
+        .name = "zygos-engine",
+        .spdx_id = "SPDXRef-Package-ZygosEngine",
+        .comp_type = "application",
+        .download = "https://github.com/zygos-wasm/ZYGOS",
+        .description = "Deterministic, Sandboxed WebAssembly 3.0 & WASI 0.3 Engine",
+        .purl_prefix = "pkg:generic/zygos@",
+        .license = "Apache-2.0 WITH LLVM-exception",
+    },
+    .{
+        .name = "containerd-shim-zygos-v1",
+        .spdx_id = "SPDXRef-Package-ContainerdShim",
+        .comp_type = "application",
+        .download = "https://github.com/zygos-wasm/ZYGOS",
+        .description = "CNCF Containerd Runtime v2 Shim for Kubernetes WebAssembly Workloads",
+        .purl_prefix = "pkg:generic/containerd-shim-zygos-v1@",
+        .license = "Apache-2.0 WITH LLVM-exception",
+    },
+    .{
+        .name = "zygos-c-api",
+        .spdx_id = "SPDXRef-Package-CApi",
+        .comp_type = "library",
+        .download = "https://github.com/zygos-wasm/ZYGOS",
+        .description = "W3C wasm-c-api & Native C ABI Header bindings for ZYGOS",
+        .purl_prefix = "pkg:generic/zygos-c-api@",
+        .license = "Apache-2.0 WITH LLVM-exception",
+    },
+    .{
+        .name = "zygos-rs",
+        .spdx_id = "SPDXRef-Package-ZygosRs",
+        .comp_type = "library",
+        .download = "https://crates.io/crates/zygos-rs",
+        .description = "Memory-safe Rust Crate bindings for ZYGOS WebAssembly Engine",
+        .purl_prefix = "pkg:cargo/zygos-rs@",
+        .license = "Apache-2.0 WITH LLVM-exception",
+    },
+    .{
+        .name = "Zygos.NET",
+        .spdx_id = "SPDXRef-Package-ZygosNet",
+        .comp_type = "library",
+        .download = "https://www.nuget.org/packages/Zygos.NET",
+        .description = "Enterprise .NET 8 / C# bindings for ZYGOS WebAssembly Engine",
+        .purl_prefix = "pkg:nuget/Zygos.NET@",
+        .license = "Apache-2.0 WITH LLVM-exception",
+    },
+};
+
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
@@ -193,59 +256,7 @@ fn buildSpdxJson(
     try buf.appendSlice(allocator, timestamp);
     try buf.appendSlice(allocator, "\",\n    \"creators\": [\n      \"Tool: ZYGOS SBOM Generator 1.0\",\n      \"Organization: ZYGOS Runtime Project\"\n    ]\n  },\n  \"packages\": [\n");
 
-    const PackageSpec = struct {
-        name: []const u8,
-        spdx_id: []const u8,
-        download: []const u8,
-        description: []const u8,
-        purl_prefix: []const u8,
-        license: []const u8,
-    };
-
-    const packages = [_]PackageSpec{
-        .{
-            .name = "zygos-engine",
-            .spdx_id = "SPDXRef-Package-ZygosEngine",
-            .download = "https://github.com/zygos-wasm/ZYGOS",
-            .description = "Deterministic, Sandboxed WebAssembly 3.0 & WASI 0.3 Engine",
-            .purl_prefix = "pkg:generic/zygos@",
-            .license = "Apache-2.0 WITH LLVM-exception",
-        },
-        .{
-            .name = "containerd-shim-zygos-v1",
-            .spdx_id = "SPDXRef-Package-ContainerdShim",
-            .download = "https://github.com/zygos-wasm/ZYGOS",
-            .description = "CNCF Containerd Runtime v2 Shim for Kubernetes WebAssembly Workloads",
-            .purl_prefix = "pkg:generic/containerd-shim-zygos-v1@",
-            .license = "Apache-2.0 WITH LLVM-exception",
-        },
-        .{
-            .name = "zygos-c-api",
-            .spdx_id = "SPDXRef-Package-CApi",
-            .download = "https://github.com/zygos-wasm/ZYGOS",
-            .description = "W3C wasm-c-api & Native C ABI Header bindings for ZYGOS",
-            .purl_prefix = "pkg:generic/zygos-c-api@",
-            .license = "Apache-2.0 WITH LLVM-exception",
-        },
-        .{
-            .name = "zygos-rs",
-            .spdx_id = "SPDXRef-Package-ZygosRs",
-            .download = "https://crates.io/crates/zygos-rs",
-            .description = "Memory-safe Rust Crate bindings for ZYGOS WebAssembly Engine",
-            .purl_prefix = "pkg:cargo/zygos-rs@",
-            .license = "Apache-2.0 WITH LLVM-exception",
-        },
-        .{
-            .name = "Zygos.NET",
-            .spdx_id = "SPDXRef-Package-ZygosNet",
-            .download = "https://www.nuget.org/packages/Zygos.NET",
-            .description = "Enterprise .NET 8 / C# bindings for ZYGOS WebAssembly Engine",
-            .purl_prefix = "pkg:nuget/Zygos.NET@",
-            .license = "Apache-2.0 WITH LLVM-exception",
-        },
-    };
-
-    for (packages, 0..) |pkg, idx| {
+    for (components, 0..) |pkg, idx| {
         if (idx > 0) try buf.appendSlice(allocator, ",\n");
         try buf.appendSlice(allocator, "    {\n      \"name\": \"");
         try buf.appendSlice(allocator, pkg.name);
@@ -306,47 +317,20 @@ fn buildCycloneDxJson(
 
     try buf.appendSlice(allocator, "{\n  \"$schema\": \"http://cyclonedx.org/schema/bom-1.5.schema.json\",\n  \"bomFormat\": \"CycloneDX\",\n  \"specVersion\": \"1.5\",\n  \"serialNumber\": \"urn:uuid:7f3b8110-8b35-4e31-9f2b-8a89ef239101\",\n  \"version\": 1,\n  \"metadata\": {\n    \"timestamp\": \"");
     try buf.appendSlice(allocator, timestamp);
-    try buf.appendSlice(allocator, "\",\n    \"tools\": [\n      {\n        \"vendor\": \"ZYGOS Security\",\n        \"name\": \"ZYGOS CycloneDX Generator\",\n        \"version\": \"1.0\"\n      }\n    ],\n    \"component\": {\n      \"type\": \"application\",\n      \"name\": \"zygos\",\n      \"version\": \"");
+    try buf.appendSlice(allocator, "\",\n    \"tools\": [\n      {\n        \"vendor\": \"ZYGOS Security\",\n        \"name\": \"ZYGOS CycloneDX Generator\",\n        \"version\": \"1.0\"\n      }\n    ],\n    \"component\": {\n      \"type\": \"application\",\n      \"name\": \"");
+    try buf.appendSlice(allocator, components[0].name);
+    try buf.appendSlice(allocator, "\",\n      \"version\": \"");
     try appendJsonEscaped(&buf, allocator, version);
-    try buf.appendSlice(allocator, "\",\n      \"description\": \"Deterministic, Sandboxed WebAssembly 3.0 & WASI 0.3 Engine\",\n      \"licenses\": [\n        {\n          \"expression\": \"Apache-2.0 WITH LLVM-exception\"\n        }\n      ],\n      \"purl\": \"pkg:generic/zygos@");
+    try buf.appendSlice(allocator, "\",\n      \"description\": \"");
+    try buf.appendSlice(allocator, components[0].description);
+    try buf.appendSlice(allocator, "\",\n      \"licenses\": [\n        {\n          \"expression\": \"");
+    try buf.appendSlice(allocator, components[0].license);
+    try buf.appendSlice(allocator, "\"\n        }\n      ],\n      \"purl\": \"");
+    try buf.appendSlice(allocator, components[0].purl_prefix);
     try appendJsonEscaped(&buf, allocator, version);
     try buf.appendSlice(allocator, "\"\n    }\n  },\n  \"components\": [\n");
 
-    const CdxComponent = struct {
-        comp_type: []const u8,
-        name: []const u8,
-        description: []const u8,
-        purl_prefix: []const u8,
-    };
-
-    const components = [_]CdxComponent{
-        .{
-            .comp_type = "application",
-            .name = "containerd-shim-zygos-v1",
-            .description = "CNCF Containerd Runtime v2 Shim for Kubernetes",
-            .purl_prefix = "pkg:generic/containerd-shim-zygos-v1@",
-        },
-        .{
-            .comp_type = "library",
-            .name = "zygos-c-api",
-            .description = "W3C wasm-c-api & Native C ABI Header bindings for ZYGOS",
-            .purl_prefix = "pkg:generic/zygos-c-api@",
-        },
-        .{
-            .comp_type = "library",
-            .name = "zygos-rs",
-            .description = "Memory-safe Rust Crate bindings for ZYGOS",
-            .purl_prefix = "pkg:cargo/zygos-rs@",
-        },
-        .{
-            .comp_type = "library",
-            .name = "Zygos.NET",
-            .description = "Enterprise .NET 8 / C# bindings for ZYGOS",
-            .purl_prefix = "pkg:nuget/Zygos.NET@",
-        },
-    };
-
-    for (components, 0..) |comp, idx| {
+    for (components[1..], 0..) |comp, idx| {
         if (idx > 0) try buf.appendSlice(allocator, ",\n");
         try buf.appendSlice(allocator, "    {\n      \"type\": \"");
         try buf.appendSlice(allocator, comp.comp_type);
