@@ -217,6 +217,18 @@ pub fn emitPrologueX64(encoder: *X64Encoder, num_locals: u32, num_params: u32, u
     const is_true_leaf = isTrueLeafX64(encoder.cfg, num_locals, num_params) and reg_leaf_ok and encoder.num_spill_slots == 0;
     if (is_true_leaf and N == 0) {
         encoder.is_leaf_no_frame = true;
+        // Reserve stack bytes before storing the context home:
+        // helper sequences in the body (mark_dirty_page, wrpkru)
+        // push up to five registers, and with rsp == entry rsp the
+        // first push would land on the context home at [rsp - 8].
+        // The reserve moves the traffic 48 bytes below the home,
+        // which keeps its absolute address (contextOffset accounts
+        // for the lowered rsp). Windows keeps the home above rsp
+        // and needs no reserve.
+        if (builtin.os.tag != .windows) {
+            encoder.leaf_ctx_reserved = true;
+            try encoder.emitSlice(&[_]u8{ 0x48, 0x83, 0xEC, 0x30 }); // sub rsp, 48
+        }
         try encoder.emitMemOp(&[_]u8{0x89}, context_reg, @backingInt(X64Reg.rsp), encoder.contextOffset(), true);
         try @import("x86_64/emit_control.zig").emitConfiguredWrpkru(encoder, encoder.mpk_pkru_value, true);
         return;
@@ -231,10 +243,15 @@ pub fn emitPrologueX64(encoder: *X64Encoder, num_locals: u32, num_params: u32, u
     try encoder.emitSlice(&[_]u8{ 0x48, 0x89, 0xE5 }); // mov rbp, rsp
 
     if (is_true_leaf) {
+        // Reserve 48 bytes below the addressed slots (locals and,
+        // off Windows, the context home): body helper sequences
+        // such as mark_dirty_page push up to five registers from
+        // rsp, and with rsp == rbp those pushes would overwrite
+        // the slots at [rbp - 8] .. [rbp - 40]. The parity pad is
+        // folded into the same subtraction.
         const leaf_pad: u32 = if (N % 2 != 0) 8 else 0;
-        if (leaf_pad > 0) {
-            try encoder.emitSlice(&[_]u8{ 0x48, 0x83, 0xEC, @intCast(leaf_pad) });
-        }
+        const leaf_reserve: u32 = leaf_pad + 48;
+        try encoder.emitSlice(&[_]u8{ 0x48, 0x83, 0xEC, @intCast(leaf_reserve) });
         try encoder.emitMemOp(&[_]u8{0x89}, context_reg, @backingInt(X64Reg.rbp), offset_rcx, true);
         return;
     }
@@ -335,6 +352,10 @@ pub fn emitPrologueX64(encoder: *X64Encoder, num_locals: u32, num_params: u32, u
 /// Restores callee-saved registers and returns.
 pub fn emitEpilogueX64(encoder: *X64Encoder, used_callee_saved: []const u8) !void {
     if (encoder.is_leaf_no_frame and used_callee_saved.len == 0) {
+        // Undo the prologue reserve before returning.
+        if (encoder.leaf_ctx_reserved) {
+            try encoder.emitSlice(&[_]u8{ 0x48, 0x83, 0xC4, 0x30 }); // add rsp, 48
+        }
         try encoder.emit(0xC3); // ret
         return;
     }

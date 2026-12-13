@@ -32,6 +32,11 @@ pub const X64Encoder = struct {
     func_idx: u32 = 0,
     cfg: ?*const ControlFlowGraph = null,
     is_leaf_no_frame: bool = false,
+    /// True when the no-frame leaf prologue reserved stack bytes
+    /// below the entry rsp (see emitPrologueX64): the context home
+    /// then sits at the top of the reserved area instead of at
+    /// [rsp - 8], so push/pop traffic in the body cannot reach it.
+    leaf_ctx_reserved: bool = false,
     enable_mpk: bool = false,
     mpk_pkru_value: u32 = 0,
     pgo_profiler: ?*@import("../pgo_profiler.zig").PgoProfiler = null,
@@ -57,7 +62,11 @@ pub const X64Encoder = struct {
 
     pub fn contextOffset(self: *const X64Encoder) i32 {
         if (self.is_leaf_no_frame) {
-            return if (@import("builtin").os.tag == .windows) 8 else -8;
+            if (@import("builtin").os.tag == .windows) return 8;
+            // With the prologue reserve the home keeps its absolute
+            // address (entry rsp - 8): rsp was lowered by 48, so the
+            // offset from the running rsp is -8 + 48.
+            return if (self.leaf_ctx_reserved) 40 else -8;
         }
         return self.ctx_stack_offset;
     }
