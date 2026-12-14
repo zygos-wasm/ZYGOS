@@ -159,7 +159,7 @@ A rigorous engineering evaluation recognizes that runtimes are tailored to disti
 |---|:---:|:---:|:---:|:---:|
 | Implementation Language | Zig 0.17.1 | Rust | Rust | C |
 | Zero External Dependencies | Yes (`5.478 MiB` `zygos.exe`) | No | No | Yes |
-| W3C WebAssembly Core 2.0/3.0 | Yes (`19,236/19,236` executed assertions across `97` manifests) | Yes | Yes | Partial |
+| W3C WebAssembly Core 2.0/3.0 | Yes (`19,357/19,357` executed assertions across `97` manifests) | Yes | Yes | Partial |
 | WasmFX (Native Fibers) | Yes (callee-saved x86_64/ARM64) | Partial | No | No |
 | Wasm Threads (Shared Memory) | Yes (`@cmpxchgStrong`, WaitOnAddress/futex) | Yes | Yes | No |
 | WASI Preview 1 | Partial (`18` syscalls in `src/wasi.zig`) | Yes | Yes | Yes |
