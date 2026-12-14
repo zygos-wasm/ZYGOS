@@ -141,3 +141,8 @@ _zygos_make_context:
     movl $0x1F80, 272(%rdi)
     ret
 #endif
+/* Declare a non-executable stack on ELF targets: without this note, GNU ld
+ * assumes an executable stack for any binary that links this object. */
+#ifdef __ELF__
+.section .note.GNU-stack,"",@progbits
+#endif
