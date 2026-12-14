@@ -123,10 +123,30 @@ test "Long-Duration RSS Memory Stability & Zero Degradation Test" {
     // failed to reclaim stay resident for the whole window, so the bound
     // below keeps its bite: it is the same bound, on the settled value.
     var rss_final = getCurrentRssBytes() orelse return error.SkipZigTest;
+    // Keep every sample of the settle window: if the bound below fails,
+    // the failure branch prints the trace, so the log shows the size and
+    // shape of the excess instead of a bare assertion line. Recording the
+    // samples does not change the sampling, the bound, or the reclaim
+    // procedure under test, and the success path prints nothing.
+    var poll_trace: [101]usize = undefined;
+    poll_trace[0] = rss_final;
+    var poll_count: usize = 1;
     var waited_ms: u32 = 0;
     while (rss_final > rss_after_reclaim + 2 * 1024 * 1024 and waited_ms < 5000) : (waited_ms += 50) {
         sleepMs(50);
         rss_final = getCurrentRssBytes() orelse return error.SkipZigTest;
+        if (poll_count < poll_trace.len) {
+            poll_trace[poll_count] = rss_final;
+            poll_count += 1;
+        }
+    }
+    if (rss_final > rss_after_reclaim + 2 * 1024 * 1024) {
+        std.debug.print("compactor RSS stability failure: rss_after_reclaim={d} rss_final={d} bound={d} excess={d} polls={d} waited_ms={d}\n", .{ rss_after_reclaim, rss_final, rss_after_reclaim + 2 * 1024 * 1024, rss_final - rss_after_reclaim, poll_count, waited_ms });
+        std.debug.print("compactor RSS poll trace (bytes):", .{});
+        for (poll_trace[0..poll_count]) |sample| {
+            std.debug.print(" {d}", .{sample});
+        }
+        std.debug.print("\n", .{});
     }
     try std.testing.expect(rss_final <= rss_after_reclaim + 2 * 1024 * 1024);
 }
