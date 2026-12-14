@@ -1,0 +1,36 @@
+name: Compactor R2 Probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    name: Compactor R2 Probe (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Setup Zig
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+      - name: Environment facts
+        run: |
+          uname -a
+          cat /sys/kernel/mm/transparent_hugepage/enabled || true
+          cat /sys/kernel/mm/transparent_hugepage/defrag || true
+          cat /sys/fs/cgroup/memory.max || true
+          nproc
+          free -m
+      - name: Build probe
+        run: zig build compactor-r2-probe --summary all
+      - name: Run probe five times
+        run: |
+          BIN=$(find .zig-cache -type f -name compactor_r2_probe | head -n 1)
+          echo "BIN=$BIN"
+          ls .zig-cache/o/ || true
+          for i in 1 2 3 4 5; do
+            echo "R2A RUN $i"
+            "$BIN"
+            echo "exit=$?"
+          done
