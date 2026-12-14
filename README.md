@@ -1,7 +1,7 @@
 # ZYGOS: WebAssembly High-Performance Native Runtime in Zig
 
 [![Zig Version](https://img.shields.io/badge/Zig-0.17.1-orange.svg)](https://ziglang.org)
-[![WASM Compliance](https://img.shields.io/badge/W3C_spec_suite-19301_assertions_passing-brightgreen.svg)](https://github.com/WebAssembly/spec)
+[![WASM Compliance](https://img.shields.io/badge/W3C_spec_suite-19357_assertions_passing-brightgreen.svg)](https://github.com/WebAssembly/spec)
 [![Tests](https://img.shields.io/badge/Tests-All%20passing-brightgreen.svg)]()
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blueviolet.svg)]()
@@ -11,7 +11,7 @@
 
 > **Why ZYGOS?** Unlike monolithic runtimes, ZYGOS is written entirely in Zig — **the core interpreter and two-tier JIT engine are 100% LLVM-independent**, enabling deployment on bare-metal, microcontrollers, embedded systems, and WASM-in-WASM environments with zero external C/Rust dependencies (`1.945 MiB` / `2,039,808 B` `zygos.dll`, `5.478 MiB` / `5,744,128 B` standalone `zygos.exe` CLI on Windows x64 built with `zig build -Doptimize=ReleaseFast`). For server workloads requiring static compilation, an **optional Tier-3 LLVM AOT backend** can be enabled at build time (`-Dllvm=true`).
 
-> **Status: under active development.** ZYGOS is pre-1.0. We audit our own 859-item master plan as the work lands: the current audit verifies **554 items as fully implemented and connected**, 33 as built but not yet wired end-to-end, and the remainder as partial or pending; the count moves as items close. The W3C WebAssembly spec suite runs green (19,301 assertions executed, 0 failures, measured 2026-12-12) and the full test suite passes (`zig build test`, 296/296 steps). Every performance number in this README was reproduced by running it on the stated machine; anything not yet measured is not claimed.
+> **Status: under active development.** ZYGOS is pre-1.0. We audit our own 859-item master plan as the work lands: the current audit verifies **554 items as fully implemented and connected**, 33 as built but not yet wired end-to-end, and the remainder as partial or pending; the count moves as items close. The W3C WebAssembly spec suite runs green (19,357 assertions executed, 19,357 passing, 0 failures, 0 module load/instantiate errors, module failure gate OK with an empty known-failure list, measured 2026-12-14) and the full test suite passes (`zig build test`, 308/308 steps, 1548/1548 tests). Every performance number in this README was reproduced by running it on the stated machine; anything not yet measured is not claimed.
 
 **Platforms:** ZYGOS targets Windows, Linux and macOS, on x86_64, aarch64, riscv64 and loongarch64. Platform support is validated continuously in CI; any platform that fails there is treated as a defect and fixed as part of ongoing development.
 
@@ -99,7 +99,7 @@ graph TD
 
 ## Features Checklist
 
-- [x] **W3C WebAssembly Core 2.0 / 3.0 & Proposals Conformance:** 19,236 / 19,236 executed official spec assertions passing across 97 `.wast.json` manifests with zero failures (`zig build test-w3c-spec -Doptimize=ReleaseSafe --summary all`; 798 skipped broken down into 662 `text/.wat` assertions, 119 uninstantiated Wasm 3.0/`0x63`/`0x64` prerequisite modules, and 17 unsupported `Wasm3-values` JSON specs; 39 module load/instantiate errors — see [tests/w3c_conformance_real_report.md](tests/w3c_conformance_real_report.md) and [benchmarks/logs/2026-12-08-benchmarks.log](benchmarks/logs/2026-12-08-benchmarks.log)). Covers NaN canonicalization, stack-polymorphism, multi-value control blocks, bulk memory, sign-extension, Memory64, Tail Calls, Relaxed SIMD, Exception Handling, GC, and Component Model tests.
+- [x] **W3C WebAssembly Core 2.0 / 3.0 & Proposals Conformance:** 19,357 / 19,357 executed official spec assertions passing across 97 `.wast.json` manifests with zero failures (`zig build test-w3c-spec -Doptimize=ReleaseSafe --summary all`; 675 skipped broken down into 662 assertions whose module file is not a readable `.wasm` binary, 3 whose target module was not instantiated, and 10 whose argument or expected value is in a JSON form the runner cannot represent; 0 module load/instantiate errors — see [tests/w3c_conformance_real_report.md](tests/w3c_conformance_real_report.md)). Covers NaN canonicalization, stack-polymorphism, multi-value control blocks, bulk memory, sign-extension, Memory64, Tail Calls, Relaxed SIMD, Exception Handling, GC, and Component Model tests.
 - [x] **WasmFX / Native Stack Switching:** Support for delimited continuations (`cont.new`, `cont.bind`, `suspend`, `resume`) backed by native assembly fiber context switching preserving callee-saved registers on x86_64 (`RBX`, `RBP`, `R12-R15`) and ARM64 (`X19-X28`, `FP`, `LR`).
 - [x] **Wasm Threads & Shared Memory Concurrency:** Concurrent execution with shared linear memory, atomic operators (`0xFE` prefix), 64-bit CAS (`@cmpxchgStrong`), and wait/notify backed by OS primitives (`WaitOnAddress` on Windows, `sys_futex` on Linux).
 - [x] **Formal Verification (Lean 4 & Z3 SMT):** Lean 4 theorem generation and kernel verification harness (`tests/formal_lean4_test.zig`) and SMT-LIB2 BitVector equivalence checks (`tests/formal_verification_z3_test.zig`).
@@ -185,6 +185,8 @@ ZYGOS is hardened against common exploit vectors:
 2. **W^X Execution Pages:** Code compiled dynamic JIT is written to `RW` memory, locked to `RX` before invocation, and registered with OS tables (`RtlAddFunctionTable` on Windows, `__register_frame` on Unix) to support secure stack unwinding.
 3. **WASI Sanitization:** The WASI filesystem virtualizes folder structures. All guest path paths are parsed substractively to eliminate directory traversal bypasses (`../` attacks).
 4. **Execution Quotas:** Instruction fuel limits and clock Epoch checks prevent CPU starvation (DoS) from malicious loops.
+5. **Continuous Fuzzing & Sanitizers:** The project fuzz targets run in public CI on every push and on a daily schedule (workflow `Continuous Fuzzing & Sanitizers`, `.github/workflows/fuzzing.yml`), and the fuzz campaign and C FFI tests are built and exercised under AddressSanitizer and UndefinedBehaviorSanitizer in CI (`-Duse-asan=true -Duse-ubsan=true`). An AddressSanitizer crash on the seed corpus was traced to its root cause \— the Zig standard library installs a per-thread alternate signal stack that collides with the sanitizer's own \— and fixed in the fuzz target root (`src/fuzz_target.zig`); the `address` and `undefined` configurations both run the seed corpus clean (300/300 runs).
+6. **Fuzz Coverage Measurement:** Edge coverage of the fuzz target is measured by a reproducible local route (`bash fuzz/coverage/run_coverage.sh`). The 2026-12-14 measurement over the seed corpus instruments 58,055 edges and covers 3,013 of them (5.19%).
 
 ---
 
@@ -520,9 +522,9 @@ During initialization, the OCI manager automatically maps container limits to ZY
 
 ## Tests & Verification
 
-### Measured Spec Conformance (`benchmarks/logs/2026-12-08-benchmarks.log`)
+### Measured Spec Conformance (`tests/w3c_conformance_real_report.md`)
 
-- **`zig build test-w3c-spec -Doptimize=ReleaseSafe --summary all`**: **19,236 / 19,236** executed assertions passing across **97** `.wast.json` manifests (`0` failed assertions; `798` skipped: `662` `text/.wat`, `119` uninstantiated prerequisite modules, `17` unsupported `Wasm3-values`; `39` module load/instantiate errors). See [tests/w3c_conformance_real_report.md](tests/w3c_conformance_real_report.md).
+- **`zig build test-w3c-spec -Doptimize=ReleaseSafe --summary all`**: **19,357 / 19,357** executed assertions passing across **97** `.wast.json` manifests (`0` failed assertions; `675` skipped: `662` module file not a readable `.wasm` binary, `3` target module not instantiated, `10` argument or expected value in a JSON form the runner cannot represent; `0` module load/instantiate errors). See [tests/w3c_conformance_real_report.md](tests/w3c_conformance_real_report.md).
 
 ### Run Test Suites
 ```bash
