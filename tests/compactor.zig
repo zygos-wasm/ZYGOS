@@ -74,6 +74,19 @@ fn sleepMs(ms: u32) void {
     }
 }
 
+// One dirty + reclaim cycle over the whole memory: stride-write every
+// page, mark the range written, then decommit. This is the exact work
+// each measured cycle performs; the warm-up pass and the cycle loop
+// both call it so the two can never drift apart.
+fn dirtyAndReclaimCycle(mem_instance: *zygos.vm.MemoryInstance, vmem: *zygos.vm.virtual_mem.VirtualMemory, byte: u8) !void {
+    var step: usize = 0;
+    while (step < mem_instance.data.len) : (step += 4096) {
+        mem_instance.data[step] = byte;
+    }
+    mem_instance.markMemoryWrite(0, mem_instance.data.len);
+    try vmem.reset_pages();
+}
+
 test "Long-Duration RSS Memory Stability & Zero Degradation Test" {
     const allocator = std.testing.allocator;
 
@@ -101,18 +114,24 @@ test "Long-Duration RSS Memory Stability & Zero Degradation Test" {
     // Real decommit / MADV_DONTNEED reclamation must drop physical RSS significantly
     try vmem.reset_pages();
     vmem.discardUnmodifiedPagesOs();
+    // Warm-up pass: run one full dirty + reclaim cycle before sampling
+    // the baseline. The RSS figures here are whole-process, so they also
+    // count the test binary's own file pages; on a cold binary those
+    // pages fault in gradually while the cycles below execute
+    // (fault-around/readahead), and a baseline sampled beforehand would
+    // charge that warm-up growth to the cycles. One identical cycle
+    // first faults the cycle working set in, so the baseline and the
+    // final sample bracket the same warmed footprint. Only the sampling
+    // point moves; the bound and the reclaim procedure under test are
+    // unchanged.
+    try dirtyAndReclaimCycle(mem_instance, vmem, 0);
     const rss_after_reclaim = getCurrentRssBytes() orelse return error.SkipZigTest;
     try std.testing.expect(rss_after_reclaim < rss_peak - 8 * 1024 * 1024);
 
     // Repeat dirty + reclaim cycles and ensure RSS does not drift upwards
     var cycle: usize = 0;
     while (cycle < 10) : (cycle += 1) {
-        var step: usize = 0;
-        while (step < mem_instance.data.len) : (step += 4096) {
-            mem_instance.data[step] = @truncate(cycle);
-        }
-        mem_instance.markMemoryWrite(0, mem_instance.data.len);
-        try vmem.reset_pages();
+        try dirtyAndReclaimCycle(mem_instance, vmem, @truncate(cycle));
     }
     // Poll the final RSS instead of trusting one instantaneous sample:
     // whole-process RSS also counts pages the compactor does not own (the
