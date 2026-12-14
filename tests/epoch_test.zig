@@ -62,7 +62,13 @@ test "EpochManager: background thread increments epoch" {
     try std.testing.expectEqual(@as(u64, 0), manager.getEpochPtr().*);
 
     try manager.start();
-    sleepMs(10);
+    // The background thread ticks on its own schedule: wait for the first
+    // tick instead of assuming it lands inside a fixed sleep window, since
+    // thread scheduling latency is not bounded on a loaded runner.
+    var waited_ms: u32 = 0;
+    while (manager.getEpochPtr().* == 0 and waited_ms < 5000) : (waited_ms += 1) {
+        sleepMs(1);
+    }
     manager.stop();
 
     try std.testing.expect(manager.getEpochPtr().* > 0);
