@@ -193,15 +193,44 @@ pub fn build(b: *std.Build) void {
             fuzz_target_lib.root_module.sanitize_c = .full;
             fuzz_target_lib.bundle_ubsan_rt = true;
         }
-        if (use_asan or use_fuzz) {
+        if (use_asan) {
             fuzz_target_lib.sanitize_coverage_trace_pc_guard = true;
-            fuzz_target_lib.root_module.fuzz = use_fuzz;
+        }
+        if (use_fuzz) {
+            // The fuzz counters are the coverage mechanism of the fuzz
+            // route (fuzz/coverage/README.md). The trace-pc-guard channel
+            // must not ride along: when both are requested the compiler
+            // emits guard instrumentation instead of the counters, and
+            // current libFuzzer refuses to start against a guard module.
+            // The guard stays with the ASan configuration above, as
+            // before.
+            fuzz_target_lib.root_module.fuzz = true;
         }
         b.installArtifact(fuzz_target_lib);
 
         const fuzz_target_install = b.addInstallArtifact(fuzz_target_lib, .{});
         const fuzz_target_step = b.step("zygos-fuzz-target", "Build static library target for OSS-Fuzz");
         fuzz_target_step.dependOn(&fuzz_target_install.step);
+
+        if (target.result.os.tag == .linux) {
+            // Standalone driver that measures the fuzz target's code
+            // coverage over the seed corpus (fuzz/coverage/). It links
+            // the target library built above; with -Duse-fuzz=true both
+            // the engine module and the harness carry the counters.
+            const coverage_driver = b.addExecutable(.{
+                .name = "zygos_coverage_driver",
+                .root_module = b.createModule(.{
+                    .root_source_file = b.path("fuzz/coverage/coverage_driver.zig"),
+                    .target = target,
+                    .optimize = optimize,
+                }),
+            });
+            coverage_driver.root_module.link_libc = true;
+            coverage_driver.root_module.linkLibrary(fuzz_target_lib);
+            const coverage_driver_install = b.addInstallArtifact(coverage_driver, .{});
+            const coverage_driver_step = b.step("fuzz-coverage-driver", "Build the standalone fuzz coverage driver (Linux; use with -Duse-fuzz=true)");
+            coverage_driver_step.dependOn(&coverage_driver_install.step);
+        }
 
         // Sanitizer-instrumented FFI and fuzz campaign verification steps (Linux/POSIX Clang ASan + UBSan)
         const sanitizer_ffi_step = b.step("sanitizer-ffi-test", "Compile and run C FFI tests with Clang ASan/UBSan on POSIX");
