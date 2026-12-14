@@ -1,6 +1,21 @@
 const std = @import("std");
 const zygos = @import("zygos");
 
+// This target runs the threaded engine under sanitizers. By default the
+// Zig standard library installs a thread-local alternate signal stack on
+// every spawned thread (std.options.signal_stack_size, 256 KiB in
+// Zig 0.17.1), replacing the alternate stack AddressSanitizer installed
+// for that thread. When the thread exits, ASan tries to unmap the
+// current alternate stack assuming it is its own mapping; the
+// thread-local array is not a mapping, the munmap fails, and ASan
+// aborts the whole process. Opt this target out of the std signal
+// stack: the engine installs its own alternate stacks where it needs
+// them (src/vm/threads.zig), and nothing in this harness relies on the
+// std stack-trace signal stack.
+pub const std_options: std.Options = .{
+    .signal_stack_size = null,
+};
+
 export fn LLVMFuzzerTestOneInput(data: [*c]const u8, size: usize) c_int {
     if (data == null or size == 0) return 0;
     const bytes = data[0..size];
