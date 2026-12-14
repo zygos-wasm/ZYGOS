@@ -10,6 +10,7 @@ const vm = @import("../vm.zig");
 pub const checkpoint_mod = @import("interpreter/checkpoint.zig");
 pub const atomic_ops = @import("interpreter/atomic_ops.zig");
 pub const numeric_ops = @import("interpreter/numeric_ops.zig");
+const stack_bounds = @import("interpreter/stack_bounds.zig");
 
 pub const Checkpoint = checkpoint_mod.Checkpoint;
 pub const Relation = numeric_ops.Relation;
@@ -220,10 +221,19 @@ pub const Interpreter = struct {
             var high_limit: usize = 0;
             WinStack.GetCurrentThreadStackLimits(&low_limit, &high_limit);
             if (low_limit != 0 and current_sp > low_limit) {
-                if (current_sp - low_limit < 64 * 1024) {
+                if (current_sp - low_limit < stack_bounds.native_stack_reserve_bytes) {
                     return error.CallStackOverflow;
                 }
                 return;
+            }
+        }
+        if (comptime builtin.os.tag == .linux or builtin.os.tag == .macos) {
+            // POSIX parity with the Windows branch: measure against the
+            // real thread stack bounds; not_applicable falls through.
+            switch (stack_bounds.posixHeadroomVerdict(current_sp)) {
+                .overflow => return error.CallStackOverflow,
+                .ok => return,
+                .not_applicable => {},
             }
         }
         if (self.native_stack_base == 0) return;
