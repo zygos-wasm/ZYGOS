@@ -65,20 +65,45 @@ fn currentThreadStackBounds() ?ThreadStackBounds {
 
 fn queryThreadStackBounds() ?ThreadStackBounds {
     if (comptime builtin.os.tag == .linux) {
-        const GlibcStack = struct {
+        const LinuxStack = struct {
             extern "c" fn pthread_getattr_np(thread: std.c.pthread_t, attr: *std.c.pthread_attr_t) c_int;
             extern "c" fn pthread_attr_getstack(attr: *const std.c.pthread_attr_t, stackaddr: *?*anyopaque, stacksize: *usize) c_int;
+            extern "c" fn getpid() std.c.pid_t;
+            extern "c" fn getrlimit(resource: c_int, rlim: *Rlimit) c_int;
+
+            const Rlimit = extern struct { cur: u64, max: u64 };
+
+            fn mainThreadStackLimit() ?usize {
+                var rlim: Rlimit = undefined;
+                if (getrlimit(3, &rlim) != 0) return null; // RLIMIT_STACK = 3
+                if (rlim.cur == std.math.maxInt(u64)) return null; // RLIM_INFINITY
+                return @intCast(rlim.cur);
+            }
         };
         var attr: std.c.pthread_attr_t = undefined;
-        if (GlibcStack.pthread_getattr_np(std.c.pthread_self(), &attr) != 0) return null;
+        if (LinuxStack.pthread_getattr_np(std.c.pthread_self(), &attr) != 0) return null;
         defer _ = std.c.pthread_attr_destroy(&attr);
         var stack_addr: ?*anyopaque = null;
         var stack_size: usize = 0;
-        if (GlibcStack.pthread_attr_getstack(&attr, &stack_addr, &stack_size) != 0) return null;
+        if (LinuxStack.pthread_attr_getstack(&attr, &stack_addr, &stack_size) != 0) return null;
         const addr = stack_addr orelse return null;
         if (stack_size == 0) return null;
-        const low = @intFromPtr(addr);
-        return .{ .low = low, .high = low + stack_size };
+        var low = @intFromPtr(addr);
+        const high = low + stack_size;
+        // The main thread's stack grows on demand up to RLIMIT_STACK.
+        // glibc reports that full extent, but musl reports only the
+        // pages mapped at startup (128 KiB in the probe), which would
+        // cut recursion almost immediately. On the main thread, extend
+        // the low bound down to the rlimit: the same extent glibc
+        // reports and the kernel enforces.
+        if (comptime @sizeOf(usize) == 8) {
+            if (@as(u64, std.Thread.getCurrentId()) == @as(u64, @intCast(LinuxStack.getpid()))) {
+                if (LinuxStack.mainThreadStackLimit()) |limit| {
+                    if (limit > stack_size and limit <= high) low = high - limit;
+                }
+            }
+        }
+        return .{ .low = low, .high = high };
     }
     if (comptime builtin.os.tag == .macos) {
         const DarwinStack = struct {
