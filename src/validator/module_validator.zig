@@ -536,10 +536,18 @@ pub fn validateElements(allocator: std.mem.Allocator, mod: *const Module) WasmEr
         } else if (el.ref_type != .funcref) {
             return error.TypeMismatch;
         }
-        for (el.func_indices, 0..) |f_idx, i| {
-            const is_n = i < el.is_null.len and el.is_null[i];
-            if (!is_n and f_idx >= counts.funcs) {
-                return error.ValidationError;
+        // func_indices holds real function indices only for index-form
+        // segments (kinds 0-3, which carry no init_exprs). Expression-form
+        // segments store a placeholder there for items that are not
+        // ref.func; those items were validated expression by expression
+        // above, and validateConstExprEx range-checks ref.func operands
+        // itself, so the range check below applies to index form only.
+        if (el.init_exprs.len == 0) {
+            for (el.func_indices, 0..) |f_idx, i| {
+                const is_n = i < el.is_null.len and el.is_null[i];
+                if (!is_n and f_idx >= counts.funcs) {
+                    return error.ValidationError;
+                }
             }
         }
     }
