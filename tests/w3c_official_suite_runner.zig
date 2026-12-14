@@ -420,3 +420,74 @@ test "W3C Spec Runner Harness - exnref and nullexnref spec values" {
     try std.testing.expectError(error.UnsupportedType, W3CSuiteRunner.parseJsonSpecValue(.{ .type = "exnref", .value = .{ .string = "5" } }));
     try std.testing.expectError(error.UnsupportedType, W3CSuiteRunner.parseJsonSpecValue(.{ .type = "nullexnref", .value = .{ .string = "5" } }));
 }
+// ---------------------------------------------------------------------------
+// Directed regression for the remaining reference forms of the spec
+// JSON. `{"type": "anyref", "value": "null"}` and the bare bottom
+// forms `nullref`, `nullfuncref` and `nullexternref` were the last
+// members of the unsupported-values skip bucket: the previous parser
+// rejected all of them, so the ten ref_null.wast assertions expecting
+// one fell into the bucket instead of executing. The heap-type
+// decoder boxes the bottom types by hierarchy (none -> anyref,
+// nofunc -> funcref, noextern -> externref), which is what the
+// comparisons below name.
+// ---------------------------------------------------------------------------
+test "W3C Spec Runner Harness - anyref and null bottom spec values" {
+    var dummy: u8 = 0;
+
+    // `{"type": "anyref", "value": "null"}` is the null of the any
+    // hierarchy: it matches an anyref null and nothing else.
+    const any_null = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "anyref", .value = .{ .string = "null" } });
+    try std.testing.expect(any_null == .null_ref and any_null.null_ref == .anyref);
+    try std.testing.expect(compareValues(.{ .anyref = null }, any_null));
+    try std.testing.expect(!compareValues(.{ .anyref = &dummy }, any_null));
+    try std.testing.expect(!compareValues(.{ .funcref = null }, any_null));
+    try std.testing.expect(!compareValues(.{ .externref = null }, any_null));
+    try std.testing.expect(!compareValues(.{ .i32 = 0 }, any_null));
+
+    // Bare `nullref` is the null of the `none` bottom type. The
+    // engine boxes hierarchy bottoms by their top, so the value is an
+    // anyref null at runtime; a null of another hierarchy does not
+    // match.
+    const none_null = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "nullref" });
+    try std.testing.expect(compareValues(.{ .anyref = null }, none_null));
+    try std.testing.expect(!compareValues(.{ .anyref = &dummy }, none_null));
+    try std.testing.expect(!compareValues(.{ .funcref = null }, none_null));
+    try std.testing.expect(!compareValues(.{ .externref = null }, none_null));
+    try std.testing.expect(!compareValues(.{ .eqref = null }, none_null));
+    try std.testing.expect(!compareValues(.{ .i32 = 0 }, none_null));
+    const none_rt = toRuntimeValue(none_null);
+    try std.testing.expect(none_rt == .anyref and none_rt.anyref == null);
+
+    // The valued spelling of the same bottom denotes the same null.
+    const none_null_valued = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "nullref", .value = .{ .string = "null" } });
+    try std.testing.expect(compareValues(.{ .anyref = null }, none_null_valued));
+    try std.testing.expect(!compareValues(.{ .funcref = null }, none_null_valued));
+
+    // Bare `nullfuncref` is the null of the `nofunc` bottom type,
+    // boxed as a funcref null.
+    const nofunc_null = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "nullfuncref" });
+    try std.testing.expect(nofunc_null == .null_ref and nofunc_null.null_ref == .funcref);
+    try std.testing.expect(compareValues(.{ .funcref = null }, nofunc_null));
+    try std.testing.expect(!compareValues(.{ .funcref = 7 }, nofunc_null));
+    try std.testing.expect(!compareValues(.{ .externref = null }, nofunc_null));
+    try std.testing.expect(!compareValues(.{ .anyref = null }, nofunc_null));
+
+    // Bare `nullexternref` is the null of the `noextern` bottom type,
+    // boxed as an externref null.
+    const noextern_null = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "nullexternref" });
+    try std.testing.expect(noextern_null == .null_ref and noextern_null.null_ref == .externref);
+    try std.testing.expect(compareValues(.{ .externref = null }, noextern_null));
+    try std.testing.expect(!compareValues(.{ .externref = 3 }, noextern_null));
+    try std.testing.expect(!compareValues(.{ .funcref = null }, noextern_null));
+    try std.testing.expect(!compareValues(.{ .anyref = null }, noextern_null));
+
+    // Strictness: a bare `anyref` has no pattern form in the spec
+    // JSON (the value is always present), and a non-null value on any
+    // of these forms names a host reference the runner cannot hand
+    // out -- both rejected.
+    try std.testing.expectError(error.MissingValue, W3CSuiteRunner.parseJsonSpecValue(.{ .type = "anyref" }));
+    try std.testing.expectError(error.UnsupportedType, W3CSuiteRunner.parseJsonSpecValue(.{ .type = "anyref", .value = .{ .string = "5" } }));
+    try std.testing.expectError(error.UnsupportedType, W3CSuiteRunner.parseJsonSpecValue(.{ .type = "nullref", .value = .{ .string = "5" } }));
+    try std.testing.expectError(error.UnsupportedType, W3CSuiteRunner.parseJsonSpecValue(.{ .type = "nullfuncref", .value = .{ .string = "5" } }));
+    try std.testing.expectError(error.UnsupportedType, W3CSuiteRunner.parseJsonSpecValue(.{ .type = "nullexternref", .value = .{ .string = "5" } }));
+}

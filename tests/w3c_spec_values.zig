@@ -36,6 +36,14 @@ pub const SpecValue = union(enum) {
     /// hierarchy. Exception references are represented at runtime as a
     /// null `anyref` value, so comparisons go through that form.
     any_exn_ref: void,
+    /// What a bare `{"type": "nullref"}` and a valued
+    /// `{"type": "nullref", "value": "null"}` denote: the null of the
+    /// `none` bottom type. The heap-type decoder boxes the bottom
+    /// types by hierarchy (none -> anyref, nofunc -> funcref,
+    /// noextern -> externref), so this null is an `anyref` null at
+    /// runtime, and the comparison names exactly that -- a null of
+    /// another hierarchy does not match.
+    null_none_ref: void,
 };
 
 pub const JsonValueSpec = struct {
@@ -177,6 +185,37 @@ pub fn parseJsonSpecValue(spec: JsonValueSpec) !SpecValue {
             if (!std.mem.eql(u8, str, "null")) return error.UnsupportedType;
         }
         return SpecValue{ .any_exn_ref = {} };
+    } else if (std.mem.eql(u8, spec.type, "anyref")) {
+        // `anyref` has no bare pattern in the spec JSON: the value is
+        // always present, and "null" is the only representable one --
+        // the runner has no host any references to hand out.
+        const str = vstr orelse return error.MissingValue;
+        if (!std.mem.eql(u8, str, "null")) return error.UnsupportedType;
+        return SpecValue{ .null_ref = .anyref };
+    } else if (std.mem.eql(u8, spec.type, "nullref")) {
+        // Bare `nullref` is the `(ref.null none)` pattern; with a
+        // value present it must be "null", like `refnull` above.
+        if (vstr) |str| {
+            if (!std.mem.eql(u8, str, "null")) return error.UnsupportedType;
+        }
+        return SpecValue{ .null_none_ref = {} };
+    } else if (std.mem.eql(u8, spec.type, "nullfuncref")) {
+        // Bare `nullfuncref` is the `(ref.null nofunc)` pattern; the
+        // decoder boxes it as a funcref, so it shares the `.null_ref`
+        // funcref form. A value, when present, must be "null".
+        if (vstr) |str| {
+            if (!std.mem.eql(u8, str, "null")) return error.UnsupportedType;
+        }
+        return SpecValue{ .null_ref = .funcref };
+    } else if (std.mem.eql(u8, spec.type, "nullexternref")) {
+        // Bare `nullexternref` is the `(ref.null noextern)` pattern;
+        // the decoder boxes it as an externref, so it shares the
+        // `.null_ref` externref form. A value, when present, must be
+        // "null".
+        if (vstr) |str| {
+            if (!std.mem.eql(u8, str, "null")) return error.UnsupportedType;
+        }
+        return SpecValue{ .null_ref = .externref };
     } else if (std.mem.eql(u8, spec.type, "externref")) {
         const str = vstr orelse return error.MissingValue;
         if (std.mem.eql(u8, str, "null")) {
@@ -277,6 +316,9 @@ pub fn compareValues(act: Value, exp: SpecValue) bool {
         .any_exn_ref => {
             return act == .anyref and act.anyref == null;
         },
+        .null_none_ref => {
+            return act == .anyref and act.anyref == null;
+        },
         .func_ref => |maybe_addr| {
             return act == .funcref and act.funcref == maybe_addr;
         },
@@ -312,5 +354,6 @@ pub fn toRuntimeValue(spec_val: SpecValue) Value {
         .any_null_ref => .{ .funcref = null },
         .any_func_ref => .{ .funcref = null },
         .any_exn_ref => .{ .anyref = null },
+        .null_none_ref => .{ .anyref = null },
     };
 }
