@@ -14,7 +14,7 @@ pub const ValType = enum(u8) {
     i31ref = 0x6C,
     structref = 0x6B,
     arrayref = 0x6A,
-    contref = 0x69,
+    contref = 0x68,
 
     pub fn isNumber(self: ValType) bool {
         return switch (self) {
@@ -72,18 +72,18 @@ pub const RefType = enum(u8) {
     i31ref = 0x6C,
     structref = 0x6B,
     arrayref = 0x6A,
-    contref = 0x69,
+    contref = 0x68,
 
     pub fn fromByte(byte: u8) !RefType {
         return switch (byte) {
             0x70, 0x73 => .funcref,
             0x6F, 0x72 => .externref,
-            0x6E, 0x71, 0x68, 0x74 => .anyref,
+            0x6E, 0x71, 0x74, 0x69 => .anyref,
             0x6D => .eqref,
             0x6C => .i31ref,
             0x6B => .structref,
             0x6A => .arrayref,
-            0x69 => .contref,
+            0x68 => .contref,
             else => error.ValidationError,
         };
     }

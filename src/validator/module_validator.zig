@@ -272,13 +272,13 @@ pub fn readBlockTypeEx(dec: *Decoder, mod: *const Module) WasmError!BlockSigEx {
         0x72 => .{ .nullable = true, .kind = .abs_noextern },
         0x6E => .{ .nullable = true, .kind = .abs_any },
         0x71 => .{ .nullable = true, .kind = .abs_none },
-        0x68 => .{ .nullable = true, .kind = .abs_exn },
+        0x68 => .{ .nullable = true, .kind = .abs_cont },
         0x74 => .{ .nullable = true, .kind = .abs_noexn },
         0x6D => .{ .nullable = true, .kind = .abs_eq },
         0x6C => .{ .nullable = true, .kind = .abs_i31 },
         0x6B => .{ .nullable = true, .kind = .abs_struct },
         0x6A => .{ .nullable = true, .kind = .abs_array },
-        0x69 => .{ .nullable = true, .kind = .abs_cont },
+        0x69 => .{ .nullable = true, .kind = .abs_exn },
         else => null,
     };
     dec.pos -= 1;
@@ -298,12 +298,12 @@ pub fn readBlockType(dec: *Decoder) WasmError!types.BlockType {
         0x7B => .{ .type = .v128 },
         0x70, 0x73 => .{ .type = .funcref },
         0x6F, 0x72 => .{ .type = .externref },
-        0x6E, 0x71, 0x68, 0x74 => .{ .type = .anyref },
+        0x6E, 0x71, 0x74, 0x69 => .{ .type = .anyref },
         0x6D => .{ .type = .eqref },
         0x6C => .{ .type = .i31ref },
         0x6B => .{ .type = .structref },
         0x6A => .{ .type = .arrayref },
-        0x69 => .{ .type = .contref },
+        0x68 => .{ .type = .contref },
         0x63, 0x64 => .{ .type = (try dec.readHeapType()).toValType() },
         else => {
             dec.pos -= 1;

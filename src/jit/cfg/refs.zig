@@ -73,7 +73,8 @@ fn kindOfAbstractByte(byte: u32) ?RefKind {
         0x6C => .i31ref,
         0x6B => .structref,
         0x6A => .arrayref,
-        0x69 => .contref,
+        0x69 => .anyref,
+        0x68 => .contref,
         else => return null,
     };
     return kindOfValType(vt);

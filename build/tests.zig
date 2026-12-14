@@ -23,6 +23,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/gdb_server_test.zig", .step_name = "gdb-server-test", .step_desc = "Run GDB RSP Hardware Debugger Server tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/cdp_transport_test.zig", .step_name = "cdp-transport-test", .step_desc = "Run CDP transport analysis and sleep tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/loop_block_exit_test.zig", .step_name = "loop-block-exit-test", .step_desc = "Run loop block exit regression tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/exnref_type_identity_test.zig", .step_name = "exnref-identity-test", .step_desc = "Run exnref and contref type identity regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/pgo_counters_switch_test.zig", .step_name = "pgo-counters-test", .step_desc = "Run PGO branch counter switch tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi_preview2_test.zig", .step_name = "wasi-p2-unit-test", .step_desc = "Run WASI Preview 2 unit tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/async_wasi_test.zig", .step_name = "async-wasi-test", .step_desc = "Run Async WASI, Poll & Socket Isolation tests", .install_bin = false, .in_test_step = true },

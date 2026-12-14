@@ -612,7 +612,8 @@ pub fn validateGcMiscOpcode(
                         0x6C => .i31ref,
                         0x6B => .structref,
                         0x6A => .arrayref,
-                        0x69 => .contref,
+                        0x69 => .anyref,
+                        0x68 => .contref,
                         else => return error.ValidationError,
                     };
                     if (current_frame.unreachable_state and type_stack.items.len == current_frame.stack_size_at_start) {
