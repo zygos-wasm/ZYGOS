@@ -115,7 +115,9 @@ test "W3C Spec Runner Harness - Canonical NaN and Spec Value Verification" {
     std.debug.print("  Total Spec Assertions Executed : {d}\n", .{total_executed_all});
     std.debug.print("  Passed Assertions              : {d}\n", .{runner.passed_assertions});
     std.debug.print("  Failed Assertions              : {d}\n", .{runner.failed_assertions});
-    std.debug.print("  Skipped (unsupported by runner): {d} (text/.wat={d}, uninstantiated-module={d}, Wasm3-values={d})\n", .{
+    // The skip labels state the condition each bucket counter checks
+    // at its increment sites; they name no cause beyond that condition.
+    std.debug.print("  Skipped (unsupported by runner): {d} (module-file-not-readable-wasm={d}, target-module-not-instantiated={d}, value-form-not-representable={d})\n", .{
         runner.skipped_assertions,
         runner.skipped_text_or_missing_wasm,
         runner.skipped_uninstantiated_target,
@@ -143,7 +145,7 @@ test "W3C Spec Runner Harness - Canonical NaN and Spec Value Verification" {
         \\- **Total Spec Assertions Executed**: {d}
         \\- **Passed Assertions**: {d}
         \\- **Failed Assertions**: {d}
-        \\- **Skipped Assertions**: {d} (`text/.wat` format: {d}; uninstantiated Wasm 3.0/`0x63`/`0x64` prerequisite modules: {d}; unsupported ref/`v128` NaN JSON values: {d})
+        \\- **Skipped Assertions**: {d} (module file not a readable `.wasm` binary: {d}; target module not instantiated: {d}; argument or expected value in a JSON form the runner cannot represent: {d})
         \\- **Unparsed Manifests**: {d}
         \\- **Module Load/Instantiate Errors**: {d} (failed modules: {s})
         \\- **Conformance Rate (passed / executed)**: {d:.2}%
