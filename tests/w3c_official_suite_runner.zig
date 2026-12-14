@@ -46,6 +46,12 @@ pub const SpecValue = union(enum) {
     /// reference. The concrete function cannot be named across instances,
     /// so the JSON form carries no value.
     any_func_ref: void,
+    /// What `{"type": "exnref", "value": "null"}`, a valued
+    /// `{"type": "nullexnref", "value": "null"}` and a bare
+    /// `{"type": "nullexnref"}` all denote: the null of the exception
+    /// hierarchy. Exception references are represented at runtime as a
+    /// null `anyref` value, so comparisons go through that form.
+    any_exn_ref: void,
 };
 
 pub const CommandKind = enum {
@@ -546,6 +552,20 @@ pub const W3CSuiteRunner = struct {
                 if (!std.mem.eql(u8, str, "null")) return error.UnsupportedType;
             }
             return SpecValue{ .any_null_ref = {} };
+        } else if (std.mem.eql(u8, spec.type, "exnref")) {
+            // `exnref` has no bare pattern in the spec JSON: the value is
+            // always present, and "null" is the only representable one --
+            // the runner has no host exception references to hand out.
+            const str = vstr orelse return error.MissingValue;
+            if (!std.mem.eql(u8, str, "null")) return error.UnsupportedType;
+            return SpecValue{ .any_exn_ref = {} };
+        } else if (std.mem.eql(u8, spec.type, "nullexnref")) {
+            // Bare `nullexnref` is the `(ref.null exn)` pattern; with a
+            // value present it must be "null", like `refnull` above.
+            if (vstr) |str| {
+                if (!std.mem.eql(u8, str, "null")) return error.UnsupportedType;
+            }
+            return SpecValue{ .any_exn_ref = {} };
         } else if (std.mem.eql(u8, spec.type, "externref")) {
             const str = vstr orelse return error.MissingValue;
             if (std.mem.eql(u8, str, "null")) {
@@ -959,6 +979,9 @@ pub fn compareValues(act: Value, exp: SpecValue) bool {
         .any_func_ref => {
             return act == .funcref and act.funcref != null;
         },
+        .any_exn_ref => {
+            return act == .anyref and act.anyref == null;
+        },
         .func_ref => |maybe_addr| {
             return act == .funcref and act.funcref == maybe_addr;
         },
@@ -993,6 +1016,7 @@ pub fn toRuntimeValue(spec_val: SpecValue) Value {
         // function reference, like the `.null_ref` arm above.
         .any_null_ref => .{ .funcref = null },
         .any_func_ref => .{ .funcref = null },
+        .any_exn_ref => .{ .anyref = null },
     };
 }
 
@@ -1003,10 +1027,10 @@ pub fn toRuntimeValue(spec_val: SpecValue) Value {
 /// cannot hide behind a familiar count. When the front that owns an entry
 /// lands its fix, the entry leaves this list in the same delivery.
 const known_module_failures = [_][]const u8{
-    // Byte 0x69 is `exnref` in the spec but is wired to `contref` in the
-    // type layer, so a `nullexnref` value does not type-check against an
-    // `exnref` position. Owned by the 0x69 type-layer design front.
-    "ref_null.wast.1.wasm",
+    // Empty. The one entry this list carried, `ref_null.wast.1.wasm`,
+    // left with the 0x69 type-identity fix: byte 0x69 now decodes as
+    // the exception reference, so the module loads. Any module failure
+    // the suite records now trips the gate.
 };
 
 test "W3C Spec Runner Harness - Canonical NaN and Spec Value Verification" {
@@ -1282,18 +1306,19 @@ test "W3C Spec Runner Harness - module failure gate" {
         try std.testing.expect(runner.moduleFailureGateOk(&.{"bad.wasm"}));
     }
 
-    // The one listed failure: ref_null.wast.1 is recorded by identity,
-    // passes the gate with the shipped list, and trips the gate when the
-    // entry is removed from the list.
+    // ref_null.wast.1 used to be the one listed failure: byte 0x69 in
+    // the module decoded as a continuation reference instead of the
+    // exception reference, so the module never loaded. With the byte
+    // carrying its spec identity the manifest records no module failure
+    // at all, and the gate -- whose shipped list is now empty -- is
+    // satisfied by the empty record.
     {
         var runner = W3CSuiteRunner.init(allocator);
         defer runner.deinit();
         _ = try runner.runSpecManifestFile("tests/w3c_official_spec/ref_null.wast.json");
-        try std.testing.expectEqual(@as(usize, 1), runner.module_failures);
-        try std.testing.expectEqual(@as(usize, 1), runner.failed_module_names.items.len);
-        try std.testing.expectEqualStrings("ref_null.wast.1.wasm", runner.failed_module_names.items[0]);
+        try std.testing.expectEqual(@as(usize, 0), runner.module_failures);
+        try std.testing.expectEqual(@as(usize, 0), runner.failed_module_names.items.len);
         try std.testing.expect(runner.moduleFailureGateOk(&known_module_failures));
-        try std.testing.expect(!runner.moduleFailureGateOk(&.{}));
     }
 }
 
@@ -1353,4 +1378,47 @@ test "W3C Spec Runner Harness - bare refnull and funcref spec values" {
     try std.testing.expect(!compareValues(.{ .funcref = 7 }, null_pat_valued));
     try std.testing.expectError(error.UnsupportedType, W3CSuiteRunner.parseJsonSpecValue(.{ .type = "refnull", .value = .{ .string = "5" } }));
     try std.testing.expectError(error.MissingValue, W3CSuiteRunner.parseJsonSpecValue(.{ .type = "externref" }));
+}
+
+// ---------------------------------------------------------------------------
+// Directed regression for the exception-reference forms of the spec JSON.
+// `{"type": "exnref", "value": "null"}` and the bare and valued
+// `nullexnref` forms denote the null of the exception hierarchy. The
+// previous parser rejected all three as unsupported types, so every
+// assertion expecting one fell into the unsupported-values skip bucket
+// instead of executing -- ref_null.wast module 1 is the concrete case
+// in the official suite. Exception references are represented at
+// runtime as a null `anyref`, which is what the pattern matches.
+// ---------------------------------------------------------------------------
+test "W3C Spec Runner Harness - exnref and nullexnref spec values" {
+    var dummy: u8 = 0;
+    const valued_exn = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "exnref", .value = .{ .string = "null" } });
+    try std.testing.expect(valued_exn == .any_exn_ref);
+    try std.testing.expect(compareValues(.{ .anyref = null }, valued_exn));
+    try std.testing.expect(!compareValues(.{ .anyref = &dummy }, valued_exn));
+    try std.testing.expect(!compareValues(.{ .funcref = null }, valued_exn));
+    try std.testing.expect(!compareValues(.{ .externref = null }, valued_exn));
+    try std.testing.expect(!compareValues(.{ .i32 = 0 }, valued_exn));
+
+    const bare_nullexn = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "nullexnref" });
+    try std.testing.expect(bare_nullexn == .any_exn_ref);
+    try std.testing.expect(compareValues(.{ .anyref = null }, bare_nullexn));
+    try std.testing.expect(!compareValues(.{ .anyref = &dummy }, bare_nullexn));
+
+    const valued_nullexn = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "nullexnref", .value = .{ .string = "null" } });
+    try std.testing.expect(valued_nullexn == .any_exn_ref);
+    try std.testing.expect(compareValues(.{ .anyref = null }, valued_nullexn));
+
+    // As an invocation argument the pattern converts to the runtime
+    // null anyref, the engine's representation of an exception null.
+    const rt = toRuntimeValue(valued_exn);
+    try std.testing.expect(rt == .anyref);
+    try std.testing.expect(rt.anyref == null);
+
+    // Strictness: a bare `exnref` has no pattern form in the spec JSON
+    // (the value is always present), and a non-null value names a host
+    // exception reference the runner cannot hand out -- both rejected.
+    try std.testing.expectError(error.MissingValue, W3CSuiteRunner.parseJsonSpecValue(.{ .type = "exnref" }));
+    try std.testing.expectError(error.UnsupportedType, W3CSuiteRunner.parseJsonSpecValue(.{ .type = "exnref", .value = .{ .string = "5" } }));
+    try std.testing.expectError(error.UnsupportedType, W3CSuiteRunner.parseJsonSpecValue(.{ .type = "nullexnref", .value = .{ .string = "5" } }));
 }
