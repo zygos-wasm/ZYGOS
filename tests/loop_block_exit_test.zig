@@ -112,7 +112,10 @@ fn runJit(wasm: []const u8, args: []const i64) !i64 {
     defer inst.deinit();
     store.active_instance = inst;
     const disp = try zygos.jit.impl.compileModuleJit(allocator, &mod, false);
-    defer { disp.deinit(); allocator.destroy(disp); }
+    defer {
+        disp.deinit();
+        allocator.destroy(disp);
+    }
     disp.attachToStore(&store);
     defer disp.detachFromStore(&store);
     return disp.invoke(&store, 0, args);
