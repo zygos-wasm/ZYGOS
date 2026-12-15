@@ -109,6 +109,32 @@ fn instantiateManifestDefinition(self: *W3CSuiteRunner, def_name: []const u8, in
     self.module_ready = true;
 }
 
+/// Handles the assert_malformed/assert_invalid and
+/// assert_unlinkable/assert_uninstantiable commands: each reads the
+/// named module file and records it as an assertion of the given
+/// kind. A missing filename, a non-.wasm filename, or an unreadable
+/// file counts as a skipped assertion instead.
+fn recordModuleFileAssertion(self: *W3CSuiteRunner, kind: runner.CommandKind, dir_path: []const u8, fname_opt: ?[]const u8, line: ?u32) !void {
+    const fname = fname_opt orelse return;
+    if (!std.mem.endsWith(u8, fname, ".wasm")) {
+        self.skipped_assertions += 1;
+        self.skipped_text_or_missing_wasm += 1;
+        return;
+    }
+    const wasm_path = try std.fs.path.join(self.allocator, &.{ dir_path, fname });
+    defer self.allocator.free(wasm_path);
+    const wasm_bytes = readFileAlloc(self.allocator, wasm_path) catch {
+        self.skipped_assertions += 1;
+        self.skipped_text_or_missing_wasm += 1;
+        return;
+    };
+    defer self.allocator.free(wasm_bytes);
+    recordAssertion(self, .{
+        .kind = kind,
+        .module_bytes = wasm_bytes,
+    }, fname, line);
+}
+
 pub fn runSpecManifestFile(self: *W3CSuiteRunner, json_path: []const u8) !usize {
     const content = readFileAlloc(self.allocator, json_path) catch {
         self.unparsed_manifests += 1;
@@ -197,43 +223,9 @@ pub fn runSpecManifestFile(self: *W3CSuiteRunner, json_path: []const u8) !usize 
                 recordAssertion(self, cmd, std.fs.path.basename(json_path), jcmd.line);
             }
         } else if (std.mem.eql(u8, ctype, "assert_malformed") or std.mem.eql(u8, ctype, "assert_invalid")) {
-            const fname = jcmd.filename orelse continue;
-            if (!std.mem.endsWith(u8, fname, ".wasm")) {
-                self.skipped_assertions += 1;
-                self.skipped_text_or_missing_wasm += 1;
-                continue;
-            }
-            const wasm_path = try std.fs.path.join(self.allocator, &.{ dir_path, fname });
-            defer self.allocator.free(wasm_path);
-            const wasm_bytes = readFileAlloc(self.allocator, wasm_path) catch {
-                self.skipped_assertions += 1;
-                self.skipped_text_or_missing_wasm += 1;
-                continue;
-            };
-            defer self.allocator.free(wasm_bytes);
-            recordAssertion(self, .{
-                .kind = if (std.mem.eql(u8, ctype, "assert_malformed")) .assert_malformed else .assert_invalid,
-                .module_bytes = wasm_bytes,
-            }, fname, jcmd.line);
+            try recordModuleFileAssertion(self, if (std.mem.eql(u8, ctype, "assert_malformed")) .assert_malformed else .assert_invalid, dir_path, jcmd.filename, jcmd.line);
         } else if (std.mem.eql(u8, ctype, "assert_unlinkable") or std.mem.eql(u8, ctype, "assert_uninstantiable")) {
-            const fname = jcmd.filename orelse continue;
-            if (!std.mem.endsWith(u8, fname, ".wasm")) {
-                self.skipped_assertions += 1;
-                self.skipped_text_or_missing_wasm += 1;
-                continue;
-            }
-            const wasm_path = try std.fs.path.join(self.allocator, &.{ dir_path, fname });
-            defer self.allocator.free(wasm_path);
-            const wasm_bytes = readFileAlloc(self.allocator, wasm_path) catch {
-                self.skipped_assertions += 1;
-                self.skipped_text_or_missing_wasm += 1;
-                continue;
-            };
-            defer self.allocator.free(wasm_bytes);
-            recordAssertion(self, .{
-                .kind = if (std.mem.eql(u8, ctype, "assert_unlinkable")) .assert_unlinkable else .assert_uninstantiable,
-                .module_bytes = wasm_bytes,
-            }, fname, jcmd.line);
+            try recordModuleFileAssertion(self, if (std.mem.eql(u8, ctype, "assert_unlinkable")) .assert_unlinkable else .assert_uninstantiable, dir_path, jcmd.filename, jcmd.line);
         } else if (std.mem.eql(u8, ctype, "register")) {
             if (jcmd.as) |reg_as| {
                 _ = self.executeCommand(.{
