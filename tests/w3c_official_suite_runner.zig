@@ -482,9 +482,11 @@ test "W3C Spec Runner Harness - anyref and null bottom spec values" {
     try std.testing.expect(!compareValues(.{ .anyref = null }, noextern_null));
 
     // Strictness: a bare `anyref` has no pattern form in the spec
-    // JSON (the value is always present), and a non-null value on any
-    // of these forms names a host reference the runner cannot hand
-    // out -- both rejected.
+    // JSON (the value is always present). A non-null value is
+    // rejected on all four forms, for two different reasons: on
+    // `anyref` it names a host reference the runner cannot hand
+    // out; on the bottom forms the bottom type has no non-null
+    // value, so no other string denotes a value of the form.
     try std.testing.expectError(error.MissingValue, W3CSuiteRunner.parseJsonSpecValue(.{ .type = "anyref" }));
     try std.testing.expectError(error.UnsupportedType, W3CSuiteRunner.parseJsonSpecValue(.{ .type = "anyref", .value = .{ .string = "5" } }));
     try std.testing.expectError(error.UnsupportedType, W3CSuiteRunner.parseJsonSpecValue(.{ .type = "nullref", .value = .{ .string = "5" } }));

@@ -349,8 +349,9 @@ pub fn toRuntimeValue(spec_val: SpecValue) Value {
         .extern_ref => |addr| .{ .externref = addr },
         // Assertion patterns are not concrete values and never appear in
         // argument position in the spec JSON (arguments always carry a
-        // value); the conversion stays total by mapping them to the null
-        // function reference, like the `.null_ref` arm above.
+        // value); the conversion stays total by mapping each pattern to
+        // the null reference of its hierarchy, like the `.null_ref` arm
+        // above.
         .any_null_ref => .{ .funcref = null },
         .any_func_ref => .{ .funcref = null },
         .any_exn_ref => .{ .anyref = null },
