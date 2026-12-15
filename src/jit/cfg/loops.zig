@@ -7,6 +7,11 @@ const Decoder = decoder_pkg.Decoder;
 const ControlFlowGraph = ir.ControlFlowGraph;
 const ArrayList = ir.ArrayList;
 const IrOtherTag = @import("../selector/mach.zig").IrOtherTag;
+const module_pkg = @import("../../module.zig");
+const refs = @import("refs.zig");
+
+const FuncType = types.FuncType;
+const FuncBody = module_pkg.FuncBody;
 
 fn getFuncSigByTypeIdx(cfg: *const ControlFlowGraph, type_idx: u32) ?types.FuncType {
     const mod = cfg.module orelse return null;
@@ -60,6 +65,8 @@ pub fn emitPrefixOp(
     vstack: *ArrayList(u16),
     dec: *Decoder,
     byte: u8,
+    func_type: FuncType,
+    code: FuncBody,
 ) !void {
     switch (byte) {
         0xFB => { // WasmGC instructions
@@ -225,13 +232,14 @@ pub fn emitPrefixOp(
                     const ht = decodeCastHeapType(try dec.readVarInt(i32));
                     if (vstack.items.len < 1) return error.UnsupportedOpcode;
                     const ref_v = vstack.pop().?;
+                    const op_class = refs.castOperandClass(cfg, func_type, code, ref_v) orelse return error.UnsupportedOpcode;
                     const dst = try cfg.allocVreg();
                     var bb = cfg.getBlock(current_block);
                     try bb.addInstr(.{
                         .op = .ref_test,
                         .dst = .{ .vreg = dst },
                         .src1 = .{ .vreg = ref_v },
-                        .extra = ht,
+                        .extra = ht | (op_class << ir.cast_operand_class_shift),
                         .alignment = if (sub_op == 0x21) 1 else 0,
                     });
                     try cfg.setVregType(dst, .i32);
@@ -241,13 +249,14 @@ pub fn emitPrefixOp(
                     const ht = decodeCastHeapType(try dec.readVarInt(i32));
                     if (vstack.items.len < 1) return error.UnsupportedOpcode;
                     const ref_v = vstack.pop().?;
+                    const op_class = refs.castOperandClass(cfg, func_type, code, ref_v) orelse return error.UnsupportedOpcode;
                     const dst = try cfg.allocVreg();
                     var bb = cfg.getBlock(current_block);
                     try bb.addInstr(.{
                         .op = .ref_cast,
                         .dst = .{ .vreg = dst },
                         .src1 = .{ .vreg = ref_v },
-                        .extra = ht,
+                        .extra = ht | (op_class << ir.cast_operand_class_shift),
                         .alignment = if (sub_op == 0x23) 1 else 0,
                     });
                     try cfg.setVregType(dst, cfg.getVregType(ref_v));

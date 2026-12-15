@@ -328,8 +328,8 @@ pub const IrOpcode = enum(u8) {
     array_get,
     array_set,
     array_len,
-    ref_test, // extra = cast target word (see castTargetOf); alignment = 1 when the target is nullable
-    ref_cast, // extra = cast target word (see castTargetOf); alignment = 1 when the target is nullable
+    ref_test, // extra = cast target word plus operand class (see castTargetOf, castOperandClassOf); alignment = 1 when the target is nullable
+    ref_cast, // extra = cast target word plus operand class (see castTargetOf, castOperandClassOf); alignment = 1 when the target is nullable
     ref_func, // dst = funcref of the function in extra
     ref_null, // dst = the class null raw in src1.imm_i64; extra = ValType tag of the class
     ref_as_non_null, // dst = src1; traps NullPointerDereference when src1 equals the sentinel in extra
@@ -396,6 +396,27 @@ pub const IrOpcode = enum(u8) {
 /// immediate: bit 32 carries the nullable flag, bit 33 the mark, and
 /// a concrete type index sets neither.
 pub const cast_target_abstract_mark: u64 = 1 << 33;
+
+/// Bits 34..36 of the same extra word carry the static class of
+/// the ref_test / ref_cast operand, packed by the CFG from the
+/// instruction that defined the operand (castOperandClass in
+/// cfg/refs.zig). The raw form of a reference is read by the
+/// class of the value (see cast_check.zig), so the class travels
+/// with the instruction: the target alone does not determine it.
+/// An operand whose producer the CFG cannot classify makes the
+/// opcode unsupported instead of guessing a class.
+pub const cast_operand_class_shift: u6 = 34;
+pub const cast_operand_class_heap: u64 = 0;
+pub const cast_operand_class_i31: u64 = 1;
+pub const cast_operand_class_func: u64 = 2;
+pub const cast_operand_class_extern: u64 = 3;
+pub const cast_operand_class_cont: u64 = 4;
+
+/// Decodes the operand class a ref_test / ref_cast instruction
+/// carries in its extra field.
+pub fn castOperandClassOf(extra: u64) u64 {
+    return (extra >> cast_operand_class_shift) & 0x7;
+}
 
 /// A ref.test / ref.cast target with the abstract/concrete distinction
 /// kept: the two readings share the numeric range (abstract byte 0x6E

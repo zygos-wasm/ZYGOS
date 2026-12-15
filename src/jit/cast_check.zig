@@ -13,11 +13,17 @@
 //! contref is a continuation pointer with 0 for null. Two readings
 //! collide in this encoding and are settled by the classification
 //! order below, where the interpreter's tagged values keep them
-//! apart: the sentinel 1 reads as an exception only when no GC
-//! object holds id 1, and the i31 value 0 reads as the i31 null.
+//! apart. Inside the heap class the two readings still collide:
+//! the sentinel 1 reads as an exception only when no GC object
+//! holds id 1, and a heap raw 0 is the heap null even when the
+//! slot held the i31 value 0. An operand statically known to be
+//! an i31 carries the i31 class in the meta instead (see
+//! jitCheckHeapCast), so for it raw 0 is the value 0, never a
+//! null.
 
 const std = @import("std");
 const types = @import("../types.zig");
+const ir = @import("ir.zig");
 
 /// The exception value in raw form: catch_ref pushes the sentinel
 /// pointer 1 for a caught exception (vm/eh.zig), the same value the
@@ -36,51 +42,56 @@ pub fn isGcTypeMatch(instance: anytype, actual_type_idx: u32, expected_type_idx:
 /// Classifies a raw reference against a cast target packed in
 /// `meta`: bits 0..31 hold the target (a concrete type index, or an
 /// abstract heap type byte marked in bit 33, the
-/// ir.cast_target_abstract_mark), bit 32 is the nullable flag. The
-/// answer mirrors the interpreter's checkCast
-/// (vm/instructions/gc.zig) class by class; where the validator has
-/// already confined the operand to the target's hierarchy, a raw
-/// the classification cannot place is read by the target's class.
+/// ir.cast_target_abstract_mark), bit 32 is the nullable flag, and
+/// bits 34..36 hold the static class of the operand (the
+/// ir.cast_operand_class_* values), packed by the CFG from the
+/// instruction that defined the operand. The answer mirrors the
+/// interpreter's checkCast (vm/instructions/gc.zig) class by
+/// class: a raw is read by the operand's class - its null
+/// convention and its hierarchy - never by the target's, so a
+/// value of one hierarchy answers false against every target of
+/// another, exactly as the interpreter's tagged values do.
 pub fn jitCheckHeapCast(ctx: anytype, meta: u64, ref_raw: i64) bool {
     const target_ht: u32 = @truncate(meta);
     const is_nullable = ((meta >> 32) & 1) != 0;
     const is_abstract = ((meta >> 33) & 1) != 0;
+    const op_class = ir.castOperandClassOf(meta);
     const store = ctx.store;
 
-    // The func and extern hierarchies are the classes whose null is
-    // -1 and whose 0 is a value; every other class reads 0 as null.
-    // A concrete target is in the func hierarchy exactly when its
-    // definition is a function type.
-    var func_class = false;
-    var extern_class = false;
-    if (is_abstract) {
-        func_class = target_ht == 0x70 or target_ht == 0x73;
-        extern_class = target_ht == 0x6F or target_ht == 0x72;
-    } else if (store.active_instance) |inst| {
-        if (target_ht < inst.types.len) func_class = inst.types[target_ht].def == .func;
+    // Nulls first, by the operand's own class convention: -1 for
+    // the func and extern classes, 0 for the heap and cont classes.
+    // An i31 raw is the value itself and is never null. A null
+    // answers the nullable flag whatever the target, as in the
+    // interpreter.
+    switch (op_class) {
+        ir.cast_operand_class_func, ir.cast_operand_class_extern => {
+            if (ref_raw == -1) return is_nullable;
+        },
+        ir.cast_operand_class_i31 => {},
+        else => {
+            if (ref_raw == 0) return is_nullable;
+        },
     }
-
-    // Nulls first, each by its own class convention; a null answers
-    // the nullable flag whatever the target, as in the interpreter.
-    if (ref_raw == -1) return is_nullable;
-    if (ref_raw == 0 and !func_class and !extern_class) return is_nullable;
     if (ref_raw < 0) return false;
 
-    // GC classification of the operand: the type index of the
-    // struct or array object the raw names, or no object at all.
+    // GC classification of the operand, meaningful only for a heap
+    // raw: the type index of the struct or array object the raw
+    // names, or no object at all.
     var obj_type: ?u32 = null;
     var obj_is_array = false;
-    if (store.gc_heap.getStruct(@intCast(ref_raw))) |item| {
-        obj_type = item.type_idx;
-    } else |_| {
-        const seg: usize = @intCast(@divTrunc(ref_raw, 65536));
-        const ent: usize = @intCast(@mod(ref_raw, 65536));
-        if (seg < 1024) {
-            if (store.gc_heap.segments[seg]) |slice| {
-                if (slice[ent]) |git| {
-                    if (git.object == .array) {
-                        obj_type = git.object.array.type_idx;
-                        obj_is_array = true;
+    if (op_class == ir.cast_operand_class_heap) {
+        if (store.gc_heap.getStruct(@intCast(ref_raw))) |item| {
+            obj_type = item.type_idx;
+        } else |_| {
+            const seg: usize = @intCast(@divTrunc(ref_raw, 65536));
+            const ent: usize = @intCast(@mod(ref_raw, 65536));
+            if (seg < 1024) {
+                if (store.gc_heap.segments[seg]) |slice| {
+                    if (slice[ent]) |git| {
+                        if (git.object == .array) {
+                            obj_type = git.object.array.type_idx;
+                            obj_is_array = true;
+                        }
                     }
                 }
             }
@@ -89,38 +100,55 @@ pub fn jitCheckHeapCast(ctx: anytype, meta: u64, ref_raw: i64) bool {
 
     if (is_abstract) {
         switch (target_ht) {
-            // The hierarchy tops: any non-null value of the class
-            // matches, and 0 was already read as a value above.
-            0x70, 0x6F => return true,
+            // The hierarchy tops match a non-null value of their
+            // own class only.
+            0x70 => return op_class == ir.cast_operand_class_func,
+            0x6F => return op_class == ir.cast_operand_class_extern,
             // The bottoms have no non-null value.
             0x71, 0x72, 0x73, 0x74 => return false,
-            0x69 => return ref_raw == exception_ref_raw,
+            // The exception value: a heap raw equal to the
+            // sentinel, with no GC object at that id (an object
+            // there is the object, not an exception).
+            0x69 => return op_class == ir.cast_operand_class_heap and
+                obj_type == null and ref_raw == exception_ref_raw,
             // A continuation is a host pointer, never a GC object.
-            0x68 => return obj_type == null,
-            // An i31 is its own raw value; a GC object is not one.
-            0x6C => return obj_type == null and ref_raw <= std.math.maxInt(u31),
+            0x68 => return op_class == ir.cast_operand_class_cont,
+            // An i31 matches its own class; a heap raw reads as an
+            // i31 value when it names no object (a slot of the any
+            // hierarchy can hold an i31 value). The sentinel 1 is
+            // not excluded here: under this target the raw reads
+            // as the i31 value 1, the target-decides half of the
+            // collision the header writes.
+            0x6C => return ref_raw <= std.math.maxInt(u31) and
+                (op_class == ir.cast_operand_class_i31 or
+                    (op_class == ir.cast_operand_class_heap and obj_type == null)),
             0x6B => return obj_type != null and !obj_is_array,
             0x6A => return obj_type != null and obj_is_array,
-            // any: a GC object, an i31, or a host anyref pointer;
-            // the exception sentinel is none of those.
-            0x6E => return obj_type != null or ref_raw != exception_ref_raw,
+            // any: a value of the any hierarchy - a GC object, an
+            // i31, or a host anyref pointer; the exception sentinel
+            // is none of those.
+            0x6E => return op_class == ir.cast_operand_class_i31 or
+                (op_class == ir.cast_operand_class_heap and
+                    (obj_type != null or ref_raw != exception_ref_raw)),
             // eq: a GC object or an i31.
-            0x6D => return obj_type != null or
-                (ref_raw != exception_ref_raw and ref_raw <= std.math.maxInt(u31)),
+            0x6D => return op_class == ir.cast_operand_class_i31 or
+                (op_class == ir.cast_operand_class_heap and
+                    (obj_type != null or
+                        (ref_raw != exception_ref_raw and ref_raw <= std.math.maxInt(u31)))),
             else => return false,
         }
     }
 
-    const instance = store.active_instance orelse
-        return obj_type != null and obj_type.? == target_ht;
-    if (func_class) {
-        // A funcref against a concrete function type, mirroring the
-        // interpreter: the function's declared type must be a
+    if (op_class == ir.cast_operand_class_func) {
+        // A funcref against a concrete function type, mirroring
+        // the interpreter: the function's declared type must be a
         // subtype of the target in the function's own module, or
         // the exact declared type across modules; a host function
         // must equal the target type.
+        const instance = store.active_instance orelse return false;
         if (target_ht >= instance.types.len) return false;
         const target_comp = instance.types[target_ht];
+        if (target_comp.def != .func) return false;
         const func_addr: u32 = @intCast(ref_raw);
         if (func_addr >= store.funcs.items.len) return false;
         return switch (store.funcs.items[func_addr]) {
@@ -145,6 +173,10 @@ pub fn jitCheckHeapCast(ctx: anytype, meta: u64, ref_raw: i64) bool {
             },
         };
     }
-    if (obj_type) |ot| return isGcTypeMatch(instance, ot, target_ht);
+    if (op_class == ir.cast_operand_class_heap) {
+        const instance = store.active_instance orelse
+            return obj_type != null and obj_type.? == target_ht;
+        if (obj_type) |ot| return isGcTypeMatch(instance, ot, target_ht);
+    }
     return false;
 }

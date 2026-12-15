@@ -116,10 +116,13 @@ test "i31 values through the optimizing path" {
     try expectValue(gpa, &m2, 2, &.{7}, "t_eq(7)", 1);
     try expectValue(gpa, &m2, 3, &.{7}, "t_any(7)", 1);
     try expectValue(gpa, &m2, 4, &.{7}, "t_struct(7)", 0);
-    // Raw 0 reads as the i31 null in the raw encoding (the i31
-    // value 0 is indistinguishable from it there), so the non-null
-    // target answers 0 and the nullable target answers 1.
-    try expectValue(gpa, &m2, 0, &.{0}, "t_i31(0)", 0);
+    // The operand is statically an i31ref, so its class travels
+    // in the meta and raw 0 is the value 0: it matches the i31
+    // targets like any other i31 value. (Before the operand class
+    // traveled, raw 0 was read as the i31 null here and the
+    // non-null target answered 0; that reading survives only for
+    // heap-class operands, whose raw 0 is the heap null.)
+    try expectValue(gpa, &m2, 0, &.{0}, "t_i31(0)", 1);
     try expectValue(gpa, &m2, 1, &.{0}, "t_i31_null(0)", 1);
 }
 
@@ -226,6 +229,24 @@ fn metaConcrete(idx: u32, nullable: bool) u64 {
     return @as(u64, idx) | (if (nullable) @as(u64, 1) << 32 else 0);
 }
 
+// The operand class field of the meta (bits 34..36), packed by
+// the CFG from the operand's defining instruction since the
+// operand-class unit; the direct calls below state the class of
+// the raw they pass, as a compiled site packs it. Calls without
+// a class carry the heap class.
+const class_i31: u64 = 1 << 34;
+const class_func: u64 = 2 << 34;
+const class_extern: u64 = 3 << 34;
+const class_cont: u64 = 4 << 34;
+
+fn metaAbstractClass(byte: u8, nullable: bool, op_class: u64) u64 {
+    return metaAbstract(byte, nullable) | op_class;
+}
+
+fn metaConcreteClass(idx: u32, nullable: bool, op_class: u64) u64 {
+    return metaConcrete(idx, nullable) | op_class;
+}
+
 test "direct helper: GC objects, exn sentinel, i31, cont pointer" {
     const gpa = std.testing.allocator;
     var dec = zygos.decoder.Decoder.init(&md);
@@ -264,14 +285,15 @@ test "direct helper: GC objects, exn sentinel, i31, cont pointer" {
     try std.testing.expectEqual(0, helper(&ctx, metaAbstract(0x69, false), s));
     try std.testing.expectEqual(0, helper(&ctx, metaAbstract(0x68, false), s));
     // Funcref raw 0 / -1 and the concrete function types of md
-    // (f0 is type 2, f1 is type 3, at store addresses 0 and 1).
-    try std.testing.expectEqual(1, helper(&ctx, metaAbstract(0x70, false), 0));
-    try std.testing.expectEqual(1, helper(&ctx, metaAbstract(0x70, true), -1));
-    try std.testing.expectEqual(0, helper(&ctx, metaAbstract(0x70, false), -1));
-    try std.testing.expectEqual(1, helper(&ctx, metaConcrete(2, false), 0));
-    try std.testing.expectEqual(0, helper(&ctx, metaConcrete(3, false), 0));
-    try std.testing.expectEqual(1, helper(&ctx, metaConcrete(3, false), 1));
-    try std.testing.expectEqual(1, helper(&ctx, metaConcrete(2, true), -1));
+    // (f0 is type 2, f1 is type 3, at store addresses 0 and 1);
+    // the calls carry the func class, as a compiled site packs it.
+    try std.testing.expectEqual(1, helper(&ctx, metaAbstractClass(0x70, false, class_func), 0));
+    try std.testing.expectEqual(1, helper(&ctx, metaAbstractClass(0x70, true, class_func), -1));
+    try std.testing.expectEqual(0, helper(&ctx, metaAbstractClass(0x70, false, class_func), -1));
+    try std.testing.expectEqual(1, helper(&ctx, metaConcreteClass(2, false, class_func), 0));
+    try std.testing.expectEqual(0, helper(&ctx, metaConcreteClass(3, false, class_func), 0));
+    try std.testing.expectEqual(1, helper(&ctx, metaConcreteClass(3, false, class_func), 1));
+    try std.testing.expectEqual(1, helper(&ctx, metaConcreteClass(2, true, class_func), -1));
 }
 
 test "direct helper: empty store (sentinel, i31, cont, host pointer)" {
@@ -289,32 +311,37 @@ test "direct helper: empty store (sentinel, i31, cont, host pointer)" {
     var ctx = jit.JitContext{ .store = &store };
     const helper = jit.runtime_helpers.jit_gc_ref_test;
 
-    // The exception sentinel, with no GC object at id 1. Under the
-    // i31 target the same raw reads as the i31 value 1: the target
-    // decides the reading, as the interpreter's tags do.
+    // The exception sentinel, with no GC object at id 1. These
+    // calls carry the heap class: under the i31 target the same
+    // raw reads as the i31 value 1 - the one raw the heap class
+    // cannot separate, settled by the target as the cast_check
+    // header writes. An operand statically known to be an i31
+    // carries the i31 class instead and reads exactly (the
+    // calls further below).
     try std.testing.expectEqual(1, helper(&ctx, metaAbstract(0x69, false), 1));
     try std.testing.expectEqual(0, helper(&ctx, metaAbstract(0x6E, false), 1));
     try std.testing.expectEqual(0, helper(&ctx, metaAbstract(0x6D, false), 1));
     try std.testing.expectEqual(1, helper(&ctx, metaAbstract(0x6C, false), 1));
-    // An i31 value is its own raw.
-    try std.testing.expectEqual(1, helper(&ctx, metaAbstract(0x6C, false), 1000));
-    try std.testing.expectEqual(1, helper(&ctx, metaAbstract(0x6D, false), 1000));
-    try std.testing.expectEqual(1, helper(&ctx, metaAbstract(0x6E, false), 1000));
-    try std.testing.expectEqual(0, helper(&ctx, metaAbstract(0x6B, false), 1000));
-    try std.testing.expectEqual(0, helper(&ctx, metaAbstract(0x69, false), 1000));
-    // A continuation is a host pointer, never a GC object; a host
-    // anyref pointer matches any but not eq.
+    // An i31 value is its own raw, and carries the i31 class.
+    try std.testing.expectEqual(1, helper(&ctx, metaAbstractClass(0x6C, false, class_i31), 1000));
+    try std.testing.expectEqual(1, helper(&ctx, metaAbstractClass(0x6D, false, class_i31), 1000));
+    try std.testing.expectEqual(1, helper(&ctx, metaAbstractClass(0x6E, false, class_i31), 1000));
+    try std.testing.expectEqual(0, helper(&ctx, metaAbstractClass(0x6B, false, class_i31), 1000));
+    try std.testing.expectEqual(0, helper(&ctx, metaAbstractClass(0x69, false, class_i31), 1000));
+    // A continuation is a host pointer, never a GC object; the
+    // same pointer carried as a host anyref (heap class) matches
+    // any but not eq.
     var dummy: u8 = 0;
     const host_ptr: i64 = @intCast(@intFromPtr(&dummy));
-    try std.testing.expectEqual(1, helper(&ctx, metaAbstract(0x68, false), host_ptr));
+    try std.testing.expectEqual(1, helper(&ctx, metaAbstractClass(0x68, false, class_cont), host_ptr));
     try std.testing.expectEqual(1, helper(&ctx, metaAbstract(0x6E, false), host_ptr));
     try std.testing.expectEqual(0, helper(&ctx, metaAbstract(0x6D, false), host_ptr));
-    try std.testing.expectEqual(0, helper(&ctx, metaAbstract(0x68, false), 0));
-    try std.testing.expectEqual(1, helper(&ctx, metaAbstract(0x68, true), 0));
+    try std.testing.expectEqual(0, helper(&ctx, metaAbstractClass(0x68, false, class_cont), 0));
+    try std.testing.expectEqual(1, helper(&ctx, metaAbstractClass(0x68, true, class_cont), 0));
     // Externref null and id 0.
-    try std.testing.expectEqual(1, helper(&ctx, metaAbstract(0x6F, true), -1));
-    try std.testing.expectEqual(1, helper(&ctx, metaAbstract(0x6F, false), 0));
-    try std.testing.expectEqual(0, helper(&ctx, metaAbstract(0x72, false), 0));
+    try std.testing.expectEqual(1, helper(&ctx, metaAbstractClass(0x6F, true, class_extern), -1));
+    try std.testing.expectEqual(1, helper(&ctx, metaAbstractClass(0x6F, false, class_extern), 0));
+    try std.testing.expectEqual(0, helper(&ctx, metaAbstractClass(0x72, false, class_extern), 0));
 }
 
 // ------------------------------------------------------------------

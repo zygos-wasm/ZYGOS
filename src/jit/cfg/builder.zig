@@ -131,7 +131,7 @@ pub fn buildCfgWithOsr(
                 if (!ok) return error.UnexpectedEOF;
             },
             0xFB, 0xFC, 0xFD, 0xFE => {
-                try loops.emitPrefixOp(&cfg, current_block, &vstack, &dec, byte);
+                try loops.emitPrefixOp(&cfg, current_block, &vstack, &dec, byte, func_type, code);
             },
             0x1A => { // drop
                 if (vstack.items.len > 0) {

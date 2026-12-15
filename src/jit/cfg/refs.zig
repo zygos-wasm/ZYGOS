@@ -38,6 +38,7 @@ const Decoder = decoder_pkg.Decoder;
 const ControlFlowGraph = ir.ControlFlowGraph;
 const ArrayList = ir.ArrayList;
 const ControlEntry = blocks.ControlEntry;
+const IrOtherTag = @import("../selector/mach.zig").IrOtherTag;
 
 /// The null data of one reference class: the raw a ref.null of the
 /// class pushes, and the raw the null tests compare against. The two
@@ -208,6 +209,28 @@ fn classifyRef(cfg: *const ControlFlowGraph, func_type: FuncType, code: FuncBody
     return null;
 }
 
+/// The static class of a ref_test / ref_cast operand, for the
+/// operand-class field of the instruction's extra word (the
+/// ir.cast_operand_class_* values). Recovered with the same
+/// classification the null tests use; a producer it cannot
+/// classify yields null and the caller makes the opcode
+/// unsupported, as the null family does. The heap class groups
+/// the any-hierarchy kinds (anyref, eqref, structref, arrayref):
+/// their raws share the GC object id form, and the helper
+/// separates the values inside the class by the object lookup
+/// and the raw readings written in cast_check.zig.
+pub fn castOperandClass(cfg: *const ControlFlowGraph, func_type: FuncType, code: FuncBody, vreg: u16) ?u64 {
+    const kind = classifyRef(cfg, func_type, code, vreg, 0) orelse return null;
+    return switch (kind.val_type) {
+        .funcref => ir.cast_operand_class_func,
+        .externref => ir.cast_operand_class_extern,
+        .i31ref => ir.cast_operand_class_i31,
+        .contref => ir.cast_operand_class_cont,
+        .anyref, .eqref, .structref, .arrayref => ir.cast_operand_class_heap,
+        else => null,
+    };
+}
+
 fn classifyDef(cfg: *const ControlFlowGraph, func_type: FuncType, code: FuncBody, ins: *const ir.IrInstr, depth: u8) ?RefKind {
     switch (ins.op) {
         .ref_null => {
@@ -286,6 +309,13 @@ fn classifyDef(cfg: *const ControlFlowGraph, func_type: FuncType, code: FuncBody
             const def = mod.types[type_idx].def;
             if (def != .array) return null;
             return kindOfValType(storageToValType(def.array.element.storage));
+        },
+        .other => {
+            // cont.new lowers to a tagged .other (emitWasmFxOp in
+            // loops.zig); the value it defines is a contref. Every
+            // other tagged .other stays unclassified.
+            if (ins.alignment == IrOtherTag.wasmfx_cont_new) return kindOfValType(.contref);
+            return null;
         },
         else => return null,
     }

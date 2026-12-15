@@ -5,6 +5,7 @@ const gc_sp = @import("../gc_statepoints.zig");
 const runtime_helpers = @import("../runtime_helpers.zig");
 const enc_mod = @import("encoder.zig");
 const emit_fp = @import("emit_fp_simd.zig");
+const emit_gc_cast = @import("emit_gc_cast.zig");
 const emit_call_ref_pic = @import("emit_call_ref_pic.zig");
 const unwind = @import("../unwind.zig");
 
@@ -26,13 +27,13 @@ const RV_T5: u5 = 30;
 const RV_T6: u5 = 31;
 const RV_SP = enc_mod.RV_SP;
 
-fn patchBranchWord(e: *RiscV64Encoder, patch_pos: usize, funct3: u3, rs1: u5, rs2: u5) void {
+pub fn patchBranchWord(e: *RiscV64Encoder, patch_pos: usize, funct3: u3, rs1: u5, rs2: u5) void {
     const delta: i64 = @as(i64, @intCast(e.code.items.len)) - @as(i64, @intCast(patch_pos));
     const w = RiscV64Encoder.encodeB(0x63, funct3, rs1, rs2, @intCast(delta));
     std.mem.writeInt(u32, e.code.items[patch_pos..][0..4], w, .little);
 }
 
-fn patchJumpWord(e: *RiscV64Encoder, patch_pos: usize) void {
+pub fn patchJumpWord(e: *RiscV64Encoder, patch_pos: usize) void {
     const diff: i64 = @as(i64, @intCast(e.code.items.len)) - @as(i64, @intCast(patch_pos));
     const uimm: u32 = @bitCast(@as(i32, @intCast(diff)));
     const w: u32 = (((uimm >> 20) & 1) << 31) |
@@ -150,7 +151,7 @@ fn moveRawArgReg(e: *RiscV64Encoder, dst: u5, raw_src: u8) !void {
     }
 }
 
-fn loadHelperArgRaw(e: *RiscV64Encoder, dst: u5, raw_src: u8) !void {
+pub fn loadHelperArgRaw(e: *RiscV64Encoder, dst: u5, raw_src: u8) !void {
     if (emit_fp.isFpReg(raw_src)) {
         try emit_fp.emitFmvFromFp(e, dst, emit_fp.fp5(raw_src), true);
     } else {
@@ -661,139 +662,8 @@ pub fn encodeRiscV64GcEh(e: *RiscV64Encoder, instr: MachInstr) !bool {
             patchJumpWord(e, p_done);
             return true;
         },
-        .gc_ref_test_helper => {
-            const meta: u64 = @bitCast(instr.imm);
-            const target_ht: u32 = @truncate(meta);
-            const is_nullable = ((meta >> 32) & 1) != 0;
-            const target_is_abstract = ((meta >> 33) & 1) != 0;
-            // Which targets the inline path may answer. The func and
-            // extern hierarchies read raw 0 as a value (their null
-            // is -1), so they bypass the heap-shaped header entirely
-            // and go to the helper whole. The marked classes the
-            // segment walk cannot see (cont, exn, i31, and the
-            // bottoms) keep the null header and then go to the
-            // helper as well. Only marked any/eq/struct/array and
-            // concrete indexes are classified inline, and only
-            // under the abstract mark: an unmarked word is a
-            // concrete index even when its value equals an abstract
-            // byte.
-            const helper_class = target_is_abstract and
-                (target_ht == 0x70 or target_ht == 0x73 or target_ht == 0x6F or target_ht == 0x72);
-            const slow_class = target_is_abstract and
-                (target_ht == 0x68 or target_ht == 0x69 or target_ht == 0x6C or
-                    target_ht == 0x71 or target_ht == 0x74);
-            try e.emitAddi(RV_T0, emit_fp.reg5(instr.rn), 0);
-            const p_neg = e.code.items.len;
-            try e.emitWord(0); // blt t0, x0, slow (the helper owns the negative raws)
-            var p_to_slow: ?usize = null;
-            var p_null_done: ?usize = null;
-            var p_hit_write: ?usize = null;
-            var p_big: ?usize = null;
-            var p_null_segs: ?usize = null;
-            var p_null_seg0: ?usize = null;
-            var p_unk_kind: ?usize = null;
-            var p_null_item: ?usize = null;
-            var p_subtype_fallback: ?usize = null;
-            if (helper_class) {
-                p_to_slow = e.code.items.len;
-                try e.emitWord(0); // jal x0, slow
-            } else {
-                const p_nonzero = e.code.items.len;
-                try e.emitWord(0); // bne t0, x0, not_null
-                try e.emitAddi(RV_T2, 0, if (is_nullable) 1 else 0);
-                p_null_done = e.code.items.len;
-                try e.emitWord(0); // jal x0, write_res
-                patchBranchWord(e, p_nonzero, 1, RV_T0, 0);
-                if (slow_class) {
-                    p_to_slow = e.code.items.len;
-                    try e.emitWord(0); // jal x0, slow
-                } else {
-                    try e.emitLoadImm(RV_T1, 65536);
-                    p_big = e.code.items.len;
-                    try e.emitWord(0); // bgeu t0, t1, slow
-                    try e.emitLoadSignedOffset(RV_T1, RV_FP, instr.mem_offset, RV_T2, 3);
-                    const segs_off: i64 = @intCast(@offsetOf(jit.JitContext, "gc_segments_ptr"));
-                    try e.emitLoadSignedOffset(RV_T1, RV_T1, segs_off, RV_T2, 3);
-                    p_null_segs = e.code.items.len;
-                    try e.emitWord(0);
-                    try e.emitLoadSignedOffset(RV_T1, RV_T1, 0, RV_T2, 3);
-                    p_null_seg0 = e.code.items.len;
-                    try e.emitWord(0);
-                    try e.emitSlli(RV_T0, RV_T0, 3);
-                    try e.emitAdd(RV_T0, RV_T1, RV_T0);
-                    try e.emitLoadSignedOffset(RV_T1, RV_T0, 0, RV_T2, 3); // item
-                    p_null_item = e.code.items.len;
-                    try e.emitWord(0);
-                    const kind_off: i64 = @intCast(@offsetOf(gc_mod.HeapItem, "fast_kind"));
-                    try e.emitLoadSignedOffset(RV_T0, RV_T1, kind_off, RV_T2, 4); // lbu fast_kind
-                    p_unk_kind = e.code.items.len;
-                    try e.emitWord(0); // beq t0, x0, slow
-
-                    if (target_is_abstract and (target_ht == 0x6E or target_ht == 0x6D)) {
-                        try e.emitAddi(RV_T2, 0, 1);
-                    } else if (target_is_abstract and (target_ht == 0x6B or target_ht == 0x6A)) {
-                        const want_kind: i64 = if (target_ht == 0x6B) 1 else 2;
-                        try e.emitAddi(RV_T2, RV_T0, @bitCast(@as(i12, @intCast(-want_kind))));
-                        // sltiu rd, rs1, 1 -> (rs1 == 0) ? 1 : 0
-                        try e.emitI(0x13, RV_T2, 3, RV_T2, 1);
-                    } else {
-                        const tid_off: i64 = @intCast(@offsetOf(gc_mod.HeapItem, "fast_type_idx"));
-                        try e.emitLoadSignedOffset(RV_T0, RV_T1, tid_off, RV_T2, 6); // lwu fast_type_idx
-                        try e.emitLoadImm(RV_T1, @intCast(target_ht));
-                        p_subtype_fallback = e.code.items.len;
-                        try e.emitWord(0); // bne t0, t1, slow (verify WasmGC subtype hierarchy)
-                        try e.emitAddi(RV_T2, 0, 1);
-                    }
-                }
-                p_hit_write = e.code.items.len;
-                try e.emitWord(0); // jal x0, write_res
-                if (p_null_item) |p_ni| {
-                    patchBranchWord(e, p_ni, 0, RV_T1, 0);
-                    try e.emitAddi(RV_T2, 0, 0);
-                }
-            }
-            // write_res
-            if (p_null_done) |p_nd| patchJumpWord(e, p_nd);
-            if (p_hit_write) |p_hw| patchJumpWord(e, p_hw);
-            if (!helper_class) {
-                if (emit_fp.isFpReg(instr.rd)) {
-                    try emit_fp.emitFmvToFp(e, emit_fp.fp5(instr.rd), RV_T2, true);
-                } else {
-                    try e.emitAddi(emit_fp.reg5(instr.rd), RV_T2, 0);
-                }
-            }
-            const p_done = e.code.items.len;
-            try e.emitWord(0); // jal x0, done
-
-            // slow path: the helper classifies
-            patchBranchWord(e, p_neg, 4, RV_T0, 0); // blt t0, x0
-            if (p_to_slow) |p_ts| patchJumpWord(e, p_ts);
-            if (p_big) |p_b| patchBranchWord(e, p_b, 7, RV_T0, RV_T1); // bgeu
-            if (p_null_segs) |p_ns| patchBranchWord(e, p_ns, 0, RV_T1, 0);
-            if (p_null_seg0) |p_ns0| patchBranchWord(e, p_ns0, 0, RV_T1, 0);
-            if (p_unk_kind) |p_uk| patchBranchWord(e, p_uk, 0, RV_T0, 0);
-            if (p_subtype_fallback) |p_sub| patchBranchWord(e, p_sub, 1, RV_T0, RV_T1);
-            try emit_fp.emitSaveCallerRegs(e);
-            try e.emitLoadSignedOffset(RV_A0, RV_FP, instr.mem_offset, RV_T0, 3);
-            try e.emitLoadImm(RV_A1, instr.imm);
-            try loadHelperArgRaw(e, RV_A2, instr.rn);
-            try emit_fp.emitCallFn(e, @intFromPtr(&jit.jit_gc_ref_test));
-            try emit_fp.emitRestoreCallerRegs(e, instr.rd);
-            patchJumpWord(e, p_done);
-            return true;
-        },
-        .gc_ref_cast_helper => {
-            try emit_fp.emitSaveCallerRegs(e);
-            try e.emitLoadSignedOffset(RV_A0, RV_FP, instr.mem_offset, RV_T0, 3);
-            try e.emitLoadImm(RV_A1, instr.imm);
-            try loadHelperArgRaw(e, RV_A2, instr.rn);
-            const fn_addr: usize = if (instr.kind == .gc_ref_test_helper)
-                @intFromPtr(&jit.jit_gc_ref_test)
-            else
-                @intFromPtr(&jit.jit_gc_ref_cast);
-            try emit_fp.emitCallFn(e, fn_addr);
-            try emit_fp.emitRestoreCallerRegs(e, instr.rd);
-            return true;
+        .gc_ref_test_helper, .gc_ref_cast_helper => {
+            return emit_gc_cast.encodeRiscV64GcRefTestCast(e, instr);
         },
         else => return false,
     }
