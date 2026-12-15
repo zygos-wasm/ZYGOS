@@ -6,6 +6,7 @@ const errors = @import("../errors.zig");
 const decoder_mod = @import("../decoder.zig");
 const val_types = @import("types.zig");
 const module_validator = @import("module_validator.zig");
+const cast_target = @import("cast_target.zig");
 
 const ValType = types.ValType;
 const WasmError = errors.WasmError;
@@ -588,37 +589,16 @@ pub fn validateGcMiscOpcode(
                     try val.popExpected(type_stack, current_frame, .arrayref);
                 },
                 0x20, 0x21 => { // ref.test, ref.test null
-                    switch (try readCastTarget(dec)) {
-                        .concrete => |type_idx| {
-                            if (type_idx >= val.module.types.len) return error.ValidationError;
-                        },
-                        .abstract_type => {},
-                    }
-                    if (!(current_frame.unreachable_state and type_stack.items.len == current_frame.stack_size_at_start)) {
-                        const val_type = try val.popType(type_stack, current_frame);
-                        if (!val_type.isRef()) return error.TypeMismatch;
-                    }
+                    const target = try cast_target.readCastTarget(dec);
+                    const resolved = try cast_target.resolveCastTarget(val.module.types, target, sub_op == 0x21);
+                    try cast_target.checkCastOperand(val, type_stack, current_frame, resolved);
                     try type_stack.append(val.allocator, .i32);
                 },
                 0x22, 0x23 => { // ref.cast, ref.cast null
-                    const resolved_vt: types.ValType = switch (try readCastTarget(dec)) {
-                        .concrete => |type_idx| blk: {
-                            if (type_idx >= val.module.types.len) return error.ValidationError;
-                            break :blk switch (val.module.types[type_idx].def) {
-                                .struct_type => .structref,
-                                .array => .arrayref,
-                                .func => .funcref,
-                            };
-                        },
-                        .abstract_type => |rt| rt.toValType(),
-                    };
-                    if (current_frame.unreachable_state and type_stack.items.len == current_frame.stack_size_at_start) {
-                        try type_stack.append(val.allocator, resolved_vt);
-                    } else {
-                        const val_type = try val.popType(type_stack, current_frame);
-                        if (!val_type.isRef()) return error.TypeMismatch;
-                        try type_stack.append(val.allocator, resolved_vt);
-                    }
+                    const target = try cast_target.readCastTarget(dec);
+                    const resolved = try cast_target.resolveCastTarget(val.module.types, target, sub_op == 0x23);
+                    try cast_target.checkCastOperand(val, type_stack, current_frame, resolved);
+                    try val.pushTypeEx(type_stack, resolved.result_type, resolved.result_meta, false);
                 },
                 0x24, 0x25 => { // br_on_cast, br_on_cast_fail
                     const cast_flags = try dec.readByte();
@@ -685,27 +665,6 @@ pub fn validateGcMiscOpcode(
     }
 
     return true;
-}
-
-const CastTarget = union(enum) {
-    concrete: u32,
-    abstract_type: types.RefType,
-};
-
-/// Reads the heap type target of a ref.test or ref.cast instruction.
-/// In the binary format a heap type is an s33: a non-negative value is
-/// a concrete type index, and a negative value encodes an abstract
-/// heap type in its low seven bits (the same normalization the
-/// interpreter and the JIT apply in decodeCastHeapType). A negative
-/// value below -0x40 cannot encode an abstract heap type, and an
-/// abstract byte outside the known set is not a heap type at all.
-fn readCastTarget(dec: *Decoder) WasmError!CastTarget {
-    const ht = try dec.readVarInt(i32);
-    if (ht >= 0) return .{ .concrete = @intCast(ht) };
-    if (ht < -0x40) return error.ValidationError;
-    const byte: u8 = @intCast(@as(u32, @bitCast(ht)) & 0x7F);
-    const rt = types.RefType.fromByte(byte) catch return error.ValidationError;
-    return .{ .abstract_type = rt };
 }
 
 fn constExprHasRefFunc(expr: []const u8, target_idx: u32) bool {
