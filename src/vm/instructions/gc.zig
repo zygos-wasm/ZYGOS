@@ -237,7 +237,7 @@ pub fn executeGc(
                 self.store.gc_heap.writeBarrier(obj_id, target_id);
             }
         },
-        0x06, 0x07, 0x08, 0x10, 0x11, 0x12 => { // array.new, array.new_default, array.new_fixed
+        0x06, 0x07, 0x08 => { // array.new, array.new_default, array.new_fixed
             const type_idx = try dec.readVarUint(u32);
             if (type_idx >= current_frame.module_instance.types.len) return error.ValidationError;
             const a_type = switch (current_frame.module_instance.types[type_idx].def) {
@@ -247,9 +247,9 @@ pub fn executeGc(
 
             var len: usize = 0;
             var init_val: Value = .{ .i32 = 0 };
-            const is_new = (sub_op == 0x06 or sub_op == 0x10);
-            const is_default = (sub_op == 0x07 or sub_op == 0x11);
-            const is_fixed = (sub_op == 0x08 or sub_op == 0x12);
+            const is_new = (sub_op == 0x06);
+            const is_default = (sub_op == 0x07);
+            const is_fixed = (sub_op == 0x08);
 
             if (is_new) {
                 len = try popI32AsUsize(self);
@@ -370,7 +370,7 @@ pub fn executeGc(
             }
             try self.pushValue(Value{ .arrayref = @ptrFromInt(obj_id) });
         },
-        0x0B, 0x0C, 0x0D, 0x13, 0x14, 0x15 => { // array.get, array.get_s, array.get_u
+        0x0B, 0x0C, 0x0D => { // array.get, array.get_s, array.get_u
             const type_idx = try dec.readVarUint(u32);
             if (type_idx >= current_frame.module_instance.types.len) return error.ValidationError;
             const a_type = switch (current_frame.module_instance.types[type_idx].def) {
@@ -389,15 +389,15 @@ pub fn executeGc(
             if (idx >= elements.len) {
                 return error.MemoryOutOfBounds;
             }
-            const is_plain_get = (sub_op == 0x0B or sub_op == 0x13);
-            const is_signed_get = (sub_op == 0x0C or sub_op == 0x14);
+            const is_plain_get = (sub_op == 0x0B);
+            const is_signed_get = (sub_op == 0x0C);
             const res_val = if (is_plain_get)
                 elements[idx]
             else
                 extendFieldValue(a_type.element.storage, elements[idx], is_signed_get);
             try self.pushValue(res_val);
         },
-        0x0E, 0x16 => { // array.set
+        0x0E => { // array.set
             const type_idx = try dec.readVarUint(u32);
             if (type_idx >= current_frame.module_instance.types.len) return error.ValidationError;
             const a_type = switch (current_frame.module_instance.types[type_idx].def) {
@@ -422,7 +422,7 @@ pub fn executeGc(
                 self.store.gc_heap.writeBarrier(obj_id, target_id);
             }
         },
-        0x0F, 0x17 => { // array.len
+        0x0F => { // array.len
             const obj_val = try self.popValue();
             const obj_ptr = switch (obj_val) {
                 .arrayref => |r| r,
@@ -432,7 +432,7 @@ pub fn executeGc(
             const elements = self.store.gc_heap.getArray(obj_id) catch return error.NullPointerDereference;
             try self.pushValue(Value{ .i32 = @bitCast(@as(u32, @intCast(elements.len))) });
         },
-        0x18 => { // array.fill
+        0x10 => { // array.fill
             const type_idx = try dec.readVarUint(u32);
             if (type_idx >= current_frame.module_instance.types.len) return error.ValidationError;
             const a_type = switch (current_frame.module_instance.types[type_idx].def) {
@@ -458,7 +458,7 @@ pub fn executeGc(
                 }
             }
         },
-        0x19 => { // array.copy
+        0x11 => { // array.copy
             const dst_type_idx = try dec.readVarUint(u32);
             const src_type_idx = try dec.readVarUint(u32);
             if (dst_type_idx >= current_frame.module_instance.types.len or src_type_idx >= current_frame.module_instance.types.len) return error.ValidationError;
@@ -495,7 +495,7 @@ pub fn executeGc(
                 }
             }
         },
-        0x1A => { // array.init_data
+        0x12 => { // array.init_data
             const type_idx = try dec.readVarUint(u32);
             const data_idx = try dec.readVarUint(u32);
             if (type_idx >= current_frame.module_instance.types.len) return error.ValidationError;
@@ -530,7 +530,7 @@ pub fn executeGc(
                 }
             }
         },
-        0x1B => { // array.init_elem
+        0x13 => { // array.init_elem
             const type_idx = try dec.readVarUint(u32);
             const elem_idx = try dec.readVarUint(u32);
             if (type_idx >= current_frame.module_instance.types.len) return error.ValidationError;
@@ -570,22 +570,22 @@ pub fn executeGc(
                 }
             }
         },
-        0x20, 0x21 => { // ref.test, ref.test null
+        0x14, 0x15 => { // ref.test, ref.test null
             const rt = try dec.readVarInt(i32);
             const val = try self.popValue();
-            const matches = checkCast(self, val, castTarget(rt), sub_op == 0x21, current_frame);
+            const matches = checkCast(self, val, castTarget(rt), sub_op == 0x15, current_frame);
             try self.pushValue(Value{ .i32 = if (matches) 1 else 0 });
         },
-        0x22, 0x23 => { // ref.cast, ref.cast null
+        0x16, 0x17 => { // ref.cast, ref.cast null
             const rt = try dec.readVarInt(i32);
             const val = try self.popValue();
-            const matches = checkCast(self, val, castTarget(rt), sub_op == 0x23, current_frame);
+            const matches = checkCast(self, val, castTarget(rt), sub_op == 0x17, current_frame);
             if (!matches) {
                 return error.RuntimePanic;
             }
             try self.pushValue(val);
         },
-        0x24, 0x25 => { // br_on_cast, br_on_cast_fail
+        0x18, 0x19 => { // br_on_cast, br_on_cast_fail
             const cast_flags = try dec.readByte();
             const label_idx = try dec.readVarUint(u32);
             _ = try dec.readVarInt(i32); // rt1
@@ -594,7 +594,7 @@ pub fn executeGc(
             const val = try self.popValue();
             const target_nullable = (cast_flags & 0x02) != 0;
             const matches = checkCast(self, val, castTarget(rt2), target_nullable, current_frame);
-            const take_branch = if (sub_op == 0x24) matches else !matches;
+            const take_branch = if (sub_op == 0x18) matches else !matches;
             if (take_branch) {
                 const target_frame = self.control_frames.items[self.control_frames.items.len - 1 - label_idx];
                 const target = try resolveBranchTarget(target_frame, dec.data, jump_table);
@@ -627,7 +627,7 @@ pub fn executeGc(
                 try self.pushValue(val);
             }
         },
-        0x26 => { // any.convert_extern
+        0x1A => { // any.convert_extern
             const val = try self.popValue();
             const converted: Value = switch (val) {
                 .externref => |e| if (e) |id| Value{ .anyref = @ptrFromInt(@as(usize, id) +% 1) } else Value{ .anyref = null },
@@ -635,7 +635,7 @@ pub fn executeGc(
             };
             try self.pushValue(converted);
         },
-        0x27 => { // extern.convert_any
+        0x1B => { // extern.convert_any
             const val = try self.popValue();
             const converted: Value = switch (val) {
                 .anyref => |r| if (r) |ptr| Value{ .externref = @intCast(@intFromPtr(ptr) -% 1) } else Value{ .externref = null },

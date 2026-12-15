@@ -699,7 +699,7 @@ fn validateConstExprEx(
                         }
                         stack.append(allocator, .{ .vt = .structref, .meta = .{ .nullable = false, .kind = .concrete, .type_idx = type_idx } }) catch return error.OutOfMemory;
                     },
-                    0x06, 0x07, 0x08, 0x10, 0x11, 0x12 => { // array.new, array.new_default, array.new_fixed
+                    0x06, 0x07, 0x08 => { // array.new, array.new_default, array.new_fixed
                         const type_idx = try dec.readVarUint(u32);
                         if (type_idx >= mod.types.len) return error.ValidationError;
                         const a = switch (mod.types[type_idx].def) {
@@ -711,12 +711,12 @@ fn validateConstExprEx(
                             .val => |v| v,
                         };
                         const elem_meta = a.element.effectiveMeta();
-                        if (sub == 0x06 or sub == 0x10) {
+                        if (sub == 0x06) {
                             if (stack.items.len < 2) return error.TypeMismatch;
                             const len_vt = stack.pop().?;
                             const init_vt = stack.pop().?;
                             if (len_vt.vt != .i32 or !types.isValTypeSubtype(init_vt.vt, init_vt.meta, elem_vt, elem_meta, mod.types, mod.types)) return error.TypeMismatch;
-                        } else if (sub == 0x07 or sub == 0x11) {
+                        } else if (sub == 0x07) {
                             if (stack.items.len < 1) return error.TypeMismatch;
                             if (stack.pop().?.vt != .i32) return error.TypeMismatch;
                         } else {
@@ -731,14 +731,14 @@ fn validateConstExprEx(
                         }
                         stack.append(allocator, .{ .vt = .arrayref, .meta = .{ .nullable = false, .kind = .concrete, .type_idx = type_idx } }) catch return error.OutOfMemory;
                     },
-                    0x1A, 0x26 => { // any.convert_extern
+                    0x1A => { // any.convert_extern
                         if (stack.items.len < 1) return error.TypeMismatch;
                         const popped = stack.pop().?;
                         if (!types.isValTypeSubtype(popped.vt, popped.meta, .externref, types.RefMeta.fromValType(.externref), mod.types, mod.types)) return error.TypeMismatch;
                         const res_meta = types.RefMeta{ .nullable = types.RefMeta.resolve(popped.vt, popped.meta).nullable, .kind = .abs_any };
                         stack.append(allocator, .{ .vt = .anyref, .meta = res_meta }) catch return error.OutOfMemory;
                     },
-                    0x1B, 0x27 => { // extern.convert_any
+                    0x1B => { // extern.convert_any
                         if (stack.items.len < 1) return error.TypeMismatch;
                         const popped = stack.pop().?;
                         if (!types.isValTypeSubtype(popped.vt, popped.meta, .anyref, types.RefMeta.fromValType(.anyref), mod.types, mod.types)) return error.TypeMismatch;

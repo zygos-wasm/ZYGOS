@@ -484,14 +484,14 @@ pub fn readInitExprAlloc(dec: anytype, allocator: std.mem.Allocator) WasmError![
             0xFB => {
                 const sub_op = try readVarUint(dec, u32);
                 switch (sub_op) {
-                    0x00, 0x01, 0x06, 0x07, 0x10, 0x11 => {
+                    0x00, 0x01, 0x06, 0x07, 0x10 => {
                         _ = try readVarUint(dec, u32);
                     },
-                    0x08, 0x09, 0x0A, 0x12 => {
+                    0x08, 0x09, 0x0A, 0x11, 0x12, 0x13 => {
                         _ = try readVarUint(dec, u32);
                         _ = try readVarUint(dec, u32);
                     },
-                    0x1A, 0x1B, 0x1C, 0x26, 0x27, 0x28 => {},
+                    0x1A, 0x1B, 0x1C, 0x28 => {},
                     else => return error.MalformedSection,
                 }
             },

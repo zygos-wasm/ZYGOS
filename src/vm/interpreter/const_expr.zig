@@ -128,15 +128,15 @@ pub fn evaluateConstExprWithVisited(allocator: std.mem.Allocator, store: *Store,
                         stack_buf[stack_len] = Value{ .structref = @ptrFromInt(obj_id) };
                         stack_len += 1;
                     },
-                    0x06, 0x07, 0x08, 0x10, 0x11, 0x12 => {
+                    0x06, 0x07, 0x08 => {
                         const type_idx = try dec.readVarUint(u32);
                         if (type_idx >= instance.types.len) return error.ValidationError;
                         const a_type = switch (instance.types[type_idx].def) {
                             .array => |ar| ar,
                             else => return error.TypeMismatch,
                         };
-                        const is_new = (sub_op == 0x06 or sub_op == 0x10);
-                        const is_default = (sub_op == 0x07 or sub_op == 0x11);
+                        const is_new = (sub_op == 0x06);
+                        const is_default = (sub_op == 0x07);
                         if (is_new or is_default) {
                             if (stack_len < 1) return error.ValidationError;
                             stack_len -= 1;
@@ -201,7 +201,7 @@ pub fn evaluateConstExprWithVisited(allocator: std.mem.Allocator, store: *Store,
                         if (v != .i32) return error.TypeMismatch;
                         stack_buf[stack_len - 1] = Value{ .i31ref = @intCast(v.i32 & 0x7FFFFFFF) };
                     },
-                    0x26 => {
+                    0x1A => {
                         if (stack_len < 1) return error.ValidationError;
                         const v = stack_buf[stack_len - 1];
                         stack_buf[stack_len - 1] = switch (v) {
@@ -209,7 +209,7 @@ pub fn evaluateConstExprWithVisited(allocator: std.mem.Allocator, store: *Store,
                             else => v,
                         };
                     },
-                    0x27 => {
+                    0x1B => {
                         if (stack_len < 1) return error.ValidationError;
                         const v = stack_buf[stack_len - 1];
                         stack_buf[stack_len - 1] = switch (v) {

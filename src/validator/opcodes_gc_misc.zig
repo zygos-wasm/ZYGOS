@@ -409,7 +409,7 @@ pub fn validateGcMiscOpcode(
                     try val.popExpectedEx(type_stack, current_frame, val_type, field.effectiveMeta());
                     try val.popExpected(type_stack, current_frame, .structref);
                 },
-                0x06, 0x07, 0x08, 0x10, 0x11, 0x12 => { // array.new, array.new_default, array.new_fixed
+                0x06, 0x07, 0x08 => { // array.new, array.new_default, array.new_fixed
                     const type_idx = try dec.readVarUint(u32);
                     if (type_idx >= val.module.types.len) return error.ValidationError;
                     const a = switch (val.module.types[type_idx].def) {
@@ -421,12 +421,12 @@ pub fn validateGcMiscOpcode(
                         .val => |v| v,
                     };
                     const elem_meta = a.element.effectiveMeta();
-                    if (sub_op == 0x10 or sub_op == 0x06) {
+                    if (sub_op == 0x06) {
                         try val.popExpected(type_stack, current_frame, .i32);
                         try val.popExpectedEx(type_stack, current_frame, val_type, elem_meta);
-                    } else if (sub_op == 0x11 or sub_op == 0x07) {
+                    } else if (sub_op == 0x07) {
                         try val.popExpected(type_stack, current_frame, .i32);
-                    } else if (sub_op == 0x12 or sub_op == 0x08) {
+                    } else if (sub_op == 0x08) {
                         const size = try dec.readVarUint(u32);
                         var i: usize = size;
                         while (i > 0) {
@@ -469,7 +469,7 @@ pub fn validateGcMiscOpcode(
                     try val.popExpected(type_stack, current_frame, .i32);
                     try val.pushTypeEx(type_stack, .arrayref, .{ .nullable = false, .kind = .concrete, .type_idx = type_idx }, false);
                 },
-                0x0B, 0x0C, 0x0D, 0x13, 0x14, 0x15 => { // array.get, array.get_s, array.get_u
+                0x0B, 0x0C, 0x0D => { // array.get, array.get_s, array.get_u
                     const type_idx = try dec.readVarUint(u32);
                     if (type_idx >= val.module.types.len) return error.ValidationError;
                     const a = switch (val.module.types[type_idx].def) {
@@ -484,7 +484,7 @@ pub fn validateGcMiscOpcode(
                     try val.popExpected(type_stack, current_frame, .arrayref);
                     try val.pushTypeEx(type_stack, val_type, a.element.effectiveMeta(), false);
                 },
-                0x0E, 0x16 => { // array.set
+                0x0E => { // array.set
                     const type_idx = try dec.readVarUint(u32);
                     if (type_idx >= val.module.types.len) return error.ValidationError;
                     const a = switch (val.module.types[type_idx].def) {
@@ -500,11 +500,11 @@ pub fn validateGcMiscOpcode(
                     try val.popExpected(type_stack, current_frame, .i32);
                     try val.popExpected(type_stack, current_frame, .arrayref);
                 },
-                0x0F, 0x17 => { // array.len
+                0x0F => { // array.len
                     try val.popExpected(type_stack, current_frame, .arrayref);
                     try type_stack.append(val.allocator, .i32);
                 },
-                0x18 => { // array.fill
+                0x10 => { // array.fill
                     const type_idx = try dec.readVarUint(u32);
                     if (type_idx >= val.module.types.len) return error.ValidationError;
                     const a = switch (val.module.types[type_idx].def) {
@@ -521,7 +521,7 @@ pub fn validateGcMiscOpcode(
                     try val.popExpected(type_stack, current_frame, .i32);
                     try val.popExpected(type_stack, current_frame, .arrayref);
                 },
-                0x19 => { // array.copy
+                0x11 => { // array.copy
                     const dst_type_idx = try dec.readVarUint(u32);
                     const src_type_idx = try dec.readVarUint(u32);
                     if (dst_type_idx >= val.module.types.len or src_type_idx >= val.module.types.len) return error.ValidationError;
@@ -548,7 +548,7 @@ pub fn validateGcMiscOpcode(
                     try val.popExpected(type_stack, current_frame, .i32);
                     try val.popExpected(type_stack, current_frame, .arrayref);
                 },
-                0x1A => { // array.init_data
+                0x12 => { // array.init_data
                     if (val.module.data_count == null) return error.MalformedSection;
                     const type_idx = try dec.readVarUint(u32);
                     const data_idx = try dec.readVarUint(u32);
@@ -570,7 +570,7 @@ pub fn validateGcMiscOpcode(
                     try val.popExpected(type_stack, current_frame, .i32);
                     try val.popExpected(type_stack, current_frame, .arrayref);
                 },
-                0x1B => { // array.init_elem
+                0x13 => { // array.init_elem
                     const type_idx = try dec.readVarUint(u32);
                     const elem_idx = try dec.readVarUint(u32);
                     if (type_idx >= val.module.types.len or elem_idx >= val.module.elements.len) return error.ValidationError;
@@ -588,19 +588,19 @@ pub fn validateGcMiscOpcode(
                     try val.popExpected(type_stack, current_frame, .i32);
                     try val.popExpected(type_stack, current_frame, .arrayref);
                 },
-                0x20, 0x21 => { // ref.test, ref.test null
+                0x14, 0x15 => { // ref.test, ref.test null
                     const target = try cast_target.readCastTarget(dec);
-                    const resolved = try cast_target.resolveCastTarget(val.module.types, target, sub_op == 0x21);
+                    const resolved = try cast_target.resolveCastTarget(val.module.types, target, sub_op == 0x15);
                     try cast_target.checkCastOperand(val, type_stack, current_frame, resolved);
                     try type_stack.append(val.allocator, .i32);
                 },
-                0x22, 0x23 => { // ref.cast, ref.cast null
+                0x16, 0x17 => { // ref.cast, ref.cast null
                     const target = try cast_target.readCastTarget(dec);
-                    const resolved = try cast_target.resolveCastTarget(val.module.types, target, sub_op == 0x23);
+                    const resolved = try cast_target.resolveCastTarget(val.module.types, target, sub_op == 0x17);
                     try cast_target.checkCastOperand(val, type_stack, current_frame, resolved);
                     try val.pushTypeEx(type_stack, resolved.result_type, resolved.result_meta, false);
                 },
-                0x24, 0x25 => { // br_on_cast, br_on_cast_fail
+                0x18, 0x19 => { // br_on_cast, br_on_cast_fail
                     const cast_flags = try dec.readByte();
                     if (cast_flags > 3) return error.ValidationError;
                     const label_depth = try dec.readVarUint(u32);
@@ -637,16 +637,16 @@ pub fn validateGcMiscOpcode(
                         try val.pushTypeEx(type_stack, lt, lm, false);
                     }
                     if (sv.is_poly) {
-                        try val.pushTypeEx(type_stack, if (sub_op == 0x24) .anyref else rt2_vt, .{}, true);
+                        try val.pushTypeEx(type_stack, if (sub_op == 0x18) .anyref else rt2_vt, .{}, true);
                     } else {
-                        try val.pushTypeEx(type_stack, if (sub_op == 0x24) sv.val else rt2_vt, if (sub_op == 0x24) sv.meta else .{}, false);
+                        try val.pushTypeEx(type_stack, if (sub_op == 0x18) sv.val else rt2_vt, if (sub_op == 0x18) sv.meta else .{}, false);
                     }
                 },
-                0x26 => { // any.convert_extern
+                0x1A => { // any.convert_extern
                     try val.popExpected(type_stack, current_frame, .externref);
                     try type_stack.append(val.allocator, .anyref);
                 },
-                0x27 => { // extern.convert_any
+                0x1B => { // extern.convert_any
                     try val.popExpected(type_stack, current_frame, .anyref);
                     try type_stack.append(val.allocator, .externref);
                 },
@@ -693,8 +693,8 @@ fn constExprHasRefFunc(expr: []const u8, target_idx: u32) bool {
             0xFB => {
                 const sub_op = dec.readVarUint(u32) catch return false;
                 switch (sub_op) {
-                    0x00, 0x01, 0x06, 0x07, 0x10, 0x11 => _ = dec.readVarUint(u32) catch return false,
-                    0x08, 0x09, 0x0A, 0x12 => {
+                    0x00, 0x01, 0x06, 0x07, 0x10 => _ = dec.readVarUint(u32) catch return false,
+                    0x08, 0x09, 0x0A, 0x11, 0x12, 0x13 => {
                         _ = dec.readVarUint(u32) catch return false;
                         _ = dec.readVarUint(u32) catch return false;
                     },
