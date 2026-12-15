@@ -711,15 +711,21 @@ pub fn jit_ref_as_non_null(ctx: *JitContext, raw: i64, sentinel: i64) callconv(.
 }
 
 fn jitCheckHeapCast(ctx: *JitContext, meta: u64, ref_raw: i64) bool {
+    // The meta word packs the CFG target word: the nullable flag at
+    // bit 32 and the abstract mark at bit 33 (see
+    // ir.cast_target_abstract_mark). The abstract shortcuts below
+    // apply only to a marked target; an unmarked word is a concrete
+    // type index even when its value equals an abstract byte.
     const target_ht: u32 = @truncate(meta);
-    const is_nullable = (meta >> 32) != 0;
+    const is_nullable = ((meta >> 32) & 1) != 0;
+    const target_is_abstract = ((meta >> 33) & 1) != 0;
     if (ref_raw == 0) return is_nullable;
-    if (target_ht == 0x71 or target_ht == 0x72 or target_ht == 0x73) return false;
+    if (target_is_abstract and (target_ht == 0x71 or target_ht == 0x72 or target_ht == 0x73 or target_ht == 0x74)) return false;
     if (ref_raw < 0) return false;
     const obj_id: usize = @intCast(ref_raw);
     const store = ctx.store;
     if (store.gc_heap.getStruct(obj_id)) |s| {
-        if (target_ht == 0x6E or target_ht == 0x6D or target_ht == 0x6B) return true;
+        if (target_is_abstract and (target_ht == 0x6E or target_ht == 0x6D or target_ht == 0x6B)) return true;
         if (store.active_instance) |inst| {
             return isGcTypeMatch(inst, s.type_idx, target_ht);
         }
@@ -731,7 +737,7 @@ fn jitCheckHeapCast(ctx: *JitContext, meta: u64, ref_raw: i64) bool {
         if (store.gc_heap.segments[seg]) |slice| {
             if (slice[ent]) |item| {
                 if (item.object == .array) {
-                    if (target_ht == 0x6E or target_ht == 0x6D or target_ht == 0x6A) return true;
+                    if (target_is_abstract and (target_ht == 0x6E or target_ht == 0x6D or target_ht == 0x6A)) return true;
                     if (store.active_instance) |inst| {
                         return isGcTypeMatch(inst, item.object.array.type_idx, target_ht);
                     }

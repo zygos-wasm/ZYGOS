@@ -36,11 +36,14 @@ fn popReverseExtraArgs(cfg: *ControlFlowGraph, vstack: *ArrayList(u16), count: u
     return .{ .start = start, .len = @intCast(n) };
 }
 
-fn decodeCastHeapType(rt: i32) u32 {
+fn decodeCastHeapType(rt: i32) u64 {
     if (rt < 0 and rt >= -0x40) {
-        return @intCast(@as(u32, @bitCast(rt)) & 0x7F);
+        // Abstract heap type: keep the byte and mark it, so the
+        // target stays distinct from the concrete index of the
+        // same numeric value downstream.
+        return ir.cast_target_abstract_mark | @as(u64, @as(u32, @bitCast(rt)) & 0x7F);
     }
-    return @bitCast(rt);
+    return @as(u64, @as(u32, @bitCast(rt)));
 }
 
 fn storageToValType(st: types.StorageType) types.ValType {

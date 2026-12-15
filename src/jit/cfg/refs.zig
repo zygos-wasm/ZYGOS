@@ -75,6 +75,13 @@ fn kindOfAbstractByte(byte: u32) ?RefKind {
         0x6A => .arrayref,
         0x69 => .anyref,
         0x68 => .contref,
+        // The bottom heap types classify with the class of their own
+        // hierarchy, like 0x69 above: none with any, noextern with
+        // extern, nofunc with func, noexn with any (the exn class).
+        0x71 => .anyref,
+        0x72 => .externref,
+        0x73 => .funcref,
+        0x74 => .anyref,
         else => return null,
     };
     return kindOfValType(vt);
@@ -226,15 +233,18 @@ fn classifyDef(cfg: *const ControlFlowGraph, func_type: FuncType, code: FuncBody
             return k1;
         },
         .ref_cast => {
-            // extra holds the cast target in the loops.zig encoding:
-            // an abstract heap-type byte or a module type index.
-            const word: u32 = @truncate(ins.extra);
-            if (cfg.module) |mod| {
-                if (word < mod.types.len) return kindOfTypeIndex(cfg, word);
-            }
-            if (word <= 0xFF) return kindOfAbstractByte(word);
-            return null;
+            // extra holds the cast target word (see ir.castTargetOf):
+            // abstract targets carry the mark, so the two readings of
+            // the same numeric value stay distinct.
+            return switch (ir.castTargetOf(ins.extra)) {
+                .abstract => |byte| kindOfAbstractByte(byte),
+                .concrete => |idx| kindOfTypeIndex(cfg, idx),
+            };
         },
+        // A ref_test result is an i32, not a reference: there is no
+        // class to recover from it, so classification declines here
+        // by design rather than by omission.
+        .ref_test => return null,
         .load_local => {
             return switch (ins.src1) {
                 .local => |idx| kindOfValType(localValType(func_type, code, idx)),
@@ -561,20 +571,17 @@ fn eqClassOfDef(cfg: *const ControlFlowGraph, func_type: FuncType, code: FuncBod
             return .ambiguous;
         },
         .ref_cast => {
-            // Same target encoding as classifyDef.
-            const word: u32 = @truncate(ins.extra);
-            if (cfg.module) |mod| {
-                if (word < mod.types.len) {
-                    const kind = kindOfTypeIndex(cfg, word) orelse return null;
-                    return eqClassOfDeclared(kind.val_type);
-                }
-            }
-            if (word <= 0xFF) {
-                const kind = kindOfAbstractByte(word) orelse return null;
-                return eqClassOfDeclared(kind.val_type);
-            }
-            return null;
+            // Same marked target word as classifyDef.
+            const kind = switch (ir.castTargetOf(ins.extra)) {
+                .abstract => |byte| kindOfAbstractByte(byte) orelse return null,
+                .concrete => |idx| kindOfTypeIndex(cfg, idx) orelse return null,
+            };
+            return eqClassOfDeclared(kind.val_type);
         },
+        // A ref_test result is an i32: never an eq-class operand in a
+        // valid module (the validator keeps i32 out of ref.eq), and
+        // not_eq declines the compile exactly like a null class here.
+        .ref_test => return .not_eq,
         .load_local => {
             return switch (ins.src1) {
                 .local => |idx| eqClassOfDeclared(localValType(func_type, code, idx)),

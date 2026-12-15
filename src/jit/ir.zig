@@ -328,8 +328,8 @@ pub const IrOpcode = enum(u8) {
     array_get,
     array_set,
     array_len,
-    ref_test,
-    ref_cast,
+    ref_test, // extra = cast target word (see castTargetOf); alignment = 1 when the target is nullable
+    ref_cast, // extra = cast target word (see castTargetOf); alignment = 1 when the target is nullable
     ref_func, // dst = funcref of the function in extra
     ref_null, // dst = the class null raw in src1.imm_i64; extra = ValType tag of the class
     ref_as_non_null, // dst = src1; traps NullPointerDereference when src1 equals the sentinel in extra
@@ -388,6 +388,31 @@ pub const IrOpcode = enum(u8) {
     atomic_rmw32_add_u,
     other,
 };
+
+/// Bit of the ref_test / ref_cast extra word that marks the target as
+/// an abstract heap type byte. The selectors pack the instruction's
+/// extra and alignment into one immediate (extra in the low half,
+/// alignment shifted by 32), so the mark rides at bit 33 of that
+/// immediate: bit 32 carries the nullable flag, bit 33 the mark, and
+/// a concrete type index sets neither.
+pub const cast_target_abstract_mark: u64 = 1 << 33;
+
+/// A ref.test / ref.cast target with the abstract/concrete distinction
+/// kept: the two readings share the numeric range (abstract byte 0x6E
+/// is also concrete index 110), so an encoding that drops the
+/// distinction reads the wrong target in a module with enough types.
+pub const CastTarget = union(enum) {
+    abstract: u8,
+    concrete: u32,
+};
+
+/// Decodes the target word a ref_test / ref_cast instruction carries
+/// in its extra field.
+pub fn castTargetOf(extra: u64) CastTarget {
+    const word: u32 = @truncate(extra);
+    if (extra & cast_target_abstract_mark != 0) return .{ .abstract = @truncate(word) };
+    return .{ .concrete = word };
+}
 
 /// A complete IR instruction with operands.
 pub const IrInstr = struct {

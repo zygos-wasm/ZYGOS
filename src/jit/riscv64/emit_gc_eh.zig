@@ -663,7 +663,7 @@ pub fn encodeRiscV64GcEh(e: *RiscV64Encoder, instr: MachInstr) !bool {
         },
         .gc_ref_test_helper => {
             const target_ht: u32 = @truncate(@as(u64, @bitCast(instr.imm)));
-            const is_nullable = (@as(u64, @bitCast(instr.imm)) >> 32) != 0;
+            const is_nullable = ((@as(u64, @bitCast(instr.imm)) >> 32) & 1) != 0;
             try e.emitAddi(RV_T0, emit_fp.reg5(instr.rn), 0);
             const p_nonzero = e.code.items.len;
             try e.emitWord(0); // bne t0, x0, not_null
