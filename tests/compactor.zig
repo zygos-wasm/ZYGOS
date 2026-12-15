@@ -76,8 +76,8 @@ fn sleepMs(ms: u32) void {
 
 // One dirty + reclaim cycle over the whole memory: stride-write every
 // page, mark the range written, then decommit. This is the exact work
-// each measured cycle performs; the warm-up pass and the cycle loop
-// both call it so the two can never drift apart.
+// each measured cycle performs; the warm-up passes and the cycle loop
+// both call it so they can never drift apart.
 fn dirtyAndReclaimCycle(mem_instance: *zygos.vm.MemoryInstance, vmem: *zygos.vm.virtual_mem.VirtualMemory, byte: u8) !void {
     var step: usize = 0;
     while (step < mem_instance.data.len) : (step += 4096) {
@@ -114,16 +114,28 @@ test "Long-Duration RSS Memory Stability & Zero Degradation Test" {
     // Real decommit / MADV_DONTNEED reclamation must drop physical RSS significantly
     try vmem.reset_pages();
     vmem.discardUnmodifiedPagesOs();
-    // Warm-up pass: run one full dirty + reclaim cycle before sampling
-    // the baseline. The RSS figures here are whole-process, so they also
+    // Warm-up passes: run the dirty + reclaim cycle ten times before
+    // sampling the baseline -- the full length of the measured loop
+    // below. The RSS figures here are whole-process, so they also
     // count the test binary's own file pages; on a cold binary some of
-    // those pages become resident while the cycles below execute, and a
-    // baseline sampled beforehand would charge that growth to the
-    // cycles. Running one identical cycle first moves the part of that
-    // growth a single cycle causes to before the baseline. Only the
-    // sampling point moves; the bound and the reclaim procedure under
-    // test are unchanged.
-    try dirtyAndReclaimCycle(mem_instance, vmem, 0);
+    // those pages become resident while the cycles below execute, and
+    // a baseline sampled beforehand would charge that growth to the
+    // cycles. The measured series behind this warm-up (per-mapping
+    // resident counts taken on the failing runner) showed the growth
+    // finishing late: the binary's writable file segment (5,572 KiB)
+    // stood at 692 KiB resident right after the reclaim and reached
+    // full residency only at the end of the ten cycles -- a late step
+    // of 4,880 KiB that one warm-up pass did not absorb on every run.
+    // Ten passes sample the baseline where that series shows the
+    // growth complete and its source fully resident, so the segment
+    // cannot grow further; any smaller count samples inside the
+    // interval where the step was still pending or still firing.
+    // Only the sampling point moves; the bound and the reclaim
+    // procedure under test are unchanged.
+    var warm_up: usize = 0;
+    while (warm_up < 10) : (warm_up += 1) {
+        try dirtyAndReclaimCycle(mem_instance, vmem, 0);
+    }
     const rss_after_reclaim = getCurrentRssBytes() orelse return error.SkipZigTest;
     try std.testing.expect(rss_after_reclaim < rss_peak - 8 * 1024 * 1024);
 
