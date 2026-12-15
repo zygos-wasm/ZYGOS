@@ -29,6 +29,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/ref_test_cast_runtime_test.zig", .step_name = "ref-test-cast-runtime-test", .step_desc = "Run ref.test and ref.cast interpreter runtime regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/ref_test_cast_jit_test.zig", .step_name = "ref-test-cast-jit-test", .step_desc = "Run ref.test and ref.cast optimizing JIT robustness regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/ref_test_cast_jit_target_test.zig", .step_name = "ref-test-cast-jit-target-test", .step_desc = "Run ref.test and ref.cast marked target regression tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/ref_test_cast_helper_test.zig", .step_name = "ref-test-cast-helper-test", .step_desc = "Run ref.test and ref.cast helper completeness regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/stack_headroom_test.zig", .step_name = "stack-headroom-test", .step_desc = "Run POSIX native stack headroom regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/pgo_counters_switch_test.zig", .step_name = "pgo-counters-test", .step_desc = "Run PGO branch counter switch tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi_preview2_test.zig", .step_name = "wasi-p2-unit-test", .step_desc = "Run WASI Preview 2 unit tests", .install_bin = false, .in_test_step = true },

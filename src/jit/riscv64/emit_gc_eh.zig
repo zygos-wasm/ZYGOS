@@ -662,81 +662,117 @@ pub fn encodeRiscV64GcEh(e: *RiscV64Encoder, instr: MachInstr) !bool {
             return true;
         },
         .gc_ref_test_helper => {
-            const target_ht: u32 = @truncate(@as(u64, @bitCast(instr.imm)));
-            const is_nullable = ((@as(u64, @bitCast(instr.imm)) >> 32) & 1) != 0;
+            const meta: u64 = @bitCast(instr.imm);
+            const target_ht: u32 = @truncate(meta);
+            const is_nullable = ((meta >> 32) & 1) != 0;
+            const target_is_abstract = ((meta >> 33) & 1) != 0;
+            // Which targets the inline path may answer. The func and
+            // extern hierarchies read raw 0 as a value (their null
+            // is -1), so they bypass the heap-shaped header entirely
+            // and go to the helper whole. The marked classes the
+            // segment walk cannot see (cont, exn, i31, and the
+            // bottoms) keep the null header and then go to the
+            // helper as well. Only marked any/eq/struct/array and
+            // concrete indexes are classified inline, and only
+            // under the abstract mark: an unmarked word is a
+            // concrete index even when its value equals an abstract
+            // byte.
+            const helper_class = target_is_abstract and
+                (target_ht == 0x70 or target_ht == 0x73 or target_ht == 0x6F or target_ht == 0x72);
+            const slow_class = target_is_abstract and
+                (target_ht == 0x68 or target_ht == 0x69 or target_ht == 0x6C or
+                    target_ht == 0x71 or target_ht == 0x74);
             try e.emitAddi(RV_T0, emit_fp.reg5(instr.rn), 0);
-            const p_nonzero = e.code.items.len;
-            try e.emitWord(0); // bne t0, x0, not_null
-            try e.emitAddi(RV_T2, 0, if (is_nullable) 1 else 0);
-            const p_null_done = e.code.items.len;
-            try e.emitWord(0); // jal x0, write_res
-
-            patchBranchWord(e, p_nonzero, 1, RV_T0, 0);
             const p_neg = e.code.items.len;
-            try e.emitWord(0); // blt t0, x0, ret_zero
-            try e.emitLoadImm(RV_T1, 65536);
-            const p_big = e.code.items.len;
-            try e.emitWord(0); // bgeu t0, t1, slow
-            try e.emitLoadSignedOffset(RV_T1, RV_FP, instr.mem_offset, RV_T2, 3);
-            const segs_off: i64 = @intCast(@offsetOf(jit.JitContext, "gc_segments_ptr"));
-            try e.emitLoadSignedOffset(RV_T1, RV_T1, segs_off, RV_T2, 3);
-            const p_null_segs = e.code.items.len;
-            try e.emitWord(0);
-            try e.emitLoadSignedOffset(RV_T1, RV_T1, 0, RV_T2, 3);
-            const p_null_seg0 = e.code.items.len;
-            try e.emitWord(0);
-            try e.emitSlli(RV_T0, RV_T0, 3);
-            try e.emitAdd(RV_T0, RV_T1, RV_T0);
-            try e.emitLoadSignedOffset(RV_T1, RV_T0, 0, RV_T2, 3); // item
-            const p_null_item = e.code.items.len;
-            try e.emitWord(0);
-            const kind_off: i64 = @intCast(@offsetOf(gc_mod.HeapItem, "fast_kind"));
-            try e.emitLoadSignedOffset(RV_T0, RV_T1, kind_off, RV_T2, 4); // lbu fast_kind
-            const p_unk_kind = e.code.items.len;
-            try e.emitWord(0); // beq t0, x0, slow
-
+            try e.emitWord(0); // blt t0, x0, slow (the helper owns the negative raws)
+            var p_to_slow: ?usize = null;
+            var p_null_done: ?usize = null;
+            var p_hit_write: ?usize = null;
+            var p_big: ?usize = null;
+            var p_null_segs: ?usize = null;
+            var p_null_seg0: ?usize = null;
+            var p_unk_kind: ?usize = null;
+            var p_null_item: ?usize = null;
             var p_subtype_fallback: ?usize = null;
-            if (target_ht == 0x6E or target_ht == 0x6D) {
-                try e.emitAddi(RV_T2, 0, 1);
-            } else if (target_ht == 0x6B or target_ht == 0x6A) {
-                const want_kind: i64 = if (target_ht == 0x6B) 1 else 2;
-                try e.emitAddi(RV_T2, RV_T0, @bitCast(@as(i12, @intCast(-want_kind))));
-                // sltiu rd, rs1, 1 -> (rs1 == 0) ? 1 : 0
-                try e.emitI(0x13, RV_T2, 3, RV_T2, 1);
-            } else if (target_ht >= 0x69) {
-                try e.emitAddi(RV_T2, 0, 0);
+            if (helper_class) {
+                p_to_slow = e.code.items.len;
+                try e.emitWord(0); // jal x0, slow
             } else {
-                const tid_off: i64 = @intCast(@offsetOf(gc_mod.HeapItem, "fast_type_idx"));
-                try e.emitLoadSignedOffset(RV_T0, RV_T1, tid_off, RV_T2, 6); // lwu fast_type_idx
-                try e.emitLoadImm(RV_T1, @intCast(target_ht));
-                p_subtype_fallback = e.code.items.len;
-                try e.emitWord(0); // bne t0, t1, slow (verify WasmGC subtype hierarchy)
-                try e.emitAddi(RV_T2, 0, 1);
+                const p_nonzero = e.code.items.len;
+                try e.emitWord(0); // bne t0, x0, not_null
+                try e.emitAddi(RV_T2, 0, if (is_nullable) 1 else 0);
+                p_null_done = e.code.items.len;
+                try e.emitWord(0); // jal x0, write_res
+                patchBranchWord(e, p_nonzero, 1, RV_T0, 0);
+                if (slow_class) {
+                    p_to_slow = e.code.items.len;
+                    try e.emitWord(0); // jal x0, slow
+                } else {
+                    try e.emitLoadImm(RV_T1, 65536);
+                    p_big = e.code.items.len;
+                    try e.emitWord(0); // bgeu t0, t1, slow
+                    try e.emitLoadSignedOffset(RV_T1, RV_FP, instr.mem_offset, RV_T2, 3);
+                    const segs_off: i64 = @intCast(@offsetOf(jit.JitContext, "gc_segments_ptr"));
+                    try e.emitLoadSignedOffset(RV_T1, RV_T1, segs_off, RV_T2, 3);
+                    p_null_segs = e.code.items.len;
+                    try e.emitWord(0);
+                    try e.emitLoadSignedOffset(RV_T1, RV_T1, 0, RV_T2, 3);
+                    p_null_seg0 = e.code.items.len;
+                    try e.emitWord(0);
+                    try e.emitSlli(RV_T0, RV_T0, 3);
+                    try e.emitAdd(RV_T0, RV_T1, RV_T0);
+                    try e.emitLoadSignedOffset(RV_T1, RV_T0, 0, RV_T2, 3); // item
+                    p_null_item = e.code.items.len;
+                    try e.emitWord(0);
+                    const kind_off: i64 = @intCast(@offsetOf(gc_mod.HeapItem, "fast_kind"));
+                    try e.emitLoadSignedOffset(RV_T0, RV_T1, kind_off, RV_T2, 4); // lbu fast_kind
+                    p_unk_kind = e.code.items.len;
+                    try e.emitWord(0); // beq t0, x0, slow
+
+                    if (target_is_abstract and (target_ht == 0x6E or target_ht == 0x6D)) {
+                        try e.emitAddi(RV_T2, 0, 1);
+                    } else if (target_is_abstract and (target_ht == 0x6B or target_ht == 0x6A)) {
+                        const want_kind: i64 = if (target_ht == 0x6B) 1 else 2;
+                        try e.emitAddi(RV_T2, RV_T0, @bitCast(@as(i12, @intCast(-want_kind))));
+                        // sltiu rd, rs1, 1 -> (rs1 == 0) ? 1 : 0
+                        try e.emitI(0x13, RV_T2, 3, RV_T2, 1);
+                    } else {
+                        const tid_off: i64 = @intCast(@offsetOf(gc_mod.HeapItem, "fast_type_idx"));
+                        try e.emitLoadSignedOffset(RV_T0, RV_T1, tid_off, RV_T2, 6); // lwu fast_type_idx
+                        try e.emitLoadImm(RV_T1, @intCast(target_ht));
+                        p_subtype_fallback = e.code.items.len;
+                        try e.emitWord(0); // bne t0, t1, slow (verify WasmGC subtype hierarchy)
+                        try e.emitAddi(RV_T2, 0, 1);
+                    }
+                }
+                p_hit_write = e.code.items.len;
+                try e.emitWord(0); // jal x0, write_res
+                if (p_null_item) |p_ni| {
+                    patchBranchWord(e, p_ni, 0, RV_T1, 0);
+                    try e.emitAddi(RV_T2, 0, 0);
+                }
             }
-            const p_hit_write = e.code.items.len;
-            try e.emitWord(0); // jal x0, write_res
-
-            patchBranchWord(e, p_neg, 4, RV_T0, 0); // blt t0, x0
-            patchBranchWord(e, p_null_item, 0, RV_T1, 0);
-            try e.emitAddi(RV_T2, 0, 0);
-
-            patchJumpWord(e, p_null_done);
-            patchJumpWord(e, p_hit_write);
-            if (emit_fp.isFpReg(instr.rd)) {
-                try emit_fp.emitFmvToFp(e, emit_fp.fp5(instr.rd), RV_T2, true);
-            } else {
-                try e.emitAddi(emit_fp.reg5(instr.rd), RV_T2, 0);
+            // write_res
+            if (p_null_done) |p_nd| patchJumpWord(e, p_nd);
+            if (p_hit_write) |p_hw| patchJumpWord(e, p_hw);
+            if (!helper_class) {
+                if (emit_fp.isFpReg(instr.rd)) {
+                    try emit_fp.emitFmvToFp(e, emit_fp.fp5(instr.rd), RV_T2, true);
+                } else {
+                    try e.emitAddi(emit_fp.reg5(instr.rd), RV_T2, 0);
+                }
             }
             const p_done = e.code.items.len;
             try e.emitWord(0); // jal x0, done
 
-            patchBranchWord(e, p_big, 7, RV_T0, RV_T1); // bgeu
-            patchBranchWord(e, p_null_segs, 0, RV_T1, 0);
-            patchBranchWord(e, p_null_seg0, 0, RV_T1, 0);
-            patchBranchWord(e, p_unk_kind, 0, RV_T0, 0);
-            if (p_subtype_fallback) |p_sub| {
-                patchBranchWord(e, p_sub, 1, RV_T0, RV_T1);
-            }
+            // slow path: the helper classifies
+            patchBranchWord(e, p_neg, 4, RV_T0, 0); // blt t0, x0
+            if (p_to_slow) |p_ts| patchJumpWord(e, p_ts);
+            if (p_big) |p_b| patchBranchWord(e, p_b, 7, RV_T0, RV_T1); // bgeu
+            if (p_null_segs) |p_ns| patchBranchWord(e, p_ns, 0, RV_T1, 0);
+            if (p_null_seg0) |p_ns0| patchBranchWord(e, p_ns0, 0, RV_T1, 0);
+            if (p_unk_kind) |p_uk| patchBranchWord(e, p_uk, 0, RV_T0, 0);
+            if (p_subtype_fallback) |p_sub| patchBranchWord(e, p_sub, 1, RV_T0, RV_T1);
             try emit_fp.emitSaveCallerRegs(e);
             try e.emitLoadSignedOffset(RV_A0, RV_FP, instr.mem_offset, RV_T0, 3);
             try e.emitLoadImm(RV_A1, instr.imm);

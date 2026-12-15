@@ -5,6 +5,7 @@ const traps = @import("../vm/traps.zig");
 const card_table = @import("../gc/card_table.zig");
 const JitContext = jit_disp.JitContext;
 const gc_mod = @import("../gc.zig");
+const cast_check = @import("cast_check.zig");
 
 pub fn jit_v128_const(ctx: *JitContext, low: u64, high: u64) callconv(.c) *const u128 {
     const idx = ctx.simd_index;
@@ -194,12 +195,6 @@ pub fn jit_tsan_check_access(jit_ctx: *JitContext, addr: u64, meta: u64) callcon
     }
 }
 
-fn isGcTypeMatch(instance: anytype, actual_type_idx: u32, expected_type_idx: u32) bool {
-    if (actual_type_idx == expected_type_idx) return true;
-    if (actual_type_idx >= instance.types.len or expected_type_idx >= instance.types.len) return false;
-    return instance.types[actual_type_idx].isSubtypeOf(instance.types[expected_type_idx], instance.types);
-}
-
 // Raw words at the GC field helper boundary use the canonical
 // reference convention (see dispatcher/value_conv.zig): a funcref
 // or externref raw is the store address / id with -1 (all ones)
@@ -217,6 +212,8 @@ fn jitRawToValue(st: @import("../types.zig").StorageType, raw: u64) @import("../
             .arrayref => .{ .arrayref = if (raw == 0) null else @ptrFromInt(@as(usize, @intCast(raw))) },
             .anyref => .{ .anyref = if (raw == 0) null else @ptrFromInt(@as(usize, @intCast(raw))) },
             .eqref => .{ .eqref = if (raw == 0) null else @ptrFromInt(@as(usize, @intCast(raw))) },
+            .i31ref => .{ .i31ref = @truncate(raw) },
+            .contref => .{ .contref = if (raw == 0) null else @ptrFromInt(@as(usize, @intCast(raw))) },
             .funcref => .{ .funcref = if (raw == std.math.maxInt(u64)) null else @intCast(raw) },
             .externref => .{ .externref = if (raw == std.math.maxInt(u64)) null else @intCast(raw) },
             else => .{ .i64 = @bitCast(raw) },
@@ -234,6 +231,8 @@ fn jitValueToRaw(val: @import("../types.zig").Value) i64 {
         .arrayref => |p| if (p) |x| @intCast(@intFromPtr(x)) else 0,
         .anyref => |p| if (p) |x| @intCast(@intFromPtr(x)) else 0,
         .eqref => |p| if (p) |x| @intCast(@intFromPtr(x)) else 0,
+        .i31ref => |v| @as(i64, v),
+        .contref => |p| if (p) |x| @intCast(@intFromPtr(x)) else 0,
         .funcref => |f| if (f) |x| @intCast(x) else -1,
         .externref => |e| if (e) |x| @intCast(x) else -1,
         else => 0,
@@ -486,7 +485,7 @@ pub fn jit_gc_struct_get(ctx: *JitContext, meta: u64, obj_id_raw: i64) callconv(
     if (field_idx >= s_type.fields.len) traps.zygosLongJmp(&traps.active_jmp_buf, 1);
     const obj_id: usize = @intCast(obj_id_raw);
     const item = store.gc_heap.getStruct(obj_id) catch traps.zygosLongJmp(&traps.active_jmp_buf, 1);
-    if (!isGcTypeMatch(instance, item.type_idx, type_idx)) traps.zygosLongJmp(&traps.active_jmp_buf, 1);
+    if (!cast_check.isGcTypeMatch(instance, item.type_idx, type_idx)) traps.zygosLongJmp(&traps.active_jmp_buf, 1);
     if (field_idx >= item.fields.len) traps.zygosLongJmp(&traps.active_jmp_buf, 1);
     return jitExtendGcField(s_type.fields[field_idx].storage, item.fields[field_idx], sign_mode);
 }
@@ -505,7 +504,7 @@ pub fn jit_gc_struct_set(ctx: *JitContext, meta: u64, obj_id_raw: i64, val_raw: 
     if (field_idx >= s_type.fields.len) traps.zygosLongJmp(&traps.active_jmp_buf, 1);
     const obj_id: usize = @intCast(obj_id_raw);
     const item = store.gc_heap.getStruct(obj_id) catch traps.zygosLongJmp(&traps.active_jmp_buf, 1);
-    if (!isGcTypeMatch(instance, item.type_idx, type_idx)) traps.zygosLongJmp(&traps.active_jmp_buf, 1);
+    if (!cast_check.isGcTypeMatch(instance, item.type_idx, type_idx)) traps.zygosLongJmp(&traps.active_jmp_buf, 1);
     if (field_idx >= item.fields.len) traps.zygosLongJmp(&traps.active_jmp_buf, 1);
     const val = jitRawToValue(s_type.fields[field_idx].storage, val_raw);
     item.fields[field_idx] = val;
@@ -571,7 +570,7 @@ pub fn jit_gc_array_get(ctx: *JitContext, meta: u64, obj_id_raw: i64, idx_raw: u
     if (seg >= 1024) traps.zygosLongJmp(&traps.active_jmp_buf, 1);
     const slice = store.gc_heap.segments[seg] orelse traps.zygosLongJmp(&traps.active_jmp_buf, 1);
     const gc_item = slice[ent] orelse traps.zygosLongJmp(&traps.active_jmp_buf, 1);
-    if (!isGcTypeMatch(instance, gc_item.object.array.type_idx, type_idx)) traps.zygosLongJmp(&traps.active_jmp_buf, 1);
+    if (!cast_check.isGcTypeMatch(instance, gc_item.object.array.type_idx, type_idx)) traps.zygosLongJmp(&traps.active_jmp_buf, 1);
     if (idx_raw >= elems.len) traps.zygosLongJmp(&traps.active_jmp_buf, 1);
     return jitExtendGcField(a_type.element.storage, elems[idx_raw], sign_mode);
 }
@@ -592,7 +591,7 @@ pub fn jit_gc_array_set(ctx: *JitContext, type_idx: u32, obj_id_raw: i64, idx_ra
     if (seg >= 1024) traps.zygosLongJmp(&traps.active_jmp_buf, 1);
     const slice = store.gc_heap.segments[seg] orelse traps.zygosLongJmp(&traps.active_jmp_buf, 1);
     const gc_item = slice[ent] orelse traps.zygosLongJmp(&traps.active_jmp_buf, 1);
-    if (!isGcTypeMatch(instance, gc_item.object.array.type_idx, type_idx)) traps.zygosLongJmp(&traps.active_jmp_buf, 1);
+    if (!cast_check.isGcTypeMatch(instance, gc_item.object.array.type_idx, type_idx)) traps.zygosLongJmp(&traps.active_jmp_buf, 1);
     if (idx_raw >= elems.len) traps.zygosLongJmp(&traps.active_jmp_buf, 1);
     const val = jitRawToValue(a_type.element.storage, val_raw);
     elems[idx_raw] = val;
@@ -710,51 +709,14 @@ pub fn jit_ref_as_non_null(ctx: *JitContext, raw: i64, sentinel: i64) callconv(.
     return raw;
 }
 
-fn jitCheckHeapCast(ctx: *JitContext, meta: u64, ref_raw: i64) bool {
-    // The meta word packs the CFG target word: the nullable flag at
-    // bit 32 and the abstract mark at bit 33 (see
-    // ir.cast_target_abstract_mark). The abstract shortcuts below
-    // apply only to a marked target; an unmarked word is a concrete
-    // type index even when its value equals an abstract byte.
-    const target_ht: u32 = @truncate(meta);
-    const is_nullable = ((meta >> 32) & 1) != 0;
-    const target_is_abstract = ((meta >> 33) & 1) != 0;
-    if (ref_raw == 0) return is_nullable;
-    if (target_is_abstract and (target_ht == 0x71 or target_ht == 0x72 or target_ht == 0x73 or target_ht == 0x74)) return false;
-    if (ref_raw < 0) return false;
-    const obj_id: usize = @intCast(ref_raw);
-    const store = ctx.store;
-    if (store.gc_heap.getStruct(obj_id)) |s| {
-        if (target_is_abstract and (target_ht == 0x6E or target_ht == 0x6D or target_ht == 0x6B)) return true;
-        if (store.active_instance) |inst| {
-            return isGcTypeMatch(inst, s.type_idx, target_ht);
-        }
-        return s.type_idx == target_ht;
-    } else |_| {}
-    const seg = obj_id / 65536;
-    const ent = obj_id % 65536;
-    if (seg < 1024) {
-        if (store.gc_heap.segments[seg]) |slice| {
-            if (slice[ent]) |item| {
-                if (item.object == .array) {
-                    if (target_is_abstract and (target_ht == 0x6E or target_ht == 0x6D or target_ht == 0x6A)) return true;
-                    if (store.active_instance) |inst| {
-                        return isGcTypeMatch(inst, item.object.array.type_idx, target_ht);
-                    }
-                    return item.object.array.type_idx == target_ht;
-                }
-            }
-        }
-    }
-    return false;
-}
-
+/// The cast classification behind ref.test / ref.cast lives in
+/// cast_check.zig (jitCheckHeapCast); these are its entry points.
 pub fn jit_gc_ref_test(ctx: *JitContext, meta: u64, ref_raw: i64) callconv(.c) i32 {
-    return if (jitCheckHeapCast(ctx, meta, ref_raw)) 1 else 0;
+    return if (cast_check.jitCheckHeapCast(ctx, meta, ref_raw)) 1 else 0;
 }
 
 pub fn jit_gc_ref_cast(ctx: *JitContext, meta: u64, ref_raw: i64) callconv(.c) i64 {
-    if (!jitCheckHeapCast(ctx, meta, ref_raw)) {
+    if (!cast_check.jitCheckHeapCast(ctx, meta, ref_raw)) {
         traps.zygosLongJmp(&traps.active_jmp_buf, 1);
     }
     return ref_raw;
