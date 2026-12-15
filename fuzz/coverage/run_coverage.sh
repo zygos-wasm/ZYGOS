@@ -18,6 +18,14 @@
 #   OUTDIR            where artifacts are written  (default: zig-out/coverage)
 #   CORPUS            seed corpus root             (default: fuzz/corpus)
 
+# The flags are set in the body, not only in the shebang: the documented
+# invocation is `bash run_coverage.sh`, and a shebang line is a comment
+# to an explicitly named interpreter, so shebang flags never apply there.
+# Without them a failing step below (e.g. the aggregator, when
+# llvm-symbolizer is missing) would not stop the script, and it would
+# still print the success line and exit 0.
+set -eu
+
 cd "$(dirname "$0")/../.."
 
 ZIG="${ZIG:-zig}"
@@ -35,11 +43,23 @@ echo "[coverage] running the seed corpus through the instrumented target"
 ./zig-out/bin/zygos_coverage_driver "$OUTDIR/coverage.dump" "$CORPUS"
 
 echo "[coverage] symbolizing and aggregating per file"
-python3 fuzz/coverage/aggregate_coverage.py \
+if ! python3 fuzz/coverage/aggregate_coverage.py \
     --binary ./zig-out/bin/zygos_coverage_driver \
     --dump "$OUTDIR/coverage.dump" \
     --symbolizer "$LLVM_SYMBOLIZER" \
     --repo-root "$PWD" \
-    --out "$OUTDIR/coverage-report.md"
+    --out "$OUTDIR/coverage-report.md"; then
+    echo "[coverage] error: aggregation failed; no report was written" >&2
+    exit 1
+fi
+
+# A zero exit from the aggregator is not enough: the report must exist
+# and carry the expected header, otherwise this run produced no valid
+# output and must not be reported as a success.
+if [ ! -s "$OUTDIR/coverage-report.md" ] || \
+    ! grep -q '^# Fuzz target coverage report' "$OUTDIR/coverage-report.md"; then
+    echo "[coverage] error: aggregation produced no valid report at $OUTDIR/coverage-report.md" >&2
+    exit 1
+fi
 
 echo "[coverage] report written to $OUTDIR/coverage-report.md"
