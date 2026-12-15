@@ -108,11 +108,37 @@ fn extendFieldValue(storage: types.StorageType, raw: Value, sign_extend: bool) V
     };
 }
 
-fn decodeCastHeapType(rt: i32) u32 {
-    if (rt < 0 and rt >= -0x40) {
-        return @intCast(@as(u32, @bitCast(rt)) & 0x7F);
+/// The decoded target of a cast-like instruction. The s33 heap type
+/// immediate distinguishes an abstract heap type (negative; the low
+/// seven bits are the abstract byte) from a concrete type index
+/// (non-negative). The two must stay apart: abstract byte 0x6E (any)
+/// and concrete index 110 are the same u32 once merged, and a merged
+/// reading answers a concrete target with the abstract branch.
+pub const CastTarget = union(enum) {
+    abstract: u8,
+    concrete: u32,
+};
+
+fn castTarget(rt: i32) CastTarget {
+    if (rt < 0) {
+        return .{ .abstract = @intCast(@as(u32, @bitCast(rt)) & 0x7F) };
     }
-    return @bitCast(rt);
+    return .{ .concrete = @bitCast(rt) };
+}
+
+/// The runtime exception value has no dedicated Value variant: the
+/// exception handler pushes it as an anyref holding this sentinel
+/// address (see handleExceptionPropagation in the interpreter EH
+/// module). A host anyref that happens to hold the same address is
+/// indistinguishable from a caught exception; that is the accepted
+/// limitation of the sentinel representation.
+const exception_ref_sentinel: usize = 1;
+
+fn isExceptionValue(val: Value) bool {
+    return switch (val) {
+        .anyref => |r| r != null and @intFromPtr(r.?) == exception_ref_sentinel,
+        else => false,
+    };
 }
 
 pub fn executeGc(
@@ -545,15 +571,15 @@ pub fn executeGc(
             }
         },
         0x20, 0x21 => { // ref.test, ref.test null
-            const target_type_val = try dec.readVarUint(u32);
+            const rt = try dec.readVarInt(i32);
             const val = try self.popValue();
-            const matches = checkCast(self, val, target_type_val, sub_op == 0x21, current_frame);
+            const matches = checkCast(self, val, castTarget(rt), sub_op == 0x21, current_frame);
             try self.pushValue(Value{ .i32 = if (matches) 1 else 0 });
         },
         0x22, 0x23 => { // ref.cast, ref.cast null
-            const target_type_val = try dec.readVarUint(u32);
+            const rt = try dec.readVarInt(i32);
             const val = try self.popValue();
-            const matches = checkCast(self, val, target_type_val, sub_op == 0x23, current_frame);
+            const matches = checkCast(self, val, castTarget(rt), sub_op == 0x23, current_frame);
             if (!matches) {
                 return error.RuntimePanic;
             }
@@ -567,8 +593,7 @@ pub fn executeGc(
             if (label_idx >= self.control_frames.items.len) return error.ValidationError;
             const val = try self.popValue();
             const target_nullable = (cast_flags & 0x02) != 0;
-            const target_type_val = decodeCastHeapType(rt2);
-            const matches = checkCast(self, val, target_type_val, target_nullable, current_frame);
+            const matches = checkCast(self, val, castTarget(rt2), target_nullable, current_frame);
             const take_branch = if (sub_op == 0x24) matches else !matches;
             if (take_branch) {
                 const target_frame = self.control_frames.items[self.control_frames.items.len - 1 - label_idx];
@@ -641,7 +666,7 @@ pub fn executeGc(
     return true;
 }
 
-pub fn checkCast(self: *Interpreter, val: Value, target_type_val: u32, is_nullable: bool, current_frame: anytype) bool {
+pub fn checkCast(self: *Interpreter, val: Value, target: CastTarget, is_nullable: bool, current_frame: anytype) bool {
     const val_type = val.getType();
 
     const is_null = switch (val) {
@@ -658,16 +683,27 @@ pub fn checkCast(self: *Interpreter, val: Value, target_type_val: u32, is_nullab
         return is_nullable;
     }
 
-    switch (target_type_val) {
-        0x6E => return true, // anyref
-        0x6F => return val_type == .externref, // externref
-        0x70 => return val_type == .funcref, // funcref
-        0x6D => return val_type == .structref or val_type == .arrayref or val_type == .i31ref or val_type == .eqref, // eqref
-        0x6B => return val_type == .structref, // structref
-        0x6A => return val_type == .arrayref, // arrayref
-        0x6C => return val_type == .i31ref, // i31ref
-        else => {
-            const type_idx = target_type_val;
+    switch (target) {
+        .abstract => |byte| switch (byte) {
+            0x6E => return switch (val) { // any: only the any hierarchy matches
+                .structref, .arrayref, .eqref, .i31ref => true,
+                .anyref => !isExceptionValue(val),
+                else => false,
+            },
+            0x6F => return val_type == .externref, // externref
+            0x70 => return val_type == .funcref, // funcref
+            0x6D => return val_type == .structref or val_type == .arrayref or val_type == .i31ref or val_type == .eqref, // eqref
+            0x6B => return val_type == .structref, // structref
+            0x6A => return val_type == .arrayref, // arrayref
+            0x6C => return val_type == .i31ref, // i31ref
+            0x69 => return isExceptionValue(val), // exnref
+            0x68 => return val_type == .contref, // contref
+            // The bottom heap types (none, noextern, nofunc, noexn)
+            // have no non-null value; null was answered above.
+            0x71, 0x72, 0x73, 0x74 => return false,
+            else => return false,
+        },
+        .concrete => |type_idx| {
             if (type_idx >= current_frame.module_instance.types.len) return false;
 
             const target_comp_type = current_frame.module_instance.types[type_idx];
@@ -703,6 +739,31 @@ pub fn checkCast(self: *Interpreter, val: Value, target_type_val: u32, is_nullab
                     if (value_type_idx >= current_frame.module_instance.types.len) return false;
                     const val_comp_type = current_frame.module_instance.types[value_type_idx];
                     return val_comp_type.isSubtypeOf(target_comp_type, current_frame.module_instance.types);
+                },
+                .funcref => |addr| {
+                    const func_addr = addr orelse return is_nullable;
+                    if (target_comp_type.def != .func) return false;
+                    if (func_addr >= self.store.funcs.items.len) return false;
+                    return switch (self.store.funcs.items[func_addr]) {
+                        .wasm => |w| blk: {
+                            if (w.type_idx >= w.module_instance.types.len) break :blk false;
+                            const val_comp_type = w.module_instance.types[w.type_idx];
+                            if (w.module_instance.types.ptr == current_frame.module_instance.types.ptr and
+                                w.module_instance.types.len == current_frame.module_instance.types.len)
+                            {
+                                break :blk val_comp_type.isSubtypeOf(target_comp_type, current_frame.module_instance.types);
+                            }
+                            // A function from another instance: its declared
+                            // supertypes index its own module's type list, so
+                            // only the exact declared type can be confirmed
+                            // against this module's list.
+                            break :blk types.CompositeType.areRecTypesEquivalent(current_frame.module_instance.types, type_idx, w.module_instance.types, w.type_idx);
+                        },
+                        .host => |h| switch (target_comp_type.def) {
+                            .func => |f| f.equals(h.type),
+                            else => false,
+                        },
+                    };
                 },
                 else => return false,
             }
