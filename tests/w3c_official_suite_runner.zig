@@ -320,6 +320,56 @@ test "W3C Spec Runner Harness - module failure gate" {
     }
 }
 
+test "W3C Spec Runner Harness - module failure record under allocation failure" {
+    // Recording a module failure allocates twice: the identity copy and
+    // the list append. Each allocation is made to fail in turn through a
+    // failing allocator; the counted failure must still reach the gate,
+    // as a failed gate, never as a silently incomplete record.
+    const backing = std.testing.allocator;
+
+    // The identity copy fails: the failure is counted, no identity is
+    // recorded, and the gate must refuse the incomplete record.
+    {
+        var failing = std.testing.FailingAllocator.init(backing, .{});
+        var runner = W3CSuiteRunner.init(failing.allocator());
+        defer runner.deinit();
+        failing.fail_index = failing.alloc_index;
+        runner.recordModuleFailure("oom-copy.wasm");
+        try std.testing.expect(failing.has_induced_failure);
+        try std.testing.expectEqual(@as(usize, 1), runner.module_failures);
+        try std.testing.expectEqual(@as(usize, 0), runner.failed_module_names.items.len);
+        try std.testing.expect(!runner.moduleFailureGateOk(&known_module_failures));
+    }
+
+    // The list append fails after the copy succeeded: same contract.
+    {
+        var failing = std.testing.FailingAllocator.init(backing, .{});
+        var runner = W3CSuiteRunner.init(failing.allocator());
+        defer runner.deinit();
+        failing.fail_index = failing.alloc_index + 1;
+        failing.resize_fail_index = failing.resize_index;
+        runner.recordModuleFailure("oom-append.wasm");
+        try std.testing.expect(failing.has_induced_failure);
+        try std.testing.expectEqual(@as(usize, 1), runner.module_failures);
+        try std.testing.expectEqual(@as(usize, 0), runner.failed_module_names.items.len);
+        try std.testing.expect(!runner.moduleFailureGateOk(&known_module_failures));
+    }
+
+    // Control: with no induced failure the same record reaches the gate
+    // under its own identity, as in the gate harness test above.
+    {
+        var failing = std.testing.FailingAllocator.init(backing, .{});
+        var runner = W3CSuiteRunner.init(failing.allocator());
+        defer runner.deinit();
+        runner.recordModuleFailure("recorded.wasm");
+        try std.testing.expect(!failing.has_induced_failure);
+        try std.testing.expectEqual(@as(usize, 1), runner.module_failures);
+        try std.testing.expectEqual(@as(usize, 1), runner.failed_module_names.items.len);
+        try std.testing.expect(runner.moduleFailureGateOk(&.{"recorded.wasm"}));
+        try std.testing.expect(!runner.moduleFailureGateOk(&known_module_failures));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Directed regression for the value-less reference forms of the spec JSON.
 // `{"type": "refnull"}` is the `(ref.null)` assertion pattern (a null

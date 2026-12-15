@@ -73,6 +73,10 @@ pub const W3CSuiteRunner = struct {
     /// named known-failure list; identities accumulate across manifests
     /// for the whole run and are released in `deinit`.
     failed_module_names: std.ArrayList([]const u8) = .empty,
+    /// Set when a counted module failure could not record its identity
+    /// because the recording allocation failed. The gate reads this flag:
+    /// a record known to be incomplete must never pass as a complete one.
+    module_failure_identity_lost: bool = false,
     module_ready: bool = false,
     spectest_ready: bool = false,
     spectest_table_addr: ?u32 = null,
@@ -405,25 +409,38 @@ pub const W3CSuiteRunner = struct {
 
     /// Counts a module load/instantiate failure and records the identity
     /// of the module that failed. Every `module_failures` increment in
-    /// this runner goes through here, so a counted failure always carries
-    /// its identity into the suite gate; identities are deduplicated.
+    /// this runner goes through here, so a counted failure carries its
+    /// identity into the suite gate; identities are deduplicated. The
+    /// recording itself allocates (the identity copy and the list
+    /// append); if either allocation fails, the identity is lost and
+    /// `module_failure_identity_lost` is set instead, so the gate fails
+    /// on the incomplete record rather than passing it in silence.
     pub fn recordModuleFailure(self: *W3CSuiteRunner, identity: []const u8) void {
         self.module_failures += 1;
         for (self.failed_module_names.items) |existing| {
             if (std.mem.eql(u8, existing, identity)) return;
         }
-        const dup = self.allocator.dupe(u8, identity) catch return;
+        const dup = self.allocator.dupe(u8, identity) catch {
+            self.module_failure_identity_lost = true;
+            return;
+        };
         self.failed_module_names.append(self.allocator, dup) catch {
             self.allocator.free(dup);
+            self.module_failure_identity_lost = true;
         };
     }
 
-    /// The module-failure gate: returns true only when every recorded
-    /// module failure is on the named known-failure list. The comparison
-    /// is by module identity, never by total, so a new regression cannot
-    /// hide behind a familiar count. Each unlisted failure is printed.
+    /// The module-failure gate: returns true only when the failure
+    /// record is complete and every recorded module failure is on the
+    /// named known-failure list. The comparison is by module identity,
+    /// never by total, so a new regression cannot hide behind a familiar
+    /// count. Each unlisted failure is printed.
     pub fn moduleFailureGateOk(self: *W3CSuiteRunner, known: []const []const u8) bool {
         var ok = true;
+        if (self.module_failure_identity_lost) {
+            std.debug.print("  [w3c] module failure identity lost to an allocation failure; the failure record is incomplete\n", .{});
+            ok = false;
+        }
         for (self.failed_module_names.items) |name| {
             var listed = false;
             for (known) |entry| {
