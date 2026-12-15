@@ -116,14 +116,13 @@ test "Long-Duration RSS Memory Stability & Zero Degradation Test" {
     vmem.discardUnmodifiedPagesOs();
     // Warm-up pass: run one full dirty + reclaim cycle before sampling
     // the baseline. The RSS figures here are whole-process, so they also
-    // count the test binary's own file pages; on a cold binary those
-    // pages fault in gradually while the cycles below execute
-    // (fault-around/readahead), and a baseline sampled beforehand would
-    // charge that warm-up growth to the cycles. One identical cycle
-    // first faults the cycle working set in, so the baseline and the
-    // final sample bracket the same warmed footprint. Only the sampling
-    // point moves; the bound and the reclaim procedure under test are
-    // unchanged.
+    // count the test binary's own file pages; on a cold binary some of
+    // those pages become resident while the cycles below execute, and a
+    // baseline sampled beforehand would charge that growth to the
+    // cycles. Running one identical cycle first moves the part of that
+    // growth a single cycle causes to before the baseline. Only the
+    // sampling point moves; the bound and the reclaim procedure under
+    // test are unchanged.
     try dirtyAndReclaimCycle(mem_instance, vmem, 0);
     const rss_after_reclaim = getCurrentRssBytes() orelse return error.SkipZigTest;
     try std.testing.expect(rss_after_reclaim < rss_peak - 8 * 1024 * 1024);
