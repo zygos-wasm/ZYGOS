@@ -45,11 +45,16 @@ pub fn toCompact(op: ir.IrOperand) CompactIrOperand {
     };
 }
 
+// The compact form stores the operand bit pattern (sign-extended to
+// 128 bits for imm_i32, zero-extended for the rest), so the way back
+// truncates to the operand width and bit-casts. A range-checked cast
+// here would reject every negative immediate - the ref.null of the
+// funcref and externref classes carries -1 as its imm_i64 operand.
 pub fn fromCompact(cop: CompactIrOperand) ir.IrOperand {
     return switch (cop.tag) {
         1 => .{ .vreg = @intCast(cop.val) },
-        2 => .{ .imm_i32 = @bitCast(@as(i32, @bitCast(@as(u32, @intCast(cop.val))))) },
-        3 => .{ .imm_i64 = @bitCast(@as(i64, @intCast(cop.val))) },
+        2 => .{ .imm_i32 = @bitCast(@as(u32, @truncate(cop.val))) },
+        3 => .{ .imm_i64 = @bitCast(@as(u64, @truncate(cop.val))) },
         4 => .{ .imm_f32 = @bitCast(@as(u32, @intCast(cop.val))) },
         5 => .{ .imm_f64 = @bitCast(@as(u64, @intCast(cop.val))) },
         6 => .{ .imm_v128 = cop.val },
