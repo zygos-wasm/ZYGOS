@@ -164,7 +164,7 @@ test "LoongArch64 LSX/LASX Extended SIMD Opcodes & WASM v128 Pipeline Compilatio
     const wasm_bc = [_]u8{
         0x20, 0x00, // local.get 0
         0x20, 0x01, // local.get 1
-        0xFD, 0x7E, // i8x16.add
+        0xFD, 0x6E, // i8x16.add
         0xFD, 0x4D, // v128.not
         0x0B, // end
     };

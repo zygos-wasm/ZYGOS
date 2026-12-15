@@ -1285,7 +1285,7 @@ test "18. ARM64/x64 v128 SIMD NEON helpers (v128.const, i8x16.add, v128.xor, i32
         0,    0,
         0,    0,
         0,    0,
-        0xFD, 0x7E, // i8x16.add
+        0xFD, 0x6E, // i8x16.add
         0xFD, 0x0C,
         0,    0,
         0,    0,

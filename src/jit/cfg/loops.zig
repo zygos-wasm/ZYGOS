@@ -407,7 +407,7 @@ pub fn emitPrefixOp(
                     try cfg.setVregType(dst, .v128);
                     try vstack.append(dst);
                 },
-                0x7E => { // i8x16.add
+                0x6E => { // i8x16.add
                     if (vstack.items.len >= 2) {
                         const b = vstack.pop().?;
                         const a = vstack.pop().?;

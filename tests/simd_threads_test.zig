@@ -23,7 +23,7 @@ test "SIMD - Vector Load, Const, and Addition" {
     // 2. Load v128 const:
     //    0xFD 0x0C (v128.const) followed by 16 bytes of 0x01
     // 3. Vector add (i8x16.add):
-    //    0xFD 0x7E
+    //    0xFD 0x6E
     // 4. End: 0x0B
     var code_bytes = [_]u8{
         0x41, 0x00, // i32.const 0
@@ -37,7 +37,7 @@ test "SIMD - Vector Load, Const, and Addition" {
         0x01, 0x01,
         0x01, 0x01,
         0x01, 0x01,
-        0xFD, 0x7E, // i8x16.add
+        0xFD, 0x6E, // i8x16.add
         0x0B,
     };
 

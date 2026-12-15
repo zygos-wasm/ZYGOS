@@ -480,7 +480,7 @@ test "Pipeline: SIMD JIT compilation (i8x16.add)" {
     const bytecode = [_]u8{
         0x20, 0x00, // local.get 0
         0x20, 0x01, // local.get 1
-        0xFD, 0x7E, // i8x16.add
+        0xFD, 0x6E, // i8x16.add
         0x0B, // end
     };
     const body = makeBody(&bytecode, &.{});

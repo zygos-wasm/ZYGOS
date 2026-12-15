@@ -33,6 +33,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/ref_test_cast_operand_class_test.zig", .step_name = "ref-test-cast-operand-class-test", .step_desc = "Run ref.test and ref.cast operand class regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/ref_test_cast_matrix_test.zig", .step_name = "ref-test-cast-matrix-test", .step_desc = "Run ref.test and ref.cast cross-engine matrix regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/opcode_numbering_spec_test.zig", .step_name = "opcode-numbering-spec-test", .step_desc = "Run 0xFB spec numbering regression tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/simd_fd_numbering_test.zig", .step_name = "simd-fd-numbering-test", .step_desc = "Run FD 0x7E/0x6E numbering regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/stack_headroom_test.zig", .step_name = "stack-headroom-test", .step_desc = "Run POSIX native stack headroom regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/pgo_counters_switch_test.zig", .step_name = "pgo-counters-test", .step_desc = "Run PGO branch counter switch tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi_preview2_test.zig", .step_name = "wasi-p2-unit-test", .step_desc = "Run WASI Preview 2 unit tests", .install_bin = false, .in_test_step = true },

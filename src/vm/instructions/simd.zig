@@ -554,17 +554,17 @@ pub fn executeSimd(
                 try self.pushValue(.{ .v128 = @bitCast(r) });
             }
         },
-        110...115, 118...121, 123, 126 => { // i8x16 binary ops
+        110...115, 118...121, 123 => { // i8x16 binary ops
             const b_val = try popV128(self);
             const a_val = try popV128(self);
             switch (sub_op) {
-                110, 111, 113, 114, 118, 120, 126 => {
+                110, 111, 113, 114, 118, 120 => {
                     const a: [16]i8 = @bitCast(a_val);
                     const b: [16]i8 = @bitCast(b_val);
                     var r: [16]i8 = undefined;
                     for (0..16) |i| {
                         r[i] = switch (sub_op) {
-                            110, 126 => a[i] +% b[i],
+                            110 => a[i] +% b[i],
                             111 => a[i] +| b[i],
                             113 => a[i] -% b[i],
                             114 => a[i] -| b[i],
@@ -606,6 +606,12 @@ pub fn executeSimd(
                 for (0..8) |i| r[i] = @as(u16, a[i * 2]) + @as(u16, a[i * 2 + 1]);
                 try self.pushValue(.{ .v128 = @bitCast(r) });
             }
+        },
+        126 => { // i32x4.extadd_pairwise_i16x8_s
+            const a: [8]i16 = @bitCast(try popV128(self));
+            var r: [4]i32 = undefined;
+            for (0..4) |i| r[i] = @as(i32, a[i * 2]) + @as(i32, a[i * 2 + 1]);
+            try self.pushValue(.{ .v128 = @bitCast(r) });
         },
         127 => { // i32x4.extadd_pairwise_i16x8_u
             const a: [8]u16 = @bitCast(try popV128(self));
