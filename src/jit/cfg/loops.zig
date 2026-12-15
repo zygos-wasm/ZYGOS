@@ -154,13 +154,13 @@ pub fn emitPrefixOp(
                         .alignment = type_idx,
                     });
                 },
-                0x10, 0x11 => { // array.new, array.new_default
+                0x06, 0x07 => { // array.new, array.new_default
                     const type_idx = try dec.readVarUint(u32);
                     if (type_idx >= mod.types.len or mod.types[type_idx].def != .array) return error.UnsupportedOpcode;
-                    const needed: usize = if (sub_op == 0x10) 2 else 1;
+                    const needed: usize = if (sub_op == 0x06) 2 else 1;
                     if (vstack.items.len < needed) return error.UnsupportedOpcode;
                     const len_v = vstack.pop().?;
-                    const init_op: ir.IrOperand = if (sub_op == 0x10) .{ .vreg = vstack.pop().? } else .none;
+                    const init_op: ir.IrOperand = if (sub_op == 0x06) .{ .vreg = vstack.pop().? } else .none;
                     const dst = try cfg.allocVreg();
                     var bb = cfg.getBlock(current_block);
                     try bb.addInstr(.{
@@ -169,12 +169,12 @@ pub fn emitPrefixOp(
                         .src1 = init_op,
                         .src2 = .{ .vreg = len_v },
                         .extra = type_idx,
-                        .alignment = if (sub_op == 0x11) 1 else 0,
+                        .alignment = if (sub_op == 0x07) 1 else 0,
                     });
                     try cfg.setVregType(dst, .arrayref);
                     try vstack.append(dst);
                 },
-                0x13, 0x14, 0x15 => { // array.get, array.get_s, array.get_u
+                0x0B, 0x0C, 0x0D => { // array.get, array.get_s, array.get_u
                     const type_idx = try dec.readVarUint(u32);
                     if (type_idx >= mod.types.len or mod.types[type_idx].def != .array) return error.UnsupportedOpcode;
                     const a_type = mod.types[type_idx].def.array;
@@ -182,8 +182,8 @@ pub fn emitPrefixOp(
                     const idx_v = vstack.pop().?;
                     const obj_v = vstack.pop().?;
                     const sign_mode: u32 = switch (sub_op) {
-                        0x14 => 1,
-                        0x15 => 2,
+                        0x0C => 1,
+                        0x0D => 2,
                         else => 0,
                     };
                     const dst = try cfg.allocVreg();
@@ -199,7 +199,7 @@ pub fn emitPrefixOp(
                     try cfg.setVregType(dst, storageToValType(a_type.element.storage));
                     try vstack.append(dst);
                 },
-                0x16 => { // array.set
+                0x0E => { // array.set
                     const type_idx = try dec.readVarUint(u32);
                     if (type_idx >= mod.types.len or mod.types[type_idx].def != .array) return error.UnsupportedOpcode;
                     if (vstack.items.len < 3) return error.UnsupportedOpcode;
@@ -215,7 +215,7 @@ pub fn emitPrefixOp(
                         .alignment = type_idx,
                     });
                 },
-                0x17 => { // array.len
+                0x0F => { // array.len
                     if (vstack.items.len < 1) return error.UnsupportedOpcode;
                     const obj_v = vstack.pop().?;
                     const dst = try cfg.allocVreg();
@@ -228,7 +228,7 @@ pub fn emitPrefixOp(
                     try cfg.setVregType(dst, .i32);
                     try vstack.append(dst);
                 },
-                0x20, 0x21 => { // ref.test, ref.test_null
+                0x14, 0x15 => { // ref.test, ref.test_null
                     const ht = decodeCastHeapType(try dec.readVarInt(i32));
                     if (vstack.items.len < 1) return error.UnsupportedOpcode;
                     const ref_v = vstack.pop().?;
@@ -240,12 +240,12 @@ pub fn emitPrefixOp(
                         .dst = .{ .vreg = dst },
                         .src1 = .{ .vreg = ref_v },
                         .extra = ht | (op_class << ir.cast_operand_class_shift),
-                        .alignment = if (sub_op == 0x21) 1 else 0,
+                        .alignment = if (sub_op == 0x15) 1 else 0,
                     });
                     try cfg.setVregType(dst, .i32);
                     try vstack.append(dst);
                 },
-                0x22, 0x23 => { // ref.cast, ref.cast_null
+                0x16, 0x17 => { // ref.cast, ref.cast_null
                     const ht = decodeCastHeapType(try dec.readVarInt(i32));
                     if (vstack.items.len < 1) return error.UnsupportedOpcode;
                     const ref_v = vstack.pop().?;
@@ -257,7 +257,7 @@ pub fn emitPrefixOp(
                         .dst = .{ .vreg = dst },
                         .src1 = .{ .vreg = ref_v },
                         .extra = ht | (op_class << ir.cast_operand_class_shift),
-                        .alignment = if (sub_op == 0x23) 1 else 0,
+                        .alignment = if (sub_op == 0x17) 1 else 0,
                     });
                     try cfg.setVregType(dst, cfg.getVregType(ref_v));
                     try vstack.append(dst);
