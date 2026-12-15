@@ -248,9 +248,6 @@ pub fn runSpecManifestFile(self: *W3CSuiteRunner, json_path: []const u8) !usize 
     return (self.passed_assertions + self.failed_assertions) - before;
 }
 
-extern "c" fn puts(?[*:0]const u8) c_int;
-extern "c" fn fflush(?*anyopaque) c_int;
-
 pub fn runDirectorySpecFiles(self: *W3CSuiteRunner, dir_path: []const u8) !usize {
     const io = std.Io.Threaded.global_single_threaded.io();
     var dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true });
