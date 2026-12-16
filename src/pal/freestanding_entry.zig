@@ -8,9 +8,10 @@ const std = @import("std");
 const builtin = @import("builtin");
 const decoder = @import("wasm_ring0_decoder.zig");
 const vm_mod = @import("wasm_ring0_vm.zig");
-const wasm32_pal = @import("wasm32_freestanding.zig");
+const pal = @import("pal.zig");
 
-pub const Wasm32FreestandingPAL = wasm32_pal.Wasm32FreestandingPAL;
+pub const ActivePAL = pal.ActiveFreestandingPAL;
+pub const Wasm32FreestandingPAL = pal.wasm32_freestanding.Wasm32FreestandingPAL;
 pub const WasmModule = decoder.WasmModule;
 pub const WasmValue = decoder.WasmValue;
 pub const WasmVm = vm_mod.WasmVm;
@@ -99,10 +100,15 @@ fn mapVmErrorToStatus(err: anyerror) i32 {
     };
 }
 
+var last_trap_code: u32 = 0;
+
 fn recordFailure(status: i32, fault_addr: usize, msg: []const u8) i32 {
     const code_u32: u32 = @bitCast(status);
-    Wasm32FreestandingPAL.recordTrap(code_u32, fault_addr);
-    Wasm32FreestandingPAL.writeErr(msg);
+    last_trap_code = code_u32;
+    if (comptime @hasDecl(ActivePAL, "recordTrap")) {
+        ActivePAL.recordTrap(code_u32, fault_addr);
+    }
+    ActivePAL.writeErr(msg);
     return status;
 }
 
@@ -239,11 +245,18 @@ pub export fn zygos_freestanding_eval_i32(
 }
 
 pub export fn zygos_freestanding_last_trap_code() callconv(.c) u32 {
-    return Wasm32FreestandingPAL.getLastTrapCode();
+    if (comptime @hasDecl(ActivePAL, "getLastTrapCode")) {
+        return ActivePAL.getLastTrapCode();
+    }
+    return last_trap_code;
 }
 
 pub export fn zygos_freestanding_get_timestamp_ns() callconv(.c) i64 {
-    return @truncate(Wasm32FreestandingPAL.getTimestampNs());
+    return @truncate(ActivePAL.getTimestampNs());
+}
+
+pub export fn zygos_freestanding_platform_id() callconv(.c) u32 {
+    return @backingInt(pal.active_platform);
 }
 
 fn _start() callconv(.c) void {}

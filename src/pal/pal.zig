@@ -37,6 +37,12 @@ pub const active_platform: PlatformKind = if (builtin.os.tag == .freestanding or
 else
     .host;
 
+pub const ActiveFreestandingPAL = switch (active_platform) {
+    .arm_cortex_m => arm_cortex_m.ArmCortexMPAL,
+    .riscv_rv32 => riscv_rv32.RiscvRv32PAL,
+    else => wasm32_freestanding.Wasm32FreestandingPAL,
+};
+
 const UnikernelStaticHeap = struct {
     const SIZE: usize = 16384;
     var buf: [SIZE]u8 align(16) = @splat(0);

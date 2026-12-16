@@ -128,8 +128,10 @@ pub fn build(b: *std.Build) void {
     const compile_only_step = b.step("test-compile", "Compile tests without running them");
 
     const is_freestanding = (target.result.os.tag == .freestanding or target.result.os.tag == .uefi or target.result.cpu.arch.isWasm());
+    const is_baremetal_mcu = (target.result.os.tag == .freestanding and
+        (target.result.cpu.arch == .thumb or target.result.cpu.arch == .arm or target.result.cpu.arch == .riscv32));
     const is_wasm_freestanding_minimal = (target.result.os.tag == .freestanding and target.result.cpu.arch.isWasm() and wasm_freestanding_minimal);
-    const c_zygos_module = if (is_wasm_freestanding_minimal) b.createModule(.{
+    const c_zygos_module = if (is_wasm_freestanding_minimal or is_baremetal_mcu) b.createModule(.{
         .root_source_file = b.path("src/pal/freestanding_entry.zig"),
         .target = target,
         .optimize = optimize,
