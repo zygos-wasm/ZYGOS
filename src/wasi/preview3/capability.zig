@@ -20,6 +20,15 @@ pub const CanonicalAbi3Engine = struct {
         return str.len;
     }
 
+    fn FloatBits(comptime T: type) type {
+        return switch (@bitSizeOf(T)) {
+            16 => u16,
+            32 => u32,
+            64 => u64,
+            else => @compileError("unsupported float width in CanonicalAbi3Engine"),
+        };
+    }
+
     pub fn liftOption(comptime T: type, memory: []const u8, ptr: usize) !?T {
         const align_offset: usize = @max(@as(usize, 4), @as(usize, @alignOf(T)));
         const total_size: usize = align_offset + @sizeOf(T);
@@ -29,9 +38,16 @@ pub const CanonicalAbi3Engine = struct {
         const payload_bytes = memory[ptr + align_offset ..][0..@sizeOf(T)];
         return switch (@typeInfo(T)) {
             .int => std.mem.readInt(T, payload_bytes, .little),
-            .float => @bitCast(std.mem.readInt(std.meta.Int(.unsigned, @bitSizeOf(T)), payload_bytes, .little)),
+            .float => @bitCast(std.mem.readInt(FloatBits(T), payload_bytes, .little)),
             .bool => payload_bytes[0] != 0,
-            else => std.mem.bytesToValue(T, payload_bytes),
+            .@"enum" => |e| @fromBackingInt(@intCast(std.mem.readInt(e.tag_type, payload_bytes, .little))),
+            else => blk: {
+                var val = std.mem.bytesToValue(T, payload_bytes);
+                if (comptime @import("builtin").cpu.arch.endian() != .little) {
+                    std.mem.byteSwapAllFields(T, &val);
+                }
+                break :blk val;
+            },
         };
     }
 
@@ -44,9 +60,16 @@ pub const CanonicalAbi3Engine = struct {
             const payload_bytes = dest_memory[dest_ptr + align_offset ..][0..@sizeOf(T)];
             switch (@typeInfo(T)) {
                 .int => std.mem.writeInt(T, payload_bytes, v, .little),
-                .float => std.mem.writeInt(std.meta.Int(.unsigned, @bitSizeOf(T)), payload_bytes, @bitCast(v), .little),
+                .float => std.mem.writeInt(FloatBits(T), payload_bytes, @bitCast(v), .little),
                 .bool => payload_bytes[0] = if (v) 1 else 0,
-                else => @memcpy(payload_bytes, std.mem.asBytes(&v)),
+                .@"enum" => |e| std.mem.writeInt(e.tag_type, payload_bytes, @backingInt(v), .little),
+                else => {
+                    var copy = v;
+                    if (comptime @import("builtin").cpu.arch.endian() != .little) {
+                        std.mem.byteSwapAllFields(T, &copy);
+                    }
+                    @memcpy(payload_bytes, std.mem.asBytes(&copy));
+                },
             }
         } else {
             dest_memory[dest_ptr] = 0;
