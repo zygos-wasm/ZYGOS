@@ -2,6 +2,9 @@ const std = @import("std");
 const builtin = @import("builtin");
 const module_pkg = @import("../module.zig");
 const prometheus = @import("../metrics/prometheus.zig");
+const atomic64 = @import("../sync/atomic64.zig");
+const AtomicU64 = atomic64.AtomicU64;
+const AtomicI64 = atomic64.AtomicI64;
 const BlockingMutex = module_pkg.BlockingMutex;
 
 // Use usize for counters to ensure compatibility with 32-bit wasm targets
@@ -9,7 +12,7 @@ pub var global_decoding_time_ns = std.atomic.Value(usize).init(0);
 pub var global_validation_time_ns = std.atomic.Value(usize).init(0);
 pub var global_jit_compilation_time_ns = std.atomic.Value(usize).init(0);
 pub var global_instantiation_time_ns = std.atomic.Value(usize).init(0);
-var global_id_seq = std.atomic.Value(u64).init(1);
+var global_id_seq = AtomicU64.init(1);
 
 pub fn getNsTimestamp() u64 {
     if (comptime builtin.os.tag == .windows) {
@@ -300,9 +303,9 @@ pub const TelemetryManager = struct {
     validation_hist: Histogram = .{},
     jit_hist: Histogram = .{},
     instantiation_hist: Histogram = .{},
-    traps_total: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    spans_recorded_total: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    active_spans: std.atomic.Value(i64) = std.atomic.Value(i64).init(0),
+    traps_total: AtomicU64 = AtomicU64.init(0),
+    spans_recorded_total: AtomicU64 = AtomicU64.init(0),
+    active_spans: AtomicI64 = AtomicI64.init(0),
     heap_peak_bytes: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
     linear_mem_bytes: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
     mutex: BlockingMutex = .{},

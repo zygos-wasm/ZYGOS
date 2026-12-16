@@ -1,6 +1,7 @@
 //! gdb/registers.zig - Hardware Debug Registers, Native Breakpoint Patching, and Trap Mapping
 const std = @import("std");
 const builtin = @import("builtin");
+const atomic64 = @import("../sync/atomic64.zig");
 
 pub const SIGINT: u8 = 2;
 pub const SIGTRAP: u8 = 5;
@@ -166,9 +167,9 @@ pub const HardwareDebugRegisters = struct {
                 const enable_bit: u64 = @as(u64, 1) << @as(u6, @intCast(slot * 2));
                 if ((self.dr7 & enable_bit) == 0) {
                     dr.* = addr;
-                    self.dr7 |= enable_bit;
                     const rw_shift = @as(u6, @intCast(16 + slot * 4));
-                    self.dr7 &= ~(@as(u64, 0b1111) << rw_shift);
+                    const next_dr7 = (self.dr7 | enable_bit) & ~(@as(u64, 0b1111) << rw_shift);
+                    atomic64.storePtr(u64, &self.dr7, next_dr7, .release);
                     return slot;
                 }
             }
@@ -204,7 +205,6 @@ pub const HardwareDebugRegisters = struct {
                 const enable_bit: u64 = @as(u64, 1) << @as(u6, @intCast(slot * 2));
                 if ((self.dr7 & enable_bit) == 0) {
                     dr.* = addr;
-                    self.dr7 |= enable_bit;
                     const rw_bits: u64 = if (is_write) 0b01 else 0b11;
                     const len_bits: u64 = switch (size) {
                         1 => 0b00,
@@ -214,8 +214,10 @@ pub const HardwareDebugRegisters = struct {
                         else => return error.InvalidWatchpointSize,
                     };
                     const rw_shift = @as(u6, @intCast(16 + slot * 4));
-                    self.dr7 &= ~(@as(u64, 0b1111) << rw_shift);
-                    self.dr7 |= ((rw_bits | (len_bits << 2)) << rw_shift);
+                    var next_dr7 = self.dr7 | enable_bit;
+                    next_dr7 &= ~(@as(u64, 0b1111) << rw_shift);
+                    next_dr7 |= ((rw_bits | (len_bits << 2)) << rw_shift);
+                    atomic64.storePtr(u64, &self.dr7, next_dr7, .release);
                     return slot;
                 }
             }
@@ -241,9 +243,9 @@ pub const HardwareDebugRegisters = struct {
                 if (dr.* == addr) {
                     dr.* = 0;
                     const enable_bit: u64 = @as(u64, 1) << @as(u6, @intCast(slot * 2));
-                    self.dr7 &= ~enable_bit;
                     const rw_shift = @as(u6, @intCast(16 + slot * 4));
-                    self.dr7 &= ~(@as(u64, 0b1111) << rw_shift);
+                    const next_dr7 = self.dr7 & ~enable_bit & ~(@as(u64, 0b1111) << rw_shift);
+                    atomic64.storePtr(u64, &self.dr7, next_dr7, .release);
                 }
             }
         }
@@ -336,7 +338,7 @@ pub const HardwareDebugRegisters = struct {
             }
             return false;
         } else {
-            return (@atomicLoad(u64, &self.dr7, .monotonic) & 0xFF) != 0;
+            return (atomic64.loadPtr(u64, &self.dr7, .acquire) & 0xFF) != 0;
         }
     }
 

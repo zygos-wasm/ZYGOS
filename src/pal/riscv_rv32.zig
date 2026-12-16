@@ -17,7 +17,8 @@ pub const RiscvRv32PAL = struct {
     // MTIME Memory-Mapped Timer Register
     pub const MTIME_MMIO: *volatile u64 = @ptrFromInt(0x0200BFF8);
 
-    var simulated_cycles = std.atomic.Value(u64).init(0);
+    var simulated_cycles: if (@sizeOf(usize) >= 8) std.atomic.Value(u64) else u64 =
+        if (@sizeOf(usize) >= 8) std.atomic.Value(u64).init(0) else 0;
     var console_buf: [4096]u8 = undefined;
     var console_pos: usize = 0;
 
@@ -46,7 +47,12 @@ pub const RiscvRv32PAL = struct {
             );
             return cycles;
         } else {
-            return simulated_cycles.fetchAdd(1, .acq_rel) + 1;
+            if (comptime @sizeOf(usize) >= 8) {
+                return simulated_cycles.fetchAdd(1, .acq_rel) + 1;
+            } else {
+                simulated_cycles += 1;
+                return simulated_cycles;
+            }
         }
     }
 

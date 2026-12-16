@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 
 // 1. Types from vm/types.zig
 pub const vm_types = @import("vm/types.zig");
+pub const atomic_sync = @import("vm/atomic_sync.zig");
 pub const Frame = vm_types.Frame;
 pub const Stack = vm_types.Stack;
 pub const FrameStack = vm_types.FrameStack;

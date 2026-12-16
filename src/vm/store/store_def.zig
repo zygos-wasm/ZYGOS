@@ -51,21 +51,23 @@ pub const WasiHostContext = union(enum) {
 };
 
 pub const Metrics = struct {
-    instr_count: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    call_count: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    memory_growth_count: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    trap_count: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    jit_ic_hits: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    jit_ic_misses: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    jit_devirt_hits: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    jit_trampoline_hits: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    const AtomicU64 = @import("../../sync/atomic64.zig").AtomicU64;
+
+    instr_count: AtomicU64 = AtomicU64.init(0),
+    call_count: AtomicU64 = AtomicU64.init(0),
+    memory_growth_count: AtomicU64 = AtomicU64.init(0),
+    trap_count: AtomicU64 = AtomicU64.init(0),
+    jit_ic_hits: AtomicU64 = AtomicU64.init(0),
+    jit_ic_misses: AtomicU64 = AtomicU64.init(0),
+    jit_devirt_hits: AtomicU64 = AtomicU64.init(0),
+    jit_trampoline_hits: AtomicU64 = AtomicU64.init(0),
 
     /// Concurrent Background JIT Compilation
-    bg_jit_jobs_enqueued: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    bg_jit_jobs_completed: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    bg_jit_jobs_dropped: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    bg_jit_jobs_failed: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    bg_jit_total_compile_ns: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    bg_jit_jobs_enqueued: AtomicU64 = AtomicU64.init(0),
+    bg_jit_jobs_completed: AtomicU64 = AtomicU64.init(0),
+    bg_jit_jobs_dropped: AtomicU64 = AtomicU64.init(0),
+    bg_jit_jobs_failed: AtomicU64 = AtomicU64.init(0),
+    bg_jit_total_compile_ns: AtomicU64 = AtomicU64.init(0),
 
     pub fn incInstr(self: *Metrics) void {
         _ = self.instr_count.fetchAdd(1, .monotonic);

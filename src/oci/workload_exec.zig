@@ -157,15 +157,16 @@ pub fn executeInProcess(
     store.enforce_security_audit = true;
     isolation.registerSignalHandlers();
     if (state.cpu_limit_ms) |limit_ms| {
+        const atomic64 = @import("../sync/atomic64.zig");
         if (limit_ms > 0) {
             const ticks = @max(1, @divTrunc(limit_ms, 10));
-            const cur_epoch = @atomicLoad(u64, store.epoch_ptr.?, .acquire);
-            @atomicStore(u64, &store.epoch_deadline, cur_epoch + @as(u64, @intCast(ticks)), .release);
+            const cur_epoch = atomic64.loadPtr(u64, store.epoch_ptr.?, .acquire);
+            atomic64.storePtr(u64, &store.epoch_deadline, cur_epoch + @as(u64, @intCast(ticks)), .release);
         } else {
-            @atomicStore(u64, &store.epoch_deadline, std.math.maxInt(u64), .release);
+            atomic64.storePtr(u64, &store.epoch_deadline, std.math.maxInt(u64), .release);
         }
     } else {
-        @atomicStore(u64, &store.epoch_deadline, std.math.maxInt(u64), .release);
+        @import("../sync/atomic64.zig").storePtr(u64, &store.epoch_deadline, std.math.maxInt(u64), .release);
     }
 
     isolation.applyCgroupsV2Limits(&store);
@@ -257,15 +258,16 @@ fn runLinuxIsolatedChild(
     store.attachEpochManager(&epoch_mgr);
     store.enforce_security_audit = true;
     if (state.cpu_limit_ms) |limit_ms| {
+        const atomic64 = @import("../sync/atomic64.zig");
         if (limit_ms > 0) {
             const ticks = @max(1, @divTrunc(limit_ms, 10));
-            const cur_epoch = @atomicLoad(u64, store.epoch_ptr.?, .acquire);
-            @atomicStore(u64, &store.epoch_deadline, cur_epoch + @as(u64, @intCast(ticks)), .release);
+            const cur_epoch = atomic64.loadPtr(u64, store.epoch_ptr.?, .acquire);
+            atomic64.storePtr(u64, &store.epoch_deadline, cur_epoch + @as(u64, @intCast(ticks)), .release);
         } else {
-            @atomicStore(u64, &store.epoch_deadline, std.math.maxInt(u64), .release);
+            atomic64.storePtr(u64, &store.epoch_deadline, std.math.maxInt(u64), .release);
         }
     } else {
-        @atomicStore(u64, &store.epoch_deadline, std.math.maxInt(u64), .release);
+        @import("../sync/atomic64.zig").storePtr(u64, &store.epoch_deadline, std.math.maxInt(u64), .release);
     }
     isolation.registerSignalHandlers();
     try isolation.registerActiveStore(&store);

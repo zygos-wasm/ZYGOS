@@ -4,6 +4,8 @@ const gc_header = @import("gc_header.zig");
 const card_table = @import("card_table.zig");
 const compressed_ptr = @import("compressed_ptr.zig");
 const BlockingMutex = @import("../module.zig").BlockingMutex;
+const atomic64 = @import("../sync/atomic64.zig");
+const AtomicU64 = atomic64.AtomicU64;
 
 pub const CompressedGcPtr = compressed_ptr.CompressedGcPtr;
 
@@ -13,8 +15,8 @@ pub const MAX_TLAB_PAYLOAD_SIZE: usize = 0xFFFFFF; // 16 MiB - 1 (24-bit payload
 pub const CACHELINE_SIZE: usize = 64; // Cache-Line alignment
 
 const MAX_LIVE_MANAGERS: usize = 1024;
-var next_manager_id: std.atomic.Value(u64) align(CACHELINE_SIZE) = std.atomic.Value(u64).init(1);
-var manager_generations: [MAX_LIVE_MANAGERS]std.atomic.Value(u64) align(CACHELINE_SIZE) = @splat(std.atomic.Value(u64).init(0));
+var next_manager_id: AtomicU64 align(CACHELINE_SIZE) = AtomicU64.init(1);
+var manager_generations: [MAX_LIVE_MANAGERS]AtomicU64 align(CACHELINE_SIZE) = @splat(AtomicU64.init(0));
 
 /// Extended Single Word Header including payload size for exact variable-sized scavenging
 pub const TlabObjectHeader = packed struct(u64) {
@@ -135,13 +137,13 @@ pub const TlabAllocator = struct {
             self.global_allocator.destroy(blk);
         }
         self.allocated_blocks.deinit(self.global_allocator);
-        self.manager_id = 0;
+        atomic64.storePtr(u64, &self.manager_id, 0, .release);
     }
 
     /// Fast-path bump-pointer allocation in thread-local TLAB scoped to this allocator instance.
     pub inline fn allocateFastFor(self: *const TlabAllocator, size: usize, type_id: u32) ?[*]u8 {
         if (!tlab_initialized) return null;
-        const mgr_id = @atomicLoad(u64, &self.manager_id, .acquire);
+        const mgr_id = atomic64.loadPtr(u64, &self.manager_id, .acquire);
         if (mgr_id == 0 or thread_tlab.manager_id != mgr_id) return null;
         return allocateFast(size, type_id);
     }
@@ -504,7 +506,7 @@ pub const TlabAllocator = struct {
         }
 
         const new_mgr_id = next_manager_id.fetchAdd(1, .monotonic);
-        @atomicStore(u64, &self.manager_id, new_mgr_id, .release);
+        atomic64.storePtr(u64, &self.manager_id, new_mgr_id, .release);
         manager_generations[self.registry_slot].store(new_mgr_id, .release);
         tlab_initialized = false;
         thread_tlab = .{};

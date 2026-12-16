@@ -74,6 +74,7 @@ pub const MemorySharedState = struct {
     mutex: module.BlockingMutex = .{},
     rwlock: SpinRwLock = .{},
     waiters: ?*Waiter = null,
+    atomic64_stripes: @import("../../sync/atomic64.zig").GuestAtomic64Stripes = .{},
 };
 
 pub const MemoryInstance = struct {

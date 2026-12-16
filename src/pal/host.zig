@@ -5,9 +5,76 @@ const builtin = @import("builtin");
 extern "kernel32" fn QueryPerformanceCounter(lpPerformanceCount: *i64) callconv(.winapi) i32;
 extern "kernel32" fn QueryPerformanceFrequency(lpFrequency: *i64) callconv(.winapi) i32;
 
+// Self-contained 64-bit atomic helper inside src/pal/ so freestanding targets
+// rooted at src/pal/freestanding_entry.zig do not import outside their module path.
+fn PalAtomic64(comptime T: type) type {
+    if (@sizeOf(usize) >= 8) return std.atomic.Value(T);
+    return struct {
+        raw: T,
+        lock: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+
+        pub fn init(v: T) @This() {
+            return .{ .raw = v };
+        }
+
+        fn acquire(self: *@This()) void {
+            if (comptime builtin.os.tag == .windows) {
+                if (self.lock.cmpxchgStrong(0, 1, .acquire, .monotonic) == null) return;
+                while (self.lock.swap(2, .acquire) != 0) {
+                    const expected: u32 = 2;
+                    _ = std.os.windows.ntdll.RtlWaitOnAddress(&self.lock.raw, &expected, @sizeOf(u32), null);
+                }
+            } else {
+                while (self.lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) {
+                    std.atomic.spinLoopHint();
+                    if (comptime !builtin.single_threaded and builtin.os.tag != .freestanding) {
+                        std.Thread.yield() catch {};
+                    }
+                }
+            }
+        }
+
+        fn release(self: *@This()) void {
+            if (comptime builtin.os.tag == .windows) {
+                if (self.lock.swap(0, .release) == 2) {
+                    std.os.windows.ntdll.RtlWakeAddressSingle(&self.lock.raw);
+                }
+            } else {
+                self.lock.store(0, .release);
+            }
+        }
+
+        pub fn load(self: *@This(), comptime order: std.builtin.AtomicOrder) T {
+            _ = order;
+            self.acquire();
+            defer self.release();
+            const ptr: *const volatile T = &self.raw;
+            return ptr.*;
+        }
+
+        pub fn store(self: *@This(), v: T, comptime order: std.builtin.AtomicOrder) void {
+            _ = order;
+            self.acquire();
+            defer self.release();
+            const ptr: *volatile T = &self.raw;
+            ptr.* = v;
+        }
+
+        pub fn fetchAdd(self: *@This(), delta: T, comptime order: std.builtin.AtomicOrder) T {
+            _ = order;
+            self.acquire();
+            defer self.release();
+            const ptr: *volatile T = &self.raw;
+            const old = ptr.*;
+            ptr.* = old +% delta;
+            return old;
+        }
+    };
+}
+
 pub const HostPAL = struct {
-    var host_start_counter = std.atomic.Value(u64).init(100);
-    var cached_qpc_frequency = std.atomic.Value(i64).init(0);
+    var host_start_counter = PalAtomic64(u64).init(100);
+    var cached_qpc_frequency = PalAtomic64(i64).init(0);
 
     pub fn getTimestampNs() i128 {
         if (builtin.os.tag == .windows) {

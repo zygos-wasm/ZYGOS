@@ -1,15 +1,16 @@
 const std = @import("std");
+const AtomicU64 = @import("../sync/atomic64.zig").AtomicU64;
 
 /// VM Execution Interruption Manager:
 /// Handles asynchronous execution aborts, timeouts, and fuel/gas exhaustion interrupt handles.
 pub const InterruptionManager = struct {
     abort_requested: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-    remaining_fuel: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    remaining_fuel: AtomicU64 = AtomicU64.init(0),
     enable_metering: bool = false,
 
     pub fn init(fuel_limit: u64, enable_metering: bool) InterruptionManager {
         return .{
-            .remaining_fuel = std.atomic.Value(u64).init(fuel_limit),
+            .remaining_fuel = AtomicU64.init(fuel_limit),
             .enable_metering = enable_metering,
         };
     }

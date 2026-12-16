@@ -51,25 +51,7 @@ pub const EventLoop = struct {
 
     rate_limit_events_per_sec: std.atomic.Value(usize) = std.atomic.Value(usize).init(10000),
     events_this_second: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
-    last_second_timestamp: (if (builtin.cpu.arch.isWasm() and builtin.os.tag == .freestanding) struct {
-        raw: i64 = 0,
-        pub fn init(v: i64) @This() {
-            return .{ .raw = v };
-        }
-        pub inline fn load(self: *const @This(), _: std.builtin.AtomicOrder) i64 {
-            return self.raw;
-        }
-        pub inline fn store(self: *@This(), v: i64, _: std.builtin.AtomicOrder) void {
-            self.raw = v;
-        }
-        pub inline fn cmpxchgStrong(self: *@This(), expected: i64, new_val: i64, _: std.builtin.AtomicOrder, _: std.builtin.AtomicOrder) ?i64 {
-            if (self.raw == expected) {
-                self.raw = new_val;
-                return null;
-            }
-            return self.raw;
-        }
-    } else std.atomic.Value(i64)) = if (builtin.cpu.arch.isWasm() and builtin.os.tag == .freestanding) .{ .raw = 0 } else std.atomic.Value(i64).init(0),
+    last_second_timestamp: @import("../../sync/atomic64.zig").AtomicI64 = @import("../../sync/atomic64.zig").AtomicI64.init(0),
 
     iocp_port: if (builtin.os.tag == .windows) ?std.os.windows.HANDLE else void = if (builtin.os.tag == .windows) null else {},
     epoll_fd: if (builtin.os.tag == .linux) std.posix.fd_t else void = if (builtin.os.tag == .linux) -1 else {},

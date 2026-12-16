@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const AtomicU64 = @import("../sync/atomic64.zig").AtomicU64;
 
 pub const WASM_PAGE_SIZE: usize = 65536;
 pub const MAX_WASM_PAGES: usize = 65536; // 4GB max memory
@@ -7,7 +8,7 @@ pub const BITSET_WORDS: usize = MAX_WASM_PAGES / 64; // 1024 u64 words (8KB bits
 
 /// High-Performance O(1) Atomic Dirty Page Bitset for WASM Linear Memory Tracking
 pub const DirtyPageBitset = struct {
-    words: [BITSET_WORDS]std.atomic.Value(u64) = @splat(std.atomic.Value(u64).init(0)),
+    words: [BITSET_WORDS]AtomicU64 = @splat(AtomicU64.init(0)),
     dirty_word_count: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
 
     pub fn init() DirtyPageBitset {

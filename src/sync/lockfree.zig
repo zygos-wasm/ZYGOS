@@ -232,7 +232,7 @@ pub fn LockFreeHashTable(comptime K: type, comptime V: type) type {
             key: K,
             value: V,
             state: std.atomic.Value(SlotState) align(64) = std.atomic.Value(SlotState).init(.empty),
-            seq: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+            seq: @import("atomic64.zig").AtomicU64 = @import("atomic64.zig").AtomicU64.init(0),
         };
 
         entries: []Entry,
@@ -244,7 +244,7 @@ pub fn LockFreeHashTable(comptime K: type, comptime V: type) type {
             const entries = try allocator.alloc(Entry, capacity);
             for (entries) |*entry| {
                 entry.state = std.atomic.Value(SlotState).init(.empty);
-                entry.seq = std.atomic.Value(u64).init(0);
+                entry.seq = @import("atomic64.zig").AtomicU64.init(0);
             }
             return .{
                 .entries = entries,

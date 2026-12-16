@@ -196,10 +196,12 @@ pub const AutoTuningTierManager = struct {
 
 /// Prometheus Metrics Exporter
 pub const PrometheusMetricsExporter = struct {
-    executed_instructions: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    jit_compilations: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    live_migrations: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    gc_pauses_us: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    const AtomicU64 = @import("sync/atomic64.zig").AtomicU64;
+
+    executed_instructions: AtomicU64 = AtomicU64.init(0),
+    jit_compilations: AtomicU64 = AtomicU64.init(0),
+    live_migrations: AtomicU64 = AtomicU64.init(0),
+    gc_pauses_us: AtomicU64 = AtomicU64.init(0),
 
     pub fn generatePrometheusMetrics(self: *PrometheusMetricsExporter, allocator: std.mem.Allocator) ![]const u8 {
         return try std.fmt.allocPrint(allocator,

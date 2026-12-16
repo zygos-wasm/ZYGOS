@@ -202,14 +202,15 @@ pub const EpochManager = struct {
     }
 
     pub fn stepEpoch(self: *EpochManager) void {
-        _ = @atomicRmw(u64, &self.epoch, .Add, 1, .release);
+        const atomic64 = @import("../sync/atomic64.zig");
+        _ = atomic64.rmwPtr(u64, &self.epoch, .Add, 1, .release);
 
         self.lock();
         var current = self.first_store;
         var any_expired = false;
         while (current) |store| : (current = store.next_epoch_store) {
             if (store.epoch_ptr) |ptr| {
-                if (ptr.* >= store.epoch_deadline) {
+                if (atomic64.loadPtr(u64, ptr, .acquire) >= atomic64.loadPtr(u64, &store.epoch_deadline, .acquire)) {
                     any_expired = true;
                     if (store.getActiveThreadId()) |tid| {
                         self.signalThreadOob(store, tid);

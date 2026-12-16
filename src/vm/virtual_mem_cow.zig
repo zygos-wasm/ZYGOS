@@ -99,7 +99,7 @@ pub const CowReplica = struct {
     snapshot: *const CowSnapshot,
     base_ptr: [*]u8,
     size: usize,
-    fault_count: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    fault_count: @import("../sync/atomic64.zig").AtomicU64 = @import("../sync/atomic64.zig").AtomicU64.init(0),
     is_cow_mapped: bool = true,
     os_cow_backed: bool = false,
     dirty_pages: std.AutoHashMap(usize, void),

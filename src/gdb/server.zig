@@ -5,6 +5,9 @@ const types = @import("../types.zig");
 const transport = @import("transport.zig");
 const registers = @import("registers.zig");
 const module_pkg = @import("../module.zig");
+const atomic64 = @import("../sync/atomic64.zig");
+const AtomicU64 = atomic64.AtomicU64;
+const AtomicI64 = atomic64.AtomicI64;
 const BlockingMutex = module_pkg.BlockingMutex;
 const futexWait = module_pkg.futexWait;
 const futexWake = module_pkg.futexWake;
@@ -23,7 +26,7 @@ pub const GdbState = struct {
     store: ?*vm.Store = null,
     port: u16 = 0,
     server_fd: SocketHandle = transport.INVALID_HANDLE,
-    client_fd: std.atomic.Value(i64) = std.atomic.Value(i64).init(-1),
+    client_fd: AtomicI64 = AtomicI64.init(-1),
 
     running: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     has_client: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
@@ -51,7 +54,7 @@ pub const GdbState = struct {
     active_waiters: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     inspect_mutex: BlockingMutex = .{},
     active_interp_ptr: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
-    current_pc: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    current_pc: AtomicU64 = AtomicU64.init(0),
 
     pub fn init(allocator: std.mem.Allocator) !*GdbState {
         const self = try allocator.create(GdbState);

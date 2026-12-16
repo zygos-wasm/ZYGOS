@@ -14,6 +14,14 @@ inline fn toLE(comptime T: type, value: T) T {
     return bounds_check.BoundsChecker.toLittleEndianFor(builtin.cpu.arch.endian(), T, value);
 }
 
+inline fn isNativeGuestAtomic(comptime T: type) bool {
+    return @sizeOf(T) <= @sizeOf(usize) and @sizeOf(T) <= 8;
+}
+
+inline fn isStripedGuestAtomic64(comptime T: type) bool {
+    return @sizeOf(T) == 8 and @sizeOf(usize) < 8;
+}
+
 pub fn readMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstance, address: u64) !T {
     interp.checkWatchpoint(false, address, @sizeOf(T));
     if (mem.data_race_detector) |dr| {
@@ -29,9 +37,14 @@ pub fn readMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstance,
     const safe_address = address & mask;
     if (@intFromPtr(mem.data.ptr + safe_address) % @alignOf(T) != 0) return error.MemoryAddressNotAligned;
     const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_address));
-    const raw = if (comptime @sizeOf(T) <= 8)
+    const raw = if (comptime isNativeGuestAtomic(T))
         @atomicLoad(T, ptr, .seq_cst)
-    else blk: {
+    else if (comptime isStripedGuestAtomic64(T)) blk: {
+        const stripe = mem.shared_state.atomic64_stripes.stripe(safe_address);
+        stripe.lock();
+        defer stripe.unlock();
+        break :blk ptr.*;
+    } else blk: {
         const state = mem.shared_state;
         state.mutex.lock();
         defer state.mutex.unlock();
@@ -56,8 +69,13 @@ pub fn writeMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstance
     if (@intFromPtr(mem.data.ptr + safe_address) % @alignOf(T) != 0) return error.MemoryAddressNotAligned;
     const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_address));
     const le_val = toLE(T, value);
-    if (comptime @sizeOf(T) <= 8) {
+    if (comptime isNativeGuestAtomic(T)) {
         @atomicStore(T, ptr, le_val, .seq_cst);
+    } else if (comptime isStripedGuestAtomic64(T)) {
+        const stripe = mem.shared_state.atomic64_stripes.stripe(safe_address);
+        stripe.lock();
+        defer stripe.unlock();
+        ptr.* = le_val;
     } else {
         const state = mem.shared_state;
         state.mutex.lock();
@@ -82,7 +100,7 @@ pub fn rmwMemoryAtomic(interp: anytype, comptime T: type, comptime op: std.lang.
     const safe_address = address & mask;
     if (@intFromPtr(mem.data.ptr + safe_address) % @alignOf(T) != 0) return error.MemoryAddressNotAligned;
     const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_address));
-    const old_val = if (comptime @sizeOf(T) <= 8) blk: {
+    const old_val = if (comptime isNativeGuestAtomic(T)) blk: {
         if (comptime builtin.cpu.arch.endian() != .little and @sizeOf(T) > 1 and (op == .Add or op == .Sub)) {
             var cur_le = @atomicLoad(T, ptr, .seq_cst);
             while (true) {
@@ -101,6 +119,22 @@ pub fn rmwMemoryAtomic(interp: anytype, comptime T: type, comptime op: std.lang.
             }
         }
         break :blk fromLE(T, @atomicRmw(T, ptr, op, toLE(T, value), .seq_cst));
+    } else if (comptime isStripedGuestAtomic64(T)) blk: {
+        const stripe = mem.shared_state.atomic64_stripes.stripe(safe_address);
+        stripe.lock();
+        defer stripe.unlock();
+        const old = fromLE(T, ptr.*);
+        const next = switch (op) {
+            .Add => old +% value,
+            .Sub => old -% value,
+            .And => old & value,
+            .Or => old | value,
+            .Xor => old ^ value,
+            .Xchg => value,
+            else => value,
+        };
+        ptr.* = toLE(T, next);
+        break :blk old;
     } else blk: {
         const state = mem.shared_state;
         state.mutex.lock();
@@ -139,12 +173,24 @@ pub fn cmpxchgMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstan
     const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_address));
     const exp_le = toLE(T, expected);
     const rep_le = toLE(T, replacement);
-    if (comptime @sizeOf(T) <= 8) {
+    if (comptime isNativeGuestAtomic(T)) {
         if (@cmpxchgStrong(T, ptr, exp_le, rep_le, .seq_cst, .seq_cst)) |old_le| {
             return fromLE(T, old_le);
         } else {
             mem.markMemoryWrite(@intCast(safe_address), size);
             return expected;
+        }
+    } else if (comptime isStripedGuestAtomic64(T)) {
+        const stripe = mem.shared_state.atomic64_stripes.stripe(safe_address);
+        stripe.lock();
+        defer stripe.unlock();
+        const old = fromLE(T, ptr.*);
+        if (old == expected) {
+            ptr.* = rep_le;
+            mem.markMemoryWrite(@intCast(safe_address), size);
+            return expected;
+        } else {
+            return old;
         }
     } else {
         const state = mem.shared_state;

@@ -96,6 +96,7 @@ pub const wasm_c_api = if (!(builtin.cpu.arch.isWasm() and builtin.os.tag == .fr
 
 pub const sync = struct {
     pub const lockfree = @import("sync/lockfree.zig");
+    pub const atomic64 = @import("sync/atomic64.zig");
 };
 
 comptime {

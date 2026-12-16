@@ -46,28 +46,26 @@ pub const Memory64Engine = struct {
 
 /// Wasm Threads v2 Proposal Engine (Shared-Everything-Threads & Atomic Operations).
 pub const ThreadsV2Engine = struct {
+    const atomic64 = @import("../sync/atomic64.zig");
+
     /// Atomic Add i64 at specified 64-bit memory address
     pub fn atomicRmwAddI64(ptr: *u64, value: u64) u64 {
-        const atomic_ptr = @as(*std.atomic.Value(u64), @ptrCast(ptr));
-        return atomic_ptr.fetchAdd(value, .seq_cst);
+        return atomic64.rmwPtr(u64, ptr, .Add, value, .seq_cst);
     }
 
     /// Atomic Load i64
     pub fn atomicLoadI64(ptr: *const u64) u64 {
-        const atomic_ptr = @as(*const std.atomic.Value(u64), @ptrCast(ptr));
-        return atomic_ptr.load(.seq_cst);
+        return atomic64.loadPtr(u64, ptr, .seq_cst);
     }
 
     /// Atomic Store i64
     pub fn atomicStoreI64(ptr: *u64, value: u64) void {
-        const atomic_ptr = @as(*std.atomic.Value(u64), @ptrCast(ptr));
-        atomic_ptr.store(value, .seq_cst);
+        atomic64.storePtr(u64, ptr, value, .seq_cst);
     }
 
     /// Atomic Compare-And-Swap i64
     pub fn atomicCompareAndSwapI64(ptr: *u64, expected: u64, new_val: u64) bool {
-        const atomic_ptr = @as(*std.atomic.Value(u64), @ptrCast(ptr));
-        return (atomic_ptr.cmpxchgStrong(expected, new_val, .seq_cst, .seq_cst) == null);
+        return (atomic64.cmpxchgStrongPtr(u64, ptr, expected, new_val, .seq_cst, .seq_cst) == null);
     }
 };
 

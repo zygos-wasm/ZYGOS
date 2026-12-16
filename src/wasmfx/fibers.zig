@@ -41,7 +41,7 @@ pub const WasmFxFiberTask = struct {
     native_arg: u64 = 0,
     result_value: u64 = 0,
     last_error: ?anyerror = null,
-    resume_count: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    resume_count: @import("../sync/atomic64.zig").AtomicU64 = @import("../sync/atomic64.zig").AtomicU64.init(0),
 
     pub fn getState(self: *const WasmFxFiberTask) FiberTaskState {
         return @fromBackingInt(@intCast(self.state.load(.acquire)));
@@ -103,7 +103,7 @@ pub const WasmFxFiberScheduler = struct {
     tasks: std.AutoHashMapUnmanaged(u32, *WasmFxFiberTask) = .empty,
     next_task_id: std.atomic.Value(u32) = std.atomic.Value(u32).init(1),
     active_task_id: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
-    total_context_switches: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    total_context_switches: @import("../sync/atomic64.zig").AtomicU64 = @import("../sync/atomic64.zig").AtomicU64.init(0),
     ready_epoch: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     mutex: module.BlockingMutex = .{},
     tenant_quota: ?*@import("../vm/tenant_quota.zig").TenantQuota = null,

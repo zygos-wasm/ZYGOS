@@ -275,8 +275,9 @@ pub fn wasi_clock_time_get(
     var t: u64 = 0;
     if (store.wasi_ctx) |ctx_ptr| {
         const ctx = @as(*WasiContext, @ptrCast(@alignCast(ctx_ptr)));
-        if (ctx.is_deterministic_time or ctx.virtual_clock_base > 0) {
-            t = @atomicRmw(u64, &ctx.virtual_clock_base, .Add, ctx.virtual_clock_step, .seq_cst) + ctx.virtual_clock_step;
+        const atomic64 = @import("../../sync/atomic64.zig");
+        if (ctx.is_deterministic_time or atomic64.loadPtr(u64, &ctx.virtual_clock_base, .acquire) > 0) {
+            t = atomic64.rmwPtr(u64, &ctx.virtual_clock_base, .Add, ctx.virtual_clock_step, .seq_cst) + ctx.virtual_clock_step;
         } else {
             t = readHostClock(clock_id) catch {
                 results[0] = .{ .i32 = @intCast(@backingInt(WasiError.inval)) };

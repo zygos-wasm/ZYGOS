@@ -1,4 +1,5 @@
 const std = @import("std");
+const atomic64 = @import("../sync/atomic64.zig");
 
 pub const GcMarkColor = enum(u2) {
     white = 0, // Unvisited / Candidate for collection
@@ -31,12 +32,12 @@ pub const GcObjectHeader = packed struct(u64) {
 
     pub fn setMarkColorAtomic(self: *align(@alignOf(u64)) GcObjectHeader, color: GcMarkColor) void {
         const word_ptr: *u64 = @ptrCast(self);
-        var expected = @atomicLoad(u64, word_ptr, .monotonic);
+        var expected = atomic64.loadPtr(u64, word_ptr, .monotonic);
         while (true) {
             var updated: GcObjectHeader = @bitCast(expected);
             updated.mark_color = color;
             const desired: u64 = @bitCast(updated);
-            if (@cmpxchgWeak(u64, word_ptr, expected, desired, .acq_rel, .monotonic)) |actual| {
+            if (atomic64.cmpxchgWeakPtr(u64, word_ptr, expected, desired, .acq_rel, .monotonic)) |actual| {
                 expected = actual;
             } else {
                 return;
@@ -46,7 +47,7 @@ pub const GcObjectHeader = packed struct(u64) {
 
     pub fn getMarkColorAtomic(self: *align(@alignOf(u64)) const GcObjectHeader) GcMarkColor {
         const word_ptr: *const u64 = @ptrCast(self);
-        const hdr: GcObjectHeader = @bitCast(@atomicLoad(u64, word_ptr, .acquire));
+        const hdr: GcObjectHeader = @bitCast(atomic64.loadPtr(u64, word_ptr, .acquire));
         return hdr.mark_color;
     }
 

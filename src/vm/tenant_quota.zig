@@ -4,32 +4,7 @@
 //! file descriptors, sockets, streams, and fibers, with zero TOCTOU windows.
 
 const std = @import("std");
-const builtin = @import("builtin");
-
-fn AtomicU64(comptime T: type) type {
-    if (comptime builtin.cpu.arch.isWasm() and builtin.os.tag == .freestanding) {
-        return struct {
-            raw: T,
-            pub fn init(v: T) @This() {
-                return .{ .raw = v };
-            }
-            pub inline fn load(self: *const @This(), _: std.builtin.AtomicOrder) T {
-                return self.raw;
-            }
-            pub inline fn store(self: *@This(), v: T, _: std.builtin.AtomicOrder) void {
-                self.raw = v;
-            }
-            pub inline fn cmpxchgWeak(self: *@This(), expected: T, new_val: T, _: std.builtin.AtomicOrder, _: std.builtin.AtomicOrder) ?T {
-                if (self.raw == expected) {
-                    self.raw = new_val;
-                    return null;
-                }
-                return self.raw;
-            }
-        };
-    }
-    return std.atomic.Value(T);
-}
+const AtomicU64 = @import("../sync/atomic64.zig").Atomic64;
 
 pub const TenantLimits = struct {
     max_memory_bytes: u64 = std.math.maxInt(u64),

@@ -1,15 +1,16 @@
 const std = @import("std");
+const AtomicU64 = @import("../sync/atomic64.zig").AtomicU64;
 
 /// Fuel Metering Engine:
 /// Tracks instruction execution gas consumption to prevent infinite loops and enforce strict resource bounds in guest WASM modules.
 pub const FuelMeteringEngine = struct {
-    remaining_fuel: std.atomic.Value(u64),
+    remaining_fuel: AtomicU64,
     initial_fuel: u64,
     enable_strict_abort: bool = true,
 
     pub fn init(initial_fuel: u64) FuelMeteringEngine {
         return .{
-            .remaining_fuel = std.atomic.Value(u64).init(initial_fuel),
+            .remaining_fuel = AtomicU64.init(initial_fuel),
             .initial_fuel = initial_fuel,
         };
     }

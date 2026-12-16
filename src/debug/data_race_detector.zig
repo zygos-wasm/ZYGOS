@@ -1,12 +1,13 @@
 const std = @import("std");
 const dwarf = @import("../dwarf.zig");
 const BlockingMutex = @import("../module.zig").BlockingMutex;
+const AtomicU64 = @import("../sync/atomic64.zig").AtomicU64;
 
 pub const ShadowSlot = struct {
-    seq: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    thread_id: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    meta: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    pc: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    seq: AtomicU64 = AtomicU64.init(0),
+    thread_id: AtomicU64 = AtomicU64.init(0),
+    meta: AtomicU64 = AtomicU64.init(0),
+    pc: AtomicU64 = AtomicU64.init(0),
 };
 
 pub const ShadowCell = struct {

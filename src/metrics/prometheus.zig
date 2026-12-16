@@ -1,4 +1,7 @@
 const std = @import("std");
+const atomic64 = @import("../sync/atomic64.zig");
+const AtomicU64 = atomic64.AtomicU64;
+const AtomicI64 = atomic64.AtomicI64;
 
 /// Prometheus Metrics Exporter (Prometheus exposition text format)
 /// Exposes counters and histograms of VM resource usage in Prometheus collector format.
@@ -29,9 +32,9 @@ pub const MetricSample = struct {
 
 // ─── Atomic Counters and Gauges ───────────────────────────────────────────────
 
-/// Atomic accumulator counter (lock-free, thread-safe).
+/// Atomic accumulator counter (lock-free on 64-bit, striped-lock synchronized on 32-bit).
 pub const AtomicCounter = struct {
-    value: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    value: AtomicU64 = AtomicU64.init(0),
 
     pub inline fn inc(self: *AtomicCounter) void {
         _ = self.value.fetchAdd(1, .monotonic);
@@ -52,7 +55,7 @@ pub const AtomicCounter = struct {
 
 /// Atomic gauge (inc/dec).
 pub const AtomicGauge = struct {
-    value: std.atomic.Value(i64) = std.atomic.Value(i64).init(0),
+    value: AtomicI64 = AtomicI64.init(0),
 
     pub inline fn set(self: *AtomicGauge, n: i64) void {
         self.value.store(n, .release);
@@ -81,9 +84,9 @@ pub const LatencyHistogram = struct {
         10_000, 25_000, 50_000, 100_000, 250_000, std.math.inf(f64),
     };
 
-    buckets: [16]std.atomic.Value(u64) = @splat(std.atomic.Value(u64).init(0)),
-    sum: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    count: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    buckets: [16]AtomicU64 = @splat(AtomicU64.init(0)),
+    sum: AtomicU64 = AtomicU64.init(0),
+    count: AtomicU64 = AtomicU64.init(0),
 
     pub fn observe(self: *LatencyHistogram, value_us: f64) void {
         _ = self.count.fetchAdd(1, .monotonic);

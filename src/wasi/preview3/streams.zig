@@ -231,7 +231,7 @@ pub const AsyncIoEvent = struct {
 };
 
 pub const DeterministicEventLoop = struct {
-    logical_clock: std.atomic.Value(u64) = std.atomic.Value(u64).init(1),
+    logical_clock: @import("../../sync/atomic64.zig").AtomicU64 = @import("../../sync/atomic64.zig").AtomicU64.init(1),
 
     pub fn nextSequenceId(self: *DeterministicEventLoop) u64 {
         return self.logical_clock.fetchAdd(1, .monotonic);
