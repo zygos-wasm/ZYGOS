@@ -573,7 +573,7 @@ fn resumeExecutionInner(store: *Store) WasmError![]Value {
         if (instance.mem_addrs.len > 0) {
             const mem = &store.mems.items[instance.mem_addrs[0]];
             traps.active_memory_base = @intFromPtr(mem.data.ptr);
-            traps.active_memory_size = 8 * 1024 * 1024 * 1024;
+            traps.active_memory_size = if (@sizeOf(usize) >= 8) 8 * 1024 * 1024 * 1024 else std.math.maxInt(usize);
         } else {
             traps.active_memory_base = 0;
             traps.active_memory_size = 0;

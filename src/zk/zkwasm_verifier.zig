@@ -215,7 +215,7 @@ pub const AsyncProverJob = struct {
     fn futexWait(ptr: *const std.atomic.Value(u32), expected: u32) void {
         const os_tag = builtin.os.tag;
         if (comptime os_tag == .linux) {
-            _ = std.os.linux.syscall6(std.os.linux.SYS.futex, @intFromPtr(&ptr.raw), 0, expected, 0, 0, 0);
+            _ = @import("../sync/futex_linux.zig").wait(&ptr.raw, expected, null);
         } else if (comptime os_tag == .windows) {
             var exp = expected;
             _ = std.os.windows.ntdll.RtlWaitOnAddress(&ptr.raw, &exp, @sizeOf(u32), null);
@@ -230,7 +230,7 @@ pub const AsyncProverJob = struct {
     fn futexWakeAll(ptr: *const std.atomic.Value(u32)) void {
         const os_tag = builtin.os.tag;
         if (comptime os_tag == .linux) {
-            _ = std.os.linux.syscall6(std.os.linux.SYS.futex, @intFromPtr(&ptr.raw), 1, std.math.maxInt(i32), 0, 0, 0);
+            _ = @import("../sync/futex_linux.zig").wake(&ptr.raw, std.math.maxInt(i32));
         } else if (comptime os_tag == .windows) {
             std.os.windows.ntdll.RtlWakeAddressAll(&ptr.raw);
         }

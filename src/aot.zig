@@ -39,7 +39,7 @@ fn lockVmctxMemoryMutex(mutex_ptr: *u32) void {
     if (comptime builtin.os.tag == .linux) {
         if (@cmpxchgStrong(u32, mutex_ptr, 0, 1, .acquire, .monotonic) == null) return;
         while (@atomicRmw(u32, mutex_ptr, .Xchg, 2, .acquire) != 0) {
-            _ = std.os.linux.syscall6(.futex, @intFromPtr(mutex_ptr), 0, 2, 0, 0, 0);
+            _ = @import("sync/futex_linux.zig").wait(mutex_ptr, 2, null);
         }
     } else if (comptime builtin.os.tag == .windows) {
         if (@cmpxchgStrong(u32, mutex_ptr, 0, 1, .acquire, .monotonic) == null) return;
@@ -57,7 +57,7 @@ fn lockVmctxMemoryMutex(mutex_ptr: *u32) void {
 fn unlockVmctxMemoryMutex(mutex_ptr: *u32) void {
     if (comptime builtin.os.tag == .linux) {
         if (@atomicRmw(u32, mutex_ptr, .Xchg, 0, .release) == 2) {
-            _ = std.os.linux.syscall6(.futex, @intFromPtr(mutex_ptr), 1, 1, 0, 0, 0);
+            _ = @import("sync/futex_linux.zig").wake(mutex_ptr, 1);
         }
     } else if (comptime builtin.os.tag == .windows) {
         if (@atomicRmw(u32, mutex_ptr, .Xchg, 0, .release) == 2) {

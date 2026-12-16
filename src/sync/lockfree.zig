@@ -465,28 +465,22 @@ pub const WasiFutex = struct {
         const is_infinite = timeout_ns == null or timeout_ns.? < 0;
 
         if (comptime builtin.os.tag == .linux) {
-            const FUTEX_WAIT_BITSET: usize = 9;
-            const FUTEX_BITSET_MATCH_ANY: usize = 0xFFFFFFFF;
-            var abs_ts: std.os.linux.timespec = undefined;
-            var ts_ptr: usize = 0;
-            if (!is_infinite) {
+            const futex_linux = @import("futex_linux.zig");
+            const FUTEX_BITSET_MATCH_ANY: usize = futex_linux.FUTEX_BITSET_MATCH_ANY;
+            const abs_timeout: ?futex_linux.Timeout = if (!is_infinite) blk: {
                 const now_ns = monotonicNowNs();
                 const deadline_ns = now_ns +| @as(u64, @intCast(timeout_ns.?));
-                abs_ts = .{
+                break :blk .{
                     .sec = @intCast(deadline_ns / 1_000_000_000),
                     .nsec = @intCast(deadline_ns % 1_000_000_000),
                 };
-                ts_ptr = @intFromPtr(&abs_ts);
-            }
+            } else null;
 
             while (self.value.load(.acquire) == expected) {
-                const rc = std.os.linux.syscall6(
-                    std.os.linux.SYS.futex,
-                    @intFromPtr(&self.value.raw),
-                    FUTEX_WAIT_BITSET,
+                const rc = futex_linux.waitBitset(
+                    &self.value.raw,
                     expected,
-                    ts_ptr,
-                    0,
+                    abs_timeout,
                     FUTEX_BITSET_MATCH_ANY,
                 );
                 const err = std.os.linux.errno(rc);
@@ -538,14 +532,9 @@ pub const WasiFutex = struct {
         if (count == 0) return 0;
         if (comptime builtin.os.tag == .linux) {
             const wake_max: i32 = @intCast(@min(count, std.math.maxInt(i32)));
-            const rc = std.os.linux.syscall6(
-                std.os.linux.SYS.futex,
-                @intFromPtr(&self.value.raw),
-                1, // FUTEX_WAKE
+            const rc = @import("futex_linux.zig").wake(
+                &self.value.raw,
                 @bitCast(@as(isize, wake_max)),
-                0,
-                0,
-                0,
             );
             const signed_rc: isize = @bitCast(rc);
             return if (signed_rc > 0) @intCast(signed_rc) else 0;

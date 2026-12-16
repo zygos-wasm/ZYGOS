@@ -228,7 +228,7 @@ pub const BlockingMutex = struct {
         if (comptime os_tag == .linux) {
             if (self.state.cmpxchgStrong(0, 1, .acquire, .monotonic) == null) return;
             while (self.state.swap(2, .acquire) != 0) {
-                _ = std.os.linux.syscall6(std.os.linux.SYS.futex, @intFromPtr(&self.state.raw), 0, 2, 0, 0, 0);
+                _ = @import("sync/futex_linux.zig").wait(&self.state.raw, 2, null);
             }
         } else if (comptime os_tag == .windows) {
             if (self.state.cmpxchgStrong(0, 1, .acquire, .monotonic) == null) return;
@@ -247,7 +247,7 @@ pub const BlockingMutex = struct {
         const os_tag = @import("builtin").os.tag;
         if (comptime os_tag == .linux) {
             if (self.state.swap(0, .release) == 2) {
-                _ = std.os.linux.syscall6(std.os.linux.SYS.futex, @intFromPtr(&self.state.raw), 1, 1, 0, 0, 0);
+                _ = @import("sync/futex_linux.zig").wake(&self.state.raw, 1);
             }
         } else if (comptime os_tag == .windows) {
             if (self.state.swap(0, .release) == 2) {
@@ -262,7 +262,7 @@ pub const BlockingMutex = struct {
 pub fn futexWait(ptr: *const std.atomic.Value(u32), expected: u32) void {
     const os_tag = @import("builtin").os.tag;
     if (comptime os_tag == .linux) {
-        _ = std.os.linux.syscall6(std.os.linux.SYS.futex, @intFromPtr(&ptr.raw), 0, expected, 0, 0, 0);
+        _ = @import("sync/futex_linux.zig").wait(&ptr.raw, expected, null);
     } else if (comptime os_tag == .windows) {
         var exp = expected;
         _ = std.os.windows.ntdll.RtlWaitOnAddress(&ptr.raw, &exp, @sizeOf(u32), null);
@@ -278,7 +278,7 @@ pub fn futexWake(ptr: *const std.atomic.Value(u32), wake_all: bool) void {
     const os_tag = @import("builtin").os.tag;
     if (comptime os_tag == .linux) {
         const n: usize = if (wake_all) std.math.maxInt(i32) else 1;
-        _ = std.os.linux.syscall6(std.os.linux.SYS.futex, @intFromPtr(&ptr.raw), 1, n, 0, 0, 0);
+        _ = @import("sync/futex_linux.zig").wake(&ptr.raw, n);
     } else if (comptime os_tag == .windows) {
         if (wake_all) {
             std.os.windows.ntdll.RtlWakeAddressAll(&ptr.raw);

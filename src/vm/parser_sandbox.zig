@@ -5,19 +5,14 @@ const builtin = @import("builtin");
 const time_helpers = struct {
     extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
 
-    const Timespec = extern struct {
-        tv_sec: isize,
-        tv_nsec: isize,
-    };
-    extern "c" fn clock_gettime(clk_id: c_int, tp: *Timespec) c_int;
-
     fn getMilliTimestamp() u64 {
         if (comptime builtin.os.tag == .windows) {
             return GetTickCount64();
         } else {
-            var ts: Timespec = undefined;
-            if (clock_gettime(1, &ts) == 0) {
-                return @intCast(@divTrunc(ts.tv_sec * 1000000000 + ts.tv_nsec, 1000000));
+            var ts: std.c.timespec = undefined;
+            if (std.c.clock_gettime(std.posix.CLOCK.MONOTONIC, &ts) == 0) {
+                const ns: i128 = @as(i128, @intCast(ts.sec)) * 1_000_000_000 + @as(i128, @intCast(ts.nsec));
+                return @intCast(@divTrunc(ns, 1_000_000));
             }
             return 0;
         }
@@ -27,7 +22,7 @@ const time_helpers = struct {
 const futex_helpers = struct {
     fn wakeOne(ptr: *std.atomic.Value(u32)) void {
         if (comptime builtin.os.tag == .linux) {
-            _ = std.os.linux.syscall6(std.os.linux.SYS.futex, @intFromPtr(&ptr.raw), 1, 1, 0, 0, 0);
+            _ = @import("../sync/futex_linux.zig").wake(&ptr.raw, 1);
         } else if (comptime builtin.os.tag == .windows) {
             std.os.windows.ntdll.RtlWakeAddressSingle(&ptr.raw);
         }
@@ -35,11 +30,11 @@ const futex_helpers = struct {
 
     fn timedWait(ptr: *const std.atomic.Value(u32), expected: u32, timeout_ms: u64) void {
         if (comptime builtin.os.tag == .linux) {
-            var ts = std.os.linux.timespec{
+            const futex_linux = @import("../sync/futex_linux.zig");
+            _ = futex_linux.wait(&ptr.raw, expected, .{
                 .sec = @intCast(timeout_ms / 1000),
                 .nsec = @intCast((timeout_ms % 1000) * std.time.ns_per_ms),
-            };
-            _ = std.os.linux.syscall6(std.os.linux.SYS.futex, @intFromPtr(&ptr.raw), 0, expected, @intFromPtr(&ts), 0, 0);
+            });
         } else if (comptime builtin.os.tag == .windows) {
             var exp = expected;
             var neg_100ns: std.os.windows.LARGE_INTEGER = -@as(std.os.windows.LARGE_INTEGER, @intCast(timeout_ms * 10_000));

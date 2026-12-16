@@ -149,13 +149,9 @@ pub fn waitMemory(comptime T: type, mem: *MemoryInstance, address: u64, expected
                 _ = std.os.wasi.clock_time_get(.MONOTONIC, 1_000_000, &ns);
                 return @intCast(ns);
             } else {
-                const timespec = extern struct {
-                    tv_sec: isize,
-                    tv_nsec: isize,
-                };
-                var ts: timespec = undefined;
-                if (std.c.clock_gettime(std.posix.CLOCK.MONOTONIC, @ptrCast(&ts)) == 0) {
-                    return @as(i64, @intCast(ts.tv_sec)) * 1_000_000_000 + @as(i64, @intCast(ts.tv_nsec));
+                var ts: std.c.timespec = undefined;
+                if (std.c.clock_gettime(std.posix.CLOCK.MONOTONIC, &ts) == 0) {
+                    return @as(i64, @intCast(ts.sec)) * 1_000_000_000 + @as(i64, @intCast(ts.nsec));
                 }
                 return 0;
             }
@@ -195,13 +191,9 @@ pub fn waitMemory(comptime T: type, mem: *MemoryInstance, address: u64, expected
                 std.Thread.yield() catch {};
             }
         } else if (comptime builtin.os.tag == .linux) {
-            const timespec = extern struct {
-                sec: isize,
-                nsec: isize,
-            };
-            var ts: timespec = undefined;
+            const futex_linux = @import("../sync/futex_linux.zig");
             var timed_out_early = false;
-            const ts_ptr: ?*const timespec = if (actual_timeout >= 0) blk: {
+            const rel_timeout: ?futex_linux.Timeout = if (actual_timeout >= 0) blk: {
                 const now = getTimestampNs();
                 const elapsed = now - start_time;
                 if (elapsed >= actual_timeout) {
@@ -210,9 +202,10 @@ pub fn waitMemory(comptime T: type, mem: *MemoryInstance, address: u64, expected
                 }
                 const remaining = actual_timeout - elapsed;
                 const rem_u: u64 = @intCast(remaining);
-                ts.sec = @intCast(rem_u / 1_000_000_000);
-                ts.nsec = @intCast(rem_u % 1_000_000_000);
-                break :blk &ts;
+                break :blk .{
+                    .sec = @intCast(rem_u / 1_000_000_000),
+                    .nsec = @intCast(rem_u % 1_000_000_000),
+                };
             } else null;
 
             if (timed_out_early) {
@@ -220,15 +213,7 @@ pub fn waitMemory(comptime T: type, mem: *MemoryInstance, address: u64, expected
                 return 2;
             }
 
-            _ = std.os.linux.syscall6(
-                .futex,
-                @intFromPtr(&waiter.notified.raw),
-                0, // FUTEX_WAIT
-                0, // expected
-                if (ts_ptr) |p| @intFromPtr(p) else 0,
-                0,
-                0,
-            );
+            _ = futex_linux.wait(&waiter.notified.raw, 0, rel_timeout);
         } else {
             if (comptime builtin.os.tag != .freestanding and builtin.os.tag != .wasi) {
                 const req: std.c.timespec = .{ .sec = 0, .nsec = 50_000 };
@@ -275,15 +260,7 @@ pub fn notifyMemory(mem: *MemoryInstance, address: u64, count: i32) !i32 {
                     wake_fn(&c.notified.raw);
                 }
             } else if (comptime builtin.os.tag == .linux) {
-                _ = std.os.linux.syscall6(
-                    .futex,
-                    @intFromPtr(&c.notified.raw),
-                    1, // FUTEX_WAKE
-                    1,
-                    0,
-                    0,
-                    0,
-                );
+                _ = @import("../sync/futex_linux.zig").wake(&c.notified.raw, 1);
             }
             woken_count += 1;
         } else {

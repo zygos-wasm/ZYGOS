@@ -23,13 +23,9 @@ pub const StripeMutex = struct {
 
     pub fn lock(self: *StripeMutex) void {
         if (comptime builtin.os.tag == .linux) {
-            const futex_sys = if (@hasField(std.os.linux.SYS, "futex"))
-                std.os.linux.SYS.futex
-            else
-                std.os.linux.SYS.futex_time64;
             if (self.state.cmpxchgStrong(0, 1, .acquire, .monotonic) == null) return;
             while (self.state.swap(2, .acquire) != 0) {
-                _ = std.os.linux.syscall6(futex_sys, @intFromPtr(&self.state.raw), 0, 2, 0, 0, 0);
+                _ = @import("futex_linux.zig").wait(&self.state.raw, 2, null);
             }
         } else if (comptime builtin.os.tag == .windows) {
             if (self.state.cmpxchgStrong(0, 1, .acquire, .monotonic) == null) return;
@@ -49,12 +45,8 @@ pub const StripeMutex = struct {
 
     pub fn unlock(self: *StripeMutex) void {
         if (comptime builtin.os.tag == .linux) {
-            const futex_sys = if (@hasField(std.os.linux.SYS, "futex"))
-                std.os.linux.SYS.futex
-            else
-                std.os.linux.SYS.futex_time64;
             if (self.state.swap(0, .release) == 2) {
-                _ = std.os.linux.syscall6(futex_sys, @intFromPtr(&self.state.raw), 1, 1, 0, 0, 0);
+                _ = @import("futex_linux.zig").wake(&self.state.raw, 1);
             }
         } else if (comptime builtin.os.tag == .windows) {
             if (self.state.swap(0, .release) == 2) {

@@ -31,15 +31,8 @@ pub fn getNsTimestamp() u64 {
     } else if (comptime builtin.os.tag == .freestanding) {
         return 0;
     } else {
-        const c = struct {
-            const Timespec = extern struct {
-                sec: isize,
-                nsec: isize,
-            };
-            pub extern "c" fn clock_gettime(clk_id: c_int, tp: *Timespec) c_int;
-        };
-        var ts: c.Timespec = undefined;
-        if (c.clock_gettime(1, &ts) != 0) return 0; // CLOCK_MONOTONIC = 1
+        var ts: std.c.timespec = undefined;
+        if (std.c.clock_gettime(std.posix.CLOCK.MONOTONIC, &ts) != 0) return 0;
         const total = @as(i128, @intCast(ts.sec)) * 1_000_000_000 + @as(i128, @intCast(ts.nsec));
         if (total <= 0) return 0;
         return @intCast(total);

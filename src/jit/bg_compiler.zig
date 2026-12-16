@@ -202,15 +202,7 @@ pub const BgSemaphore = struct {
                     threadSleep(1_000_000);
                 }
             } else if (comptime builtin.os.tag == .linux) {
-                _ = std.os.linux.syscall6(
-                    .futex,
-                    @intFromPtr(&self.count.raw),
-                    0, // FUTEX_WAIT
-                    0, // expected
-                    0,
-                    0,
-                    0,
-                );
+                _ = @import("../sync/futex_linux.zig").wait(&self.count.raw, 0, null);
             } else {
                 threadSleep(1_000_000);
             }
@@ -224,15 +216,7 @@ pub const BgSemaphore = struct {
                 wake_fn(&self.count.raw);
             }
         } else if (comptime builtin.os.tag == .linux) {
-            _ = std.os.linux.syscall6(
-                .futex,
-                @intFromPtr(&self.count.raw),
-                1, // FUTEX_WAKE
-                1,
-                0,
-                0,
-                0,
-            );
+            _ = @import("../sync/futex_linux.zig").wake(&self.count.raw, 1);
         }
     }
 };

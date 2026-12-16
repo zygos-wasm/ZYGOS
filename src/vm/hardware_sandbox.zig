@@ -37,8 +37,7 @@ const OsMutex = struct {
                 return;
             }
             while (self.state.swap(2, .acquire) != 0) {
-                const sys_futex = std.os.linux.SYS.futex;
-                _ = std.os.linux.syscall6(sys_futex, @intFromPtr(&self.state.raw), 0, 2, 0, 0, 0);
+                _ = @import("../sync/futex_linux.zig").wait(&self.state.raw, 2, null);
             }
         } else if (comptime builtin.os.tag == .windows) {
             if (self.state.cmpxchgStrong(0, 1, .acquire, .monotonic) == null) {
@@ -63,8 +62,7 @@ const OsMutex = struct {
     pub fn unlock(self: *OsMutex) void {
         if (comptime builtin.os.tag == .linux) {
             if (self.state.swap(0, .release) == 2) {
-                const sys_futex = std.os.linux.SYS.futex;
-                _ = std.os.linux.syscall6(sys_futex, @intFromPtr(&self.state.raw), 1, 1, 0, 0, 0);
+                _ = @import("../sync/futex_linux.zig").wake(&self.state.raw, 1);
             }
         } else if (comptime builtin.os.tag == .windows) {
             if (self.state.swap(0, .release) == 2) {

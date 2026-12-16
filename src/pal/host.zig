@@ -91,13 +91,9 @@ pub const HostPAL = struct {
             const f = @as(i128, qpc_freq);
             return @divTrunc(c * 1_000_000_000, f);
         } else if (builtin.os.tag == .linux or builtin.os.tag == .macos) {
-            const timespec = extern struct {
-                tv_sec: isize,
-                tv_nsec: isize,
-            };
-            var ts: timespec = undefined;
-            if (std.c.clock_gettime(std.posix.CLOCK.MONOTONIC, @ptrCast(&ts)) == 0) {
-                return @as(i128, ts.tv_sec) * 1_000_000_000 + ts.tv_nsec;
+            var ts: std.c.timespec = undefined;
+            if (std.c.clock_gettime(std.posix.CLOCK.MONOTONIC, &ts) == 0) {
+                return @as(i128, @intCast(ts.sec)) * 1_000_000_000 + @as(i128, @intCast(ts.nsec));
             }
             return 0;
         } else {

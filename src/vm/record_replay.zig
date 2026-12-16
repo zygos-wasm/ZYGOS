@@ -80,15 +80,7 @@ pub const RecordReplayManager = struct {
     fn wakeSchedChange(self: *RecordReplayManager) void {
         _ = self.sched_seq.fetchAdd(1, .release);
         if (comptime builtin.os.tag == .linux) {
-            _ = std.os.linux.syscall6(
-                std.os.linux.SYS.futex,
-                @intFromPtr(&self.sched_seq.raw),
-                1,
-                @as(usize, std.math.maxInt(i32)),
-                0,
-                0,
-                0,
-            );
+            _ = @import("../sync/futex_linux.zig").wake(&self.sched_seq.raw, @as(usize, std.math.maxInt(i32)));
         } else if (comptime builtin.os.tag == .windows) {
             std.os.windows.ntdll.RtlWakeAddressAll(&self.sched_seq.raw);
         }
@@ -97,15 +89,7 @@ pub const RecordReplayManager = struct {
     fn waitSchedChange(self: *RecordReplayManager, seen_seq: u32) void {
         if (self.sched_seq.load(.acquire) != seen_seq) return;
         if (comptime builtin.os.tag == .linux) {
-            _ = std.os.linux.syscall6(
-                std.os.linux.SYS.futex,
-                @intFromPtr(&self.sched_seq.raw),
-                0,
-                seen_seq,
-                0,
-                0,
-                0,
-            );
+            _ = @import("../sync/futex_linux.zig").wait(&self.sched_seq.raw, seen_seq, null);
         } else if (comptime builtin.os.tag == .windows) {
             var expected = seen_seq;
             _ = std.os.windows.ntdll.RtlWaitOnAddress(&self.sched_seq.raw, &expected, @sizeOf(u32), null);
