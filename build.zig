@@ -514,6 +514,17 @@ pub fn build(b: *std.Build) void {
             b.addSystemCommand(&.{ "bash", "tools/qemu_aarch64_be_test.sh" });
         aarch64_be_qemu_step.dependOn(&run_aarch64_be_qemu.step);
 
+        const x86_linux_qemu_step = b.step("x86-linux-qemu-test", "Run targeted x86-linux-musl pure-interpreter spec and unit tests under qemu-i386");
+        const run_x86_linux_qemu = if (is_windows)
+            b.addSystemCommand(&.{ "wsl", "bash", "tools/qemu_x86_linux_test.sh" })
+        else
+            b.addSystemCommand(&.{ "bash", "tools/qemu_x86_linux_test.sh" });
+        x86_linux_qemu_step.dependOn(&run_x86_linux_qemu.step);
+
+        const x86_win_wow64_step = b.step("x86-windows-wow64-test", "Run targeted x86-windows-gnu pure-interpreter PE32, FFI, spec, and unit tests under WoW64");
+        const run_x86_win_wow64 = b.addSystemCommand(&.{ "pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools/wow64_x86_windows_test.ps1" });
+        x86_win_wow64_step.dependOn(&run_x86_win_wow64.step);
+
         // ARM Cortex-M3 Bare-Metal Ring-0 Verification Firmware (QEMU mps2-an385)
         const cortex_m3_target = b.resolveTargetQuery(.{
             .cpu_arch = .thumb,

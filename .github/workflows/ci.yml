@@ -309,3 +309,48 @@ jobs:
 
       - name: Build and Run RISC-V 32 Ring-0 Verification Battery in QEMU
         run: zig build riscv32-baremetal-qemu-test --summary all
+
+  emulated-x86-linux:
+    name: Emulated 32-bit Verification (x86-linux-musl)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
+      - name: Install QEMU User-Mode Emulators
+        run: sudo apt-get update && sudo apt-get install -y qemu-user
+
+      - name: Run Targeted x86-linux-musl Verification under qemu-i386
+        run: zig build x86-linux-qemu-test --summary all
+
+      - name: Run Full W3C Official Spec Suite under qemu-i386 (On-Demand)
+        if: github.event_name == 'workflow_dispatch'
+        run: zig build -Dtarget=x86-linux-musl -Dpure-interpreter=true -Doptimize=ReleaseSafe -fqemu test-w3c-spec --summary all
+
+  emulated-x86-windows:
+    name: WoW64 32-bit Verification (x86-windows-gnu)
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
+      - name: Run Targeted x86-windows-gnu Verification under WoW64
+        run: zig build x86-windows-wow64-test --summary all
+
+      - name: Run Full W3C Official Spec Suite under WoW64 (On-Demand)
+        if: github.event_name == 'workflow_dispatch'
+        run: zig build -Dtarget=x86-windows-gnu -Dpure-interpreter=true -Doptimize=ReleaseSafe test-w3c-spec --summary all

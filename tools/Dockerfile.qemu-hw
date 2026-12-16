@@ -4,6 +4,7 @@ RUN apk add --no-cache \
     bash \
     curl \
     ovmf \
+    qemu-i386 \
     qemu-x86_64 \
     qemu-aarch64 \
     qemu-aarch64_be \

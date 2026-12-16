@@ -69,15 +69,12 @@ fn queryThreadStackBounds() ?ThreadStackBounds {
             extern "c" fn pthread_getattr_np(thread: std.c.pthread_t, attr: *std.c.pthread_attr_t) c_int;
             extern "c" fn pthread_attr_getstack(attr: *const std.c.pthread_attr_t, stackaddr: *?*anyopaque, stacksize: *usize) c_int;
             extern "c" fn getpid() std.c.pid_t;
-            extern "c" fn getrlimit(resource: c_int, rlim: *Rlimit) c_int;
-
-            const Rlimit = extern struct { cur: u64, max: u64 };
 
             fn mainThreadStackLimit() ?usize {
-                var rlim: Rlimit = undefined;
-                if (getrlimit(3, &rlim) != 0) return null; // RLIMIT_STACK = 3
-                if (rlim.cur == std.math.maxInt(u64)) return null; // RLIM_INFINITY
-                return @intCast(rlim.cur);
+                var rlim: std.os.linux.rlimit = undefined;
+                if (std.os.linux.errno(std.os.linux.prlimit(0, .STACK, null, &rlim)) != .SUCCESS) return null;
+                if (rlim.cur == std.os.linux.RLIM.INFINITY) return null;
+                return std.math.cast(usize, rlim.cur);
             }
         };
         var attr: std.c.pthread_attr_t = undefined;
@@ -95,12 +92,10 @@ fn queryThreadStackBounds() ?ThreadStackBounds {
         // pages mapped at startup (128 KiB in the probe), which would
         // cut recursion almost immediately. On the main thread, extend
         // the low bound down to the rlimit: the same extent glibc
-        // reports and the kernel enforces.
-        if (comptime @sizeOf(usize) == 8) {
-            if (@as(u64, std.Thread.getCurrentId()) == @as(u64, @intCast(LinuxStack.getpid()))) {
-                if (LinuxStack.mainThreadStackLimit()) |limit| {
-                    if (limit > stack_size and limit <= high) low = high - limit;
-                }
+        // reports and the kernel enforces (via prlimit64 on 32- and 64-bit).
+        if (@as(u64, std.Thread.getCurrentId()) == @as(u64, @intCast(LinuxStack.getpid()))) {
+            if (LinuxStack.mainThreadStackLimit()) |limit| {
+                if (limit > stack_size and limit <= high) low = high - limit;
             }
         }
         return .{ .low = low, .high = high };
