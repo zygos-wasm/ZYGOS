@@ -35,6 +35,9 @@ pub const HardwareTrapMode = enum {
 /// Detect at runtime which bounds-checking mode is available.
 /// Cached after first call (atomic store) for hot-path performance.
 pub fn detectHardwareTrapMode() HardwareTrapMode {
+    // 32-bit address spaces cannot host an 8 GiB virtual guard reservation.
+    if (comptime @sizeOf(usize) < 8) return .software_explicit;
+
     // WASM targets never have MMU access
     if (comptime builtin.cpu.arch.isWasm()) return .software_explicit;
 
@@ -125,8 +128,14 @@ pub const BoundsChecker = struct {
     mem_size: usize,
 
     pub fn init(mem_base: [*]u8, mem_size: usize) BoundsChecker {
+        return initWithMode(getMode(), mem_base, mem_size);
+    }
+
+    /// Construct a BoundsChecker bound to the actual backing mode of the memory.
+    /// Callers without hardware guard pages MUST pass `.software_explicit`.
+    pub fn initWithMode(mode: HardwareTrapMode, mem_base: [*]u8, mem_size: usize) BoundsChecker {
         return .{
-            .mode = getMode(),
+            .mode = mode,
             .mem_base = mem_base,
             .mem_size = mem_size,
         };
@@ -318,7 +327,7 @@ pub const SoftwareMemory = struct {
     }
 
     pub fn boundsChecker(self: *const SoftwareMemory) BoundsChecker {
-        return BoundsChecker.init(self.data.ptr, self.data.len);
+        return BoundsChecker.initWithMode(.software_explicit, self.data.ptr, self.data.len);
     }
 };
 

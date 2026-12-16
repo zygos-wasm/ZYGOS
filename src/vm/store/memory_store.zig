@@ -86,6 +86,9 @@ pub const MemoryInstance = struct {
     dirty_bitset: @import("../dirty_pages.zig").DirtyPageBitset = .{},
     tenant_quota: ?*@import("../tenant_quota.zig").TenantQuota = null,
 
+    /// Test-only hook to simulate VirtualMemory reservation failure on 64-bit hosts.
+    pub var force_virtual_mem_failure_for_test: bool = false;
+
     pub fn markMemoryWrite(self: *MemoryInstance, offset: usize, len: usize) void {
         self.dirty_bitset.markDirtyByteRange(offset, len);
     }
@@ -208,12 +211,15 @@ pub const MemoryInstance = struct {
                 // Main virtual memory reservation; if it fails, the contingency
                 // allocation steps in before falling back to software mode.
                 var tentativa: ?virtual_mem_pkg.VirtualMemory = null;
-                if (virtual_mem_pkg.VirtualMemory.init(allocator)) |v| {
-                    tentativa = v;
-                } else |_| {
-                    if (virtual_mem_pkg.VirtualMemory.fallbackVirtualMemoryAllocation(allocator)) |v| {
+                const simulate_vmem_fail = comptime builtin.is_test;
+                if (!(simulate_vmem_fail and force_virtual_mem_failure_for_test)) {
+                    if (virtual_mem_pkg.VirtualMemory.init(allocator)) |v| {
                         tentativa = v;
-                    } else |_| {}
+                    } else |_| {
+                        if (virtual_mem_pkg.VirtualMemory.fallbackVirtualMemoryAllocation(allocator)) |v| {
+                            tentativa = v;
+                        } else |_| {}
+                    }
                 }
                 if (tentativa) |v_res_val| {
                     vmem = v_res_val;
@@ -267,12 +273,13 @@ pub const MemoryInstance = struct {
         const shared_state = try allocator.create(MemorySharedState);
         shared_state.* = .{};
 
+        const checker_mode: bounds_check.HardwareTrapMode = if (vmem != null) .hardware_mmu else .software_explicit;
         return MemoryInstance{
             .data = data,
             .limits = limits,
             .shared_state = shared_state,
             .virtual_mem = vmem,
-            .bounds_checker = @import("../bounds_check.zig").BoundsChecker.init(data.ptr, data.len),
+            .bounds_checker = bounds_check.BoundsChecker.initWithMode(checker_mode, data.ptr, data.len),
         };
     }
 
