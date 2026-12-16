@@ -3,12 +3,17 @@ const std = @import("std");
 const builtin = @import("builtin");
 const isr = @import("isr.zig");
 
-fn hasFpuOrMve() bool {
+pub fn hasFpuOrMve() bool {
     if (builtin.cpu.arch != .arm and builtin.cpu.arch != .thumb) return false;
     return std.Target.arm.featureSetHas(builtin.cpu.features, .vfp2) or
         std.Target.arm.featureSetHas(builtin.cpu.features, .vfp3) or
+        std.Target.arm.featureSetHas(builtin.cpu.features, .vfp3d16) or
         std.Target.arm.featureSetHas(builtin.cpu.features, .vfp4) or
+        std.Target.arm.featureSetHas(builtin.cpu.features, .vfp4d16) or
+        std.Target.arm.featureSetHas(builtin.cpu.features, .vfp4d16sp) or
         std.Target.arm.featureSetHas(builtin.cpu.features, .fp_armv8) or
+        std.Target.arm.featureSetHas(builtin.cpu.features, .fp_armv8sp) or
+        std.Target.arm.featureSetHas(builtin.cpu.features, .fp_armv8d16sp) or
         std.Target.arm.featureSetHas(builtin.cpu.features, .mve) or
         std.Target.arm.featureSetHas(builtin.cpu.features, .mve_fp);
 }
