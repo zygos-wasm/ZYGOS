@@ -503,6 +503,13 @@ pub fn build(b: *std.Build) void {
             b.addSystemCommand(&.{ "bash", "tools/docker_qemu_hw_test.sh" });
         docker_hw_step.dependOn(&run_docker_hw.step);
 
+        const aarch64_be_qemu_step = b.step("aarch64-be-qemu-test", "Run targeted aarch64_be-linux-musl endianness, spec, and atomic tests under qemu-aarch64_be");
+        const run_aarch64_be_qemu = if (is_windows)
+            b.addSystemCommand(&.{ "wsl", "bash", "tools/qemu_aarch64_be_test.sh" })
+        else
+            b.addSystemCommand(&.{ "bash", "tools/qemu_aarch64_be_test.sh" });
+        aarch64_be_qemu_step.dependOn(&run_aarch64_be_qemu.step);
+
         const wasm_fs_target = b.resolveTargetQuery(.{
             .cpu_arch = .wasm32,
             .os_tag = .freestanding,
