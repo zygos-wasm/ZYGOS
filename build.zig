@@ -332,6 +332,11 @@ pub fn build(b: *std.Build) void {
         const clean_step = b.step("clean", "Remove cached build artifacts and zig-out outputs");
         clean_step.dependOn(&run_clean.step);
 
+        const target_has_native_jit = switch (target.result.cpu.arch) {
+            .x86_64, .aarch64, .riscv64 => true,
+            else => false,
+        };
+
         // Register benchmarks and fuzzing runners
         build_benchmarks.registerBenchmarks(
             b,
@@ -340,7 +345,7 @@ pub fn build(b: *std.Build) void {
             build_options,
             zygos_module,
             test_step,
-            pure_interpreter,
+            pure_interpreter or !target_has_native_jit,
         );
 
         // CLI Executable

@@ -363,7 +363,7 @@ fn invokeInner(
             store.active_instance = w.module_instance;
             defer store.active_instance = prev_active;
 
-            if (comptime !@import("build_options").pure_interpreter and !@import("build_options").wasm_freestanding_minimal and !builtin.cpu.arch.isWasm() and builtin.os.tag != .freestanding) {
+            if (comptime @import("../../jit.zig").has_native_jit) {
                 if (store.jit_dispatcher) |disp_ptr| {
                     const jit_tramp = @import("../../jit/dispatcher/trampoline.zig");
                     const dispatcher: *jit_tramp.JitDispatcher = @ptrCast(@alignCast(disp_ptr));

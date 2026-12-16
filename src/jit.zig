@@ -4,7 +4,11 @@ const build_options = @import("build_options");
 const types = @import("types.zig");
 const module = @import("module.zig");
 const errors = @import("errors.zig");
-pub const has_native_jit = !build_options.pure_interpreter and !build_options.wasm_freestanding_minimal and !builtin.cpu.arch.isWasm() and builtin.os.tag != .freestanding;
+pub const has_native_jit_arch = switch (builtin.cpu.arch) {
+    .x86_64, .aarch64, .riscv64 => true,
+    else => false,
+};
+pub const has_native_jit = has_native_jit_arch and !build_options.pure_interpreter and !build_options.wasm_freestanding_minimal and !builtin.cpu.arch.isWasm() and builtin.os.tag != .freestanding;
 
 pub const impl = if (has_native_jit) @import("jit/dispatcher.zig") else struct {};
 pub const smt_export = if (has_native_jit) @import("jit/smt_export.zig") else struct {};

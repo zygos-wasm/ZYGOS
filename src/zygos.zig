@@ -85,8 +85,8 @@ pub const is_minimal_profile = allocator_mod.is_minimal_profile;
 pub const getMinimalAllocator = allocator_mod.getMinimalAllocator;
 pub const getDefaultAllocator = allocator_mod.getDefaultAllocator;
 
-// Expose JIT / AOT and other native dependencies only if not pure interpreter and native host is supported
-pub const has_native_jit = !build_options.pure_interpreter and !is_minimal_profile and !builtin.cpu.arch.isWasm() and builtin.os.tag != .freestanding;
+// Expose JIT / AOT and other native dependencies only if not pure interpreter and native host has a real JIT backend.
+pub const has_native_jit = jit.has_native_jit_arch and !build_options.pure_interpreter and !is_minimal_profile and !builtin.cpu.arch.isWasm() and builtin.os.tag != .freestanding;
 
 pub const aot = if (has_native_jit) @import("aot.zig") else struct {};
 pub const jit = @import("jit.zig");

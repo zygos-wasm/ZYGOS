@@ -389,7 +389,7 @@ pub const Store = struct {
     }
 
     pub fn invalidateInlineCaches(self: *Store) void {
-        if (comptime build_options.pure_interpreter or build_options.wasm_freestanding_minimal or builtin.cpu.arch.isWasm() or builtin.os.tag == .freestanding) return;
+        if (comptime !@import("../../jit.zig").has_native_jit) return;
         if (self.jit_inline_caches) |caches_ptr| {
             const jit = @import("../../jit/dispatcher.zig");
             const slice = @as([*]jit.InlineCacheEntry, @ptrCast(@alignCast(caches_ptr)))[0..self.jit_inline_caches_len];
@@ -497,7 +497,7 @@ pub const Store = struct {
         self.detachEpochManager();
 
         if (self.jit_dispatcher_backref) |disp_ptr| {
-            if (comptime !(build_options.pure_interpreter or build_options.wasm_freestanding_minimal or builtin.cpu.arch.isWasm() or builtin.os.tag == .freestanding)) {
+            if (comptime @import("../../jit.zig").has_native_jit) {
                 const dispatcher = @import("../../jit/dispatcher.zig");
                 const disp = @as(*dispatcher.JitDispatcher, @ptrCast(@alignCast(disp_ptr)));
                 disp.detachFromStore(self);
@@ -519,12 +519,12 @@ pub const Store = struct {
 
         // 346d trampoline cache teardown (the fields are never set
         // in interpreter-only builds).
-        if (comptime !(build_options.pure_interpreter or build_options.wasm_freestanding_minimal or builtin.cpu.arch.isWasm() or builtin.os.tag == .freestanding)) {
+        if (comptime @import("../../jit.zig").has_native_jit) {
             @import("../../jit/dispatcher/abi_trampolines.zig").destroyStoreCache(self);
         }
 
         if (self.jit_inline_caches) |caches_ptr| {
-            if (comptime !(build_options.pure_interpreter or build_options.wasm_freestanding_minimal or builtin.cpu.arch.isWasm() or builtin.os.tag == .freestanding)) {
+            if (comptime @import("../../jit.zig").has_native_jit) {
                 const jit = @import("../../jit_impl.zig");
                 const slice = @as([*]jit.InlineCacheEntry, @ptrCast(@alignCast(caches_ptr)))[0..self.jit_inline_caches_len];
                 self.allocator.free(slice);
@@ -661,12 +661,12 @@ pub const Store = struct {
 
         // 346d trampoline cache teardown (the fields are never set
         // in interpreter-only builds).
-        if (comptime !(build_options.pure_interpreter or build_options.wasm_freestanding_minimal or builtin.cpu.arch.isWasm() or builtin.os.tag == .freestanding)) {
+        if (comptime @import("../../jit.zig").has_native_jit) {
             @import("../../jit/dispatcher/abi_trampolines.zig").destroyStoreCache(self);
         }
 
         if (self.jit_inline_caches) |caches_ptr| {
-            if (comptime !(build_options.pure_interpreter or build_options.wasm_freestanding_minimal or builtin.cpu.arch.isWasm() or builtin.os.tag == .freestanding)) {
+            if (comptime @import("../../jit.zig").has_native_jit) {
                 const jit = @import("../../jit_impl.zig");
                 const slice = @as([*]jit.InlineCacheEntry, @ptrCast(@alignCast(caches_ptr)))[0..self.jit_inline_caches_len];
                 @memset(slice, .{});
