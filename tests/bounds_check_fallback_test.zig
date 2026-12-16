@@ -136,3 +136,43 @@ test "MemoryInstance preserves hardware_mmu mode when VirtualMemory guard pages 
         try std.testing.expectEqual(bounds_check.HardwareTrapMode.software_explicit, mem.bounds_checker.mode);
     }
 }
+
+test "BoundsChecker endianness conversion helpers validate scalar, float, and v128 forms" {
+    const BC = bounds_check.BoundsChecker;
+
+    // 1-byte types are invariant under endianness.
+    try std.testing.expectEqual(@as(u8, 0xAB), BC.fromLittleEndianFor(.big, u8, 0xAB));
+    try std.testing.expectEqual(@as(u8, 0xAB), BC.toLittleEndianFor(.big, u8, 0xAB));
+
+    // Scalar integers (16, 32, 64 bits): .little is identity, .big byte-swaps.
+    try std.testing.expectEqual(@as(u16, 0x0102), BC.fromLittleEndianFor(.little, u16, 0x0102));
+    try std.testing.expectEqual(@as(u16, 0x0201), BC.fromLittleEndianFor(.big, u16, 0x0102));
+    try std.testing.expectEqual(@as(i32, 0x04030201), BC.fromLittleEndianFor(.big, i32, 0x01020304));
+    try std.testing.expectEqual(@as(u32, 0x04030201), BC.toLittleEndianFor(.big, u32, 0x01020304));
+    try std.testing.expectEqual(
+        @as(u64, 0x0807060504030201),
+        BC.fromLittleEndianFor(.big, u64, 0x0102030405060708),
+    );
+    try std.testing.expectEqual(
+        @as(u64, 0x0807060504030201),
+        BC.toLittleEndianFor(.big, u64, 0x0102030405060708),
+    );
+
+    // Floats (f32 and f64): verify exact bit-pattern swap under .big and round-trip.
+    const f32_val: f32 = @bitCast(@as(u32, 0x3F800001));
+    const f32_swapped = BC.toLittleEndianFor(.big, f32, f32_val);
+    try std.testing.expectEqual(@as(u32, 0x0100803F), @as(u32, @bitCast(f32_swapped)));
+    try std.testing.expectEqual(@as(u32, 0x3F800001), @as(u32, @bitCast(BC.fromLittleEndianFor(.big, f32, f32_swapped))));
+
+    const f64_val: f64 = @bitCast(@as(u64, 0x3FF0000000000001));
+    const f64_swapped = BC.toLittleEndianFor(.big, f64, f64_val);
+    try std.testing.expectEqual(@as(u64, 0x010000000000F03F), @as(u64, @bitCast(f64_swapped)));
+    try std.testing.expectEqual(@as(u64, 0x3FF0000000000001), @as(u64, @bitCast(BC.fromLittleEndianFor(.big, f64, f64_swapped))));
+
+    // v128 (u128): full 16-byte swap under .big and round-trip.
+    const v128_val: u128 = 0x01020304_05060708_090A0B0C_0D0E0F10;
+    const v128_swapped = BC.toLittleEndianFor(.big, u128, v128_val);
+    try std.testing.expectEqual(@as(u128, 0x100F0E0D_0C0B0A09_08070605_04030201), v128_swapped);
+    try std.testing.expectEqual(v128_val, BC.fromLittleEndianFor(.big, u128, v128_swapped));
+    try std.testing.expectEqual(v128_val, BC.fromLittleEndianFor(.little, u128, v128_val));
+}

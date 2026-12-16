@@ -226,7 +226,34 @@ pub const BoundsChecker = struct {
         }
     }
 
-    /// Read `T` from linear memory at byte `offset` with alignment `alignment`.
+    fn UnsignedBits(comptime T: type) type {
+        return switch (@bitSizeOf(T)) {
+            8 => u8,
+            16 => u16,
+            32 => u32,
+            64 => u64,
+            128 => u128,
+            else => @compileError("unsupported linear memory element bit width"),
+        };
+    }
+
+    /// Convert a raw value read from WebAssembly little-endian linear memory
+    /// into host byte order for the given `endian`. Zero-cost on little-endian hosts.
+    pub inline fn fromLittleEndianFor(comptime endian: std.builtin.Endian, comptime T: type, raw: T) T {
+        if (comptime endian == .little or @sizeOf(T) <= 1) return raw;
+        const U = UnsignedBits(T);
+        return @bitCast(@byteSwap(@as(U, @bitCast(raw))));
+    }
+
+    /// Convert a host-order value into WebAssembly little-endian linear memory
+    /// byte order for the given `endian`. Zero-cost on little-endian hosts.
+    pub inline fn toLittleEndianFor(comptime endian: std.builtin.Endian, comptime T: type, value: T) T {
+        if (comptime endian == .little or @sizeOf(T) <= 1) return value;
+        const U = UnsignedBits(T);
+        return @bitCast(@byteSwap(@as(U, @bitCast(value))));
+    }
+
+    /// Read `T` from linear memory at byte `offset` in WebAssembly little-endian order.
     /// Performs bounds checking according to the active mode.
     pub inline fn readUnaligned(
         self: *const BoundsChecker,
@@ -236,11 +263,12 @@ pub const BoundsChecker = struct {
         try self.checkAccess(offset, @sizeOf(T));
         const mask = self.getSpectreMask(offset, @sizeOf(T));
         const safe_offset = offset & mask;
-        const ptr: *align(1) const T = @ptrCast(self.mem_base + @as(usize, @intCast(safe_offset)));
-        return ptr.*;
+        const U = UnsignedBits(T);
+        const ptr: *align(1) const U = @ptrCast(self.mem_base + @as(usize, @intCast(safe_offset)));
+        return @bitCast(fromLittleEndianFor(builtin.cpu.arch.endian(), U, ptr.*));
     }
 
-    /// Write `value: T` to linear memory at byte `offset`.
+    /// Write `value: T` to linear memory at byte `offset` in WebAssembly little-endian order.
     pub inline fn writeUnaligned(
         self: *const BoundsChecker,
         comptime T: type,
@@ -250,8 +278,9 @@ pub const BoundsChecker = struct {
         try self.checkAccess(offset, @sizeOf(T));
         const mask = self.getSpectreMask(offset, @sizeOf(T));
         const safe_offset = offset & mask;
-        const ptr: *align(1) T = @ptrCast(self.mem_base + @as(usize, @intCast(safe_offset)));
-        ptr.* = value;
+        const U = UnsignedBits(T);
+        const ptr: *align(1) U = @ptrCast(self.mem_base + @as(usize, @intCast(safe_offset)));
+        ptr.* = toLittleEndianFor(builtin.cpu.arch.endian(), U, @as(U, @bitCast(value)));
     }
 
     /// Copy `len` bytes from linear memory starting at `src_offset` to `dst`.
