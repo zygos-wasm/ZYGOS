@@ -419,28 +419,7 @@ pub const Interpreter = struct {
     }
 
     pub inline fn readMemoryAtomic(self: *Interpreter, comptime T: type, mem: *MemoryInstance, address: u64) !T {
-        self.checkWatchpoint(false, address, @sizeOf(T));
-        if (mem.data_race_detector) |dr| {
-            dr.checkAccess(std.Thread.getCurrentId(), address, @sizeOf(T), false, true, self.current_pc);
-        }
-        mem.shared_state.rwlock.lockShared();
-        defer mem.shared_state.rwlock.unlockShared();
-        const size = @sizeOf(T);
-        try mem.bounds_checker.checkAccess(address, size);
-        if (address > mem.data.len or size > mem.data.len - address) return error.MemoryOutOfBounds;
-        if (address % size != 0) return error.MemoryAddressNotAligned;
-        const mask = mem.bounds_checker.getSpectreMask(address, size);
-        const safe_address = address & mask;
-        if (@intFromPtr(mem.data.ptr + safe_address) % @alignOf(T) != 0) return error.MemoryAddressNotAligned;
-        const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_address));
-        return if (comptime @sizeOf(T) <= 8)
-            @atomicLoad(T, ptr, .seq_cst)
-        else blk: {
-            const state = mem.shared_state;
-            state.mutex.lock();
-            defer state.mutex.unlock();
-            break :blk ptr.*;
-        };
+        return atomic_ops.readMemoryAtomic(self, T, mem, address);
     }
 
     pub inline fn writeMemoryAtomic(self: *Interpreter, comptime T: type, mem: *MemoryInstance, address: u64, value: T) !void {

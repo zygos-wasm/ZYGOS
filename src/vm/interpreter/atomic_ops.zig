@@ -1,8 +1,44 @@
 //! atomic_ops.zig — Atomic memory and synchronization primitives for the interpreter
 
 const std = @import("std");
+const builtin = @import("builtin");
 const vm = @import("../../vm.zig");
+const bounds_check = @import("../bounds_check.zig");
 const MemoryInstance = vm.MemoryInstance;
+
+inline fn fromLE(comptime T: type, raw: T) T {
+    return bounds_check.BoundsChecker.fromLittleEndianFor(builtin.cpu.arch.endian(), T, raw);
+}
+
+inline fn toLE(comptime T: type, value: T) T {
+    return bounds_check.BoundsChecker.toLittleEndianFor(builtin.cpu.arch.endian(), T, value);
+}
+
+pub fn readMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstance, address: u64) !T {
+    interp.checkWatchpoint(false, address, @sizeOf(T));
+    if (mem.data_race_detector) |dr| {
+        dr.checkAccess(std.Thread.getCurrentId(), address, @sizeOf(T), false, true, interp.current_pc);
+    }
+    mem.shared_state.rwlock.lockShared();
+    defer mem.shared_state.rwlock.unlockShared();
+    const size = @sizeOf(T);
+    try mem.bounds_checker.checkAccess(address, size);
+    if (address > mem.data.len or size > mem.data.len - address) return error.MemoryOutOfBounds;
+    if (address % size != 0) return error.MemoryAddressNotAligned;
+    const mask = mem.bounds_checker.getSpectreMask(address, size);
+    const safe_address = address & mask;
+    if (@intFromPtr(mem.data.ptr + safe_address) % @alignOf(T) != 0) return error.MemoryAddressNotAligned;
+    const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_address));
+    const raw = if (comptime @sizeOf(T) <= 8)
+        @atomicLoad(T, ptr, .seq_cst)
+    else blk: {
+        const state = mem.shared_state;
+        state.mutex.lock();
+        defer state.mutex.unlock();
+        break :blk ptr.*;
+    };
+    return fromLE(T, raw);
+}
 
 pub fn writeMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstance, address: u64, value: T) !void {
     interp.checkWatchpoint(true, address, @sizeOf(T));
@@ -19,13 +55,14 @@ pub fn writeMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstance
     const safe_address = address & mask;
     if (@intFromPtr(mem.data.ptr + safe_address) % @alignOf(T) != 0) return error.MemoryAddressNotAligned;
     const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_address));
+    const le_val = toLE(T, value);
     if (comptime @sizeOf(T) <= 8) {
-        @atomicStore(T, ptr, value, .seq_cst);
+        @atomicStore(T, ptr, le_val, .seq_cst);
     } else {
         const state = mem.shared_state;
         state.mutex.lock();
         defer state.mutex.unlock();
-        ptr.* = value;
+        ptr.* = le_val;
     }
     mem.markMemoryWrite(@intCast(safe_address), size);
 }
@@ -45,14 +82,31 @@ pub fn rmwMemoryAtomic(interp: anytype, comptime T: type, comptime op: std.lang.
     const safe_address = address & mask;
     if (@intFromPtr(mem.data.ptr + safe_address) % @alignOf(T) != 0) return error.MemoryAddressNotAligned;
     const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_address));
-    const old_val = if (comptime @sizeOf(T) <= 8)
-        @atomicRmw(T, ptr, op, value, .seq_cst)
-    else blk: {
+    const old_val = if (comptime @sizeOf(T) <= 8) blk: {
+        if (comptime builtin.cpu.arch.endian() != .little and @sizeOf(T) > 1 and (op == .Add or op == .Sub)) {
+            var cur_le = @atomicLoad(T, ptr, .seq_cst);
+            while (true) {
+                const cur = fromLE(T, cur_le);
+                const next = switch (op) {
+                    .Add => cur +% value,
+                    .Sub => cur -% value,
+                    else => unreachable,
+                };
+                const next_le = toLE(T, next);
+                if (@cmpxchgWeak(T, ptr, cur_le, next_le, .seq_cst, .seq_cst)) |observed_le| {
+                    cur_le = observed_le;
+                } else {
+                    break :blk cur;
+                }
+            }
+        }
+        break :blk fromLE(T, @atomicRmw(T, ptr, op, toLE(T, value), .seq_cst));
+    } else blk: {
         const state = mem.shared_state;
         state.mutex.lock();
         defer state.mutex.unlock();
-        const old = ptr.*;
-        ptr.* = switch (op) {
+        const old = fromLE(T, ptr.*);
+        const next = switch (op) {
             .Add => old +% value,
             .Sub => old -% value,
             .And => old & value,
@@ -61,6 +115,7 @@ pub fn rmwMemoryAtomic(interp: anytype, comptime T: type, comptime op: std.lang.
             .Xchg => value,
             else => value,
         };
+        ptr.* = toLE(T, next);
         break :blk old;
     };
     mem.markMemoryWrite(@intCast(safe_address), size);
@@ -82,9 +137,11 @@ pub fn cmpxchgMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstan
     const safe_address = address & mask;
     if (@intFromPtr(mem.data.ptr + safe_address) % @alignOf(T) != 0) return error.MemoryAddressNotAligned;
     const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_address));
+    const exp_le = toLE(T, expected);
+    const rep_le = toLE(T, replacement);
     if (comptime @sizeOf(T) <= 8) {
-        if (@cmpxchgStrong(T, ptr, expected, replacement, .seq_cst, .seq_cst)) |old_val| {
-            return old_val;
+        if (@cmpxchgStrong(T, ptr, exp_le, rep_le, .seq_cst, .seq_cst)) |old_le| {
+            return fromLE(T, old_le);
         } else {
             mem.markMemoryWrite(@intCast(safe_address), size);
             return expected;
@@ -93,9 +150,9 @@ pub fn cmpxchgMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstan
         const state = mem.shared_state;
         state.mutex.lock();
         defer state.mutex.unlock();
-        const old = ptr.*;
+        const old = fromLE(T, ptr.*);
         if (old == expected) {
-            ptr.* = replacement;
+            ptr.* = rep_le;
             mem.markMemoryWrite(@intCast(safe_address), size);
             return expected;
         } else {

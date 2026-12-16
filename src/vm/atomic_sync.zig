@@ -103,10 +103,11 @@ pub fn waitMemory(comptime T: type, mem: *MemoryInstance, address: u64, expected
         return error.MemoryAddressNotAligned;
     }
     const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_address));
-    const val = if (comptime @sizeOf(T) <= 8)
+    const raw = if (comptime @sizeOf(T) <= 8)
         @atomicLoad(T, ptr, .seq_cst)
     else
         ptr.*;
+    const val = @import("bounds_check.zig").BoundsChecker.fromLittleEndianFor(builtin.cpu.arch.endian(), T, raw);
     if (val != expected) {
         state.mutex.unlock();
         state.rwlock.unlockShared();
