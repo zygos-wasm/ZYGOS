@@ -135,3 +135,14 @@ pub fn checkCastOperand(val: anytype, type_stack: *std.ArrayList(ValType), curre
         return error.TypeMismatch;
     }
 }
+/// Pop the operand of br_on_cast / br_on_cast_fail and check it against
+/// the exact source reference type of the instruction, nullability
+/// included. Returns the popped value so the caller can type the
+/// fallthrough path from it.
+pub fn popCastOperand(val: anytype, type_stack: *std.ArrayList(ValType), current_frame: *const ControlFrame, src: ResolvedCastTarget) WasmError!val_types.StackVal {
+    const sv = try val.popTypeEx(type_stack, current_frame);
+    if (sv.is_poly) return sv;
+    if (!types.isValTypeSubtype(sv.val, sv.meta, src.result_type, src.result_meta, val.module.types, val.module.types))
+        return error.TypeMismatch;
+    return sv;
+}

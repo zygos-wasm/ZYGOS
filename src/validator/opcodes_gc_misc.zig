@@ -605,27 +605,37 @@ pub fn validateGcMiscOpcode(
                     if (cast_flags > 3) return error.ValidationError;
                     const label_depth = try dec.readVarUint(u32);
                     if (label_depth >= control_stack.items.len) return error.LabelDepthExceeded;
-                    _ = try dec.readVarInt(i32); // rt1 heap type
-                    const rt2 = try dec.readVarInt(i32); // rt2 heap type
+                    const src = try cast_target.resolveCastTarget(val.module.types, try cast_target.readCastTarget(dec), (cast_flags & 0x01) != 0);
+                    const dst = try cast_target.resolveCastTarget(val.module.types, try cast_target.readCastTarget(dec), (cast_flags & 0x02) != 0);
+                    // The target must be a subtype of the source, nullability
+                    // included: a cast can only narrow the operand type.
+                    if (!types.isValTypeSubtype(dst.result_type, dst.result_meta, src.result_type, src.result_meta, val.module.types, val.module.types))
+                        return error.TypeMismatch;
                     const target_frame = control_stack.items[control_stack.items.len - 1 - label_depth];
                     const label_types = if (target_frame.opcode == .loop) target_frame.start_types else target_frame.end_types;
                     if (label_types.len == 0) return error.TypeMismatch;
 
-                    const rt2_vt: ValType = if (rt2 >= 0) blk: {
-                        const tidx: usize = @intCast(rt2);
-                        if (tidx >= val.module.types.len) return error.ValidationError;
-                        break :blk switch (val.module.types[tidx].def) {
-                            .func => .funcref,
-                            .struct_type => .structref,
-                            .array => .arrayref,
-                        };
-                    } else blk: {
-                        const b: u8 = @intCast(@as(u32, @bitCast(rt2)) & 0x7F);
-                        break :blk (types.RefType.fromByte(b) catch return error.ValidationError).toValType();
+                    const sv = try cast_target.popCastOperand(val, type_stack, current_frame, src);
+                    // The branch carries the target for br_on_cast and the
+                    // difference for br_on_cast_fail; the fallthrough carries
+                    // the other one. The difference keeps the source heap
+                    // type and drops the null case exactly when the target
+                    // accepts null.
+                    const diff_meta = types.RefMeta{
+                        .nullable = src.result_meta.nullable and !dst.result_meta.nullable,
+                        .kind = src.result_meta.kind,
+                        .type_idx = src.result_meta.type_idx,
                     };
-
-                    const sv = try val.popTypeEx(type_stack, current_frame);
-                    if (!sv.is_poly and !sv.val.isRef()) return error.TypeMismatch;
+                    const branch_vt: ValType = if (sub_op == 0x18) dst.result_type else src.result_type;
+                    const branch_meta: types.RefMeta = if (sub_op == 0x18) dst.result_meta else diff_meta;
+                    const fall_vt: ValType = if (sub_op == 0x18) src.result_type else dst.result_type;
+                    const fall_meta: types.RefMeta = if (sub_op == 0x18) diff_meta else dst.result_meta;
+                    if (!sv.is_poly) {
+                        const last = label_types.len - 1;
+                        const last_meta = if (target_frame.opcode == .loop) target_frame.startMetaAt(last) else target_frame.endMetaAt(last);
+                        if (!types.isValTypeSubtype(branch_vt, branch_meta, label_types[last], last_meta, val.module.types, val.module.types))
+                            return error.TypeMismatch;
+                    }
                     var i: usize = label_types.len - 1;
                     while (i > 0) {
                         i -= 1;
@@ -636,11 +646,7 @@ pub fn validateGcMiscOpcode(
                         const lm = if (target_frame.opcode == .loop) target_frame.startMetaAt(li) else target_frame.endMetaAt(li);
                         try val.pushTypeEx(type_stack, lt, lm, false);
                     }
-                    if (sv.is_poly) {
-                        try val.pushTypeEx(type_stack, if (sub_op == 0x18) .anyref else rt2_vt, .{}, true);
-                    } else {
-                        try val.pushTypeEx(type_stack, if (sub_op == 0x18) sv.val else rt2_vt, if (sub_op == 0x18) sv.meta else .{}, false);
-                    }
+                    try val.pushTypeEx(type_stack, fall_vt, fall_meta, sv.is_poly);
                 },
                 0x1A => { // any.convert_extern
                     try val.popExpected(type_stack, current_frame, .externref);

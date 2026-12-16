@@ -32,6 +32,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/ref_test_cast_helper_test.zig", .step_name = "ref-test-cast-helper-test", .step_desc = "Run ref.test and ref.cast helper completeness regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/ref_test_cast_operand_class_test.zig", .step_name = "ref-test-cast-operand-class-test", .step_desc = "Run ref.test and ref.cast operand class regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/ref_test_cast_matrix_test.zig", .step_name = "ref-test-cast-matrix-test", .step_desc = "Run ref.test and ref.cast cross-engine matrix regression tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/br_on_cast_validation_test.zig", .step_name = "br-on-cast-validation-test", .step_desc = "Run br_on_cast and br_on_cast_fail validation regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/opcode_numbering_spec_test.zig", .step_name = "opcode-numbering-spec-test", .step_desc = "Run 0xFB spec numbering regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/simd_fd_numbering_test.zig", .step_name = "simd-fd-numbering-test", .step_desc = "Run FD 0x7E/0x6E numbering regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/stack_headroom_test.zig", .step_name = "stack-headroom-test", .step_desc = "Run POSIX native stack headroom regression tests", .install_bin = false, .in_test_step = true },
