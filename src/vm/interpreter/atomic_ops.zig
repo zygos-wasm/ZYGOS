@@ -128,10 +128,12 @@ pub fn rmwMemoryAtomic(interp: anytype, comptime T: type, comptime op: std.lang.
             .Add => old +% value,
             .Sub => old -% value,
             .And => old & value,
+            .Nand => ~(old & value),
             .Or => old | value,
             .Xor => old ^ value,
             .Xchg => value,
-            else => value,
+            .Max => @max(old, value),
+            .Min => @min(old, value),
         };
         ptr.* = toLE(T, next);
         break :blk old;
@@ -144,10 +146,12 @@ pub fn rmwMemoryAtomic(interp: anytype, comptime T: type, comptime op: std.lang.
             .Add => old +% value,
             .Sub => old -% value,
             .And => old & value,
+            .Nand => ~(old & value),
             .Or => old | value,
             .Xor => old ^ value,
             .Xchg => value,
-            else => value,
+            .Max => @max(old, value),
+            .Min => @min(old, value),
         };
         ptr.* = toLE(T, next);
         break :blk old;
