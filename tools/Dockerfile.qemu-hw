@@ -10,6 +10,7 @@ RUN apk add --no-cache \
     qemu-riscv64 \
     qemu-loongarch64 \
     qemu-system-x86_64 \
+    qemu-system-arm \
     qemu-system-aarch64 \
     qemu-system-riscv64
 

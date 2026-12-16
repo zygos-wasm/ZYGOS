@@ -269,3 +269,23 @@ jobs:
       - name: Run Full W3C Official Spec Suite under qemu-aarch64_be (On-Demand)
         if: github.event_name == 'workflow_dispatch'
         run: zig build -Dtarget=aarch64_be-linux-musl -Doptimize=ReleaseSafe -fqemu test-w3c-spec --summary all
+
+  emulated-cortex-m3:
+    name: Emulated Bare-Metal Verification (ARM Cortex-M3 mps2-an385)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
+      - name: Install QEMU ARM System Emulator
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-arm
+
+      - name: Build and Run Cortex-M3 Ring-0 Verification Battery in QEMU
+        run: zig build cortex-m3-qemu-test --summary all

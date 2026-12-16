@@ -512,6 +512,34 @@ pub fn build(b: *std.Build) void {
             b.addSystemCommand(&.{ "bash", "tools/qemu_aarch64_be_test.sh" });
         aarch64_be_qemu_step.dependOn(&run_aarch64_be_qemu.step);
 
+        // ARM Cortex-M3 Bare-Metal Ring-0 Verification Firmware (QEMU mps2-an385)
+        const cortex_m3_target = b.resolveTargetQuery(.{
+            .cpu_arch = .thumb,
+            .os_tag = .freestanding,
+            .abi = .eabi,
+            .cpu_model = .{ .explicit = &std.Target.arm.cpu.cortex_m3 },
+        });
+        const cortex_m3_exe = b.addExecutable(.{
+            .name = "cortex_m3_mps2.elf",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/pal/cortex_m_entry.zig"),
+                .target = cortex_m3_target,
+                .optimize = .small,
+            }),
+        });
+        cortex_m3_exe.setLinkerScript(b.path("src/pal/cortex_m3_mps2.ld"));
+        const cortex_m3_install = b.addInstallArtifact(cortex_m3_exe, .{});
+        const cortex_m3_step = b.step("cortex-m3-firmware", "Build ARM Cortex-M3 Ring-0 verification firmware ELF (mps2-an385)");
+        cortex_m3_step.dependOn(&cortex_m3_install.step);
+
+        const cortex_m3_qemu_step = b.step("cortex-m3-qemu-test", "Run automated ARM Cortex-M3 (mps2-an385) Ring-0 Wasm QEMU boot test");
+        const run_cortex_m3_qemu = if (is_windows)
+            b.addSystemCommand(&.{ "wsl", "bash", "tools/qemu_cortex_m_boot_test.sh" })
+        else
+            b.addSystemCommand(&.{ "bash", "tools/qemu_cortex_m_boot_test.sh" });
+        run_cortex_m3_qemu.step.dependOn(&cortex_m3_install.step);
+        cortex_m3_qemu_step.dependOn(&run_cortex_m3_qemu.step);
+
         const wasm_fs_target = b.resolveTargetQuery(.{
             .cpu_arch = .wasm32,
             .os_tag = .freestanding,
