@@ -145,9 +145,9 @@ pub const BoundsChecker = struct {
     /// Employs native inline assembly on x86_64 and AArch64 to guarantee the compiler does not
     /// generate speculative branch instructions.
     pub inline fn getSpectreMask(self: *const BoundsChecker, offset: u64, len: usize) u64 {
-        const limit = switch (self.mode) {
+        const limit: u64 = switch (self.mode) {
             .hardware_mmu => 8 * 1024 * 1024 * 1024,
-            .software_explicit => self.mem_size,
+            .software_explicit => @as(u64, self.mem_size),
         };
         if (comptime builtin.cpu.arch == .x86_64) {
             var mask: u64 = undefined;

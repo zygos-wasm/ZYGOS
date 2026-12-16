@@ -514,17 +514,18 @@ pub fn make(comptime Fp: type, comptime Fp2: type, comptime generator: u64) type
                     const workers = @max(1, @min(cpus, MAX_PAR_WORKERS));
                     if (workers <= 1) break :blk grindPowSeq(base, bits);
 
+                    const AtomicU64 = @import("../sync/atomic64.zig").AtomicU64;
                     const PowCtx = struct {
                         base: Sha256,
                         bits: u5,
-                        next_block: std.atomic.Value(u64),
-                        best_nonce: std.atomic.Value(u64),
+                        next_block: AtomicU64,
+                        best_nonce: AtomicU64,
                     };
                     var ctx: PowCtx = .{
                         .base = base,
                         .bits = bits,
-                        .next_block = std.atomic.Value(u64).init(0),
-                        .best_nonce = std.atomic.Value(u64).init(std.math.maxInt(u64)),
+                        .next_block = AtomicU64.init(0),
+                        .best_nonce = AtomicU64.init(std.math.maxInt(u64)),
                     };
                     const workerFn = struct {
                         fn run(c: *PowCtx) void {

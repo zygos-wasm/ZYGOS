@@ -398,7 +398,9 @@ pub const Interpreter = struct {
     pub inline fn readMemory(self: *Interpreter, comptime T: type, mem: *MemoryInstance, address: u64) !T {
         self.checkWatchpoint(false, address, @sizeOf(T));
         if (mem.data_race_detector) |dr| {
-            dr.checkAccess(std.Thread.getCurrentId(), address, @sizeOf(T), false, false, self.current_pc);
+            if (std.math.cast(usize, address)) |addr_usize| {
+                dr.checkAccess(std.Thread.getCurrentId(), addr_usize, @sizeOf(T), false, false, self.current_pc);
+            }
         }
         mem.shared_state.rwlock.lockShared();
         defer mem.shared_state.rwlock.unlockShared();
@@ -409,7 +411,9 @@ pub const Interpreter = struct {
     pub inline fn writeMemory(self: *Interpreter, comptime T: type, mem: *MemoryInstance, address: u64, value: T) !void {
         self.checkWatchpoint(true, address, @sizeOf(T));
         if (mem.data_race_detector) |dr| {
-            dr.checkAccess(std.Thread.getCurrentId(), address, @sizeOf(T), true, false, self.current_pc);
+            if (std.math.cast(usize, address)) |addr_usize| {
+                dr.checkAccess(std.Thread.getCurrentId(), addr_usize, @sizeOf(T), true, false, self.current_pc);
+            }
         }
         mem.shared_state.rwlock.lockShared();
         defer mem.shared_state.rwlock.unlockShared();

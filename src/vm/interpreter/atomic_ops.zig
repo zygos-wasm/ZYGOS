@@ -25,7 +25,9 @@ inline fn isStripedGuestAtomic64(comptime T: type) bool {
 pub fn readMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstance, address: u64) !T {
     interp.checkWatchpoint(false, address, @sizeOf(T));
     if (mem.data_race_detector) |dr| {
-        dr.checkAccess(std.Thread.getCurrentId(), address, @sizeOf(T), false, true, interp.current_pc);
+        if (std.math.cast(usize, address)) |addr_usize| {
+            dr.checkAccess(std.Thread.getCurrentId(), addr_usize, @sizeOf(T), false, true, interp.current_pc);
+        }
     }
     mem.shared_state.rwlock.lockShared();
     defer mem.shared_state.rwlock.unlockShared();
@@ -35,8 +37,9 @@ pub fn readMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstance,
     if (address % size != 0) return error.MemoryAddressNotAligned;
     const mask = mem.bounds_checker.getSpectreMask(address, size);
     const safe_address = address & mask;
-    if (@intFromPtr(mem.data.ptr + safe_address) % @alignOf(T) != 0) return error.MemoryAddressNotAligned;
-    const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_address));
+    const safe_offset: usize = @intCast(safe_address);
+    if (@intFromPtr(mem.data.ptr + safe_offset) % @alignOf(T) != 0) return error.MemoryAddressNotAligned;
+    const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_offset));
     const raw = if (comptime isNativeGuestAtomic(T))
         @atomicLoad(T, ptr, .seq_cst)
     else if (comptime isStripedGuestAtomic64(T)) blk: {
@@ -56,7 +59,9 @@ pub fn readMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstance,
 pub fn writeMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstance, address: u64, value: T) !void {
     interp.checkWatchpoint(true, address, @sizeOf(T));
     if (mem.data_race_detector) |dr| {
-        dr.checkAccess(std.Thread.getCurrentId(), address, @sizeOf(T), true, true, interp.current_pc);
+        if (std.math.cast(usize, address)) |addr_usize| {
+            dr.checkAccess(std.Thread.getCurrentId(), addr_usize, @sizeOf(T), true, true, interp.current_pc);
+        }
     }
     mem.shared_state.rwlock.lockShared();
     defer mem.shared_state.rwlock.unlockShared();
@@ -66,8 +71,9 @@ pub fn writeMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstance
     if (address % size != 0) return error.MemoryAddressNotAligned;
     const mask = mem.bounds_checker.getSpectreMask(address, size);
     const safe_address = address & mask;
-    if (@intFromPtr(mem.data.ptr + safe_address) % @alignOf(T) != 0) return error.MemoryAddressNotAligned;
-    const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_address));
+    const safe_offset: usize = @intCast(safe_address);
+    if (@intFromPtr(mem.data.ptr + safe_offset) % @alignOf(T) != 0) return error.MemoryAddressNotAligned;
+    const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_offset));
     const le_val = toLE(T, value);
     if (comptime isNativeGuestAtomic(T)) {
         @atomicStore(T, ptr, le_val, .seq_cst);
@@ -88,7 +94,9 @@ pub fn writeMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstance
 pub fn rmwMemoryAtomic(interp: anytype, comptime T: type, comptime op: std.lang.AtomicRmwOp, mem: *MemoryInstance, address: u64, value: T) !T {
     interp.checkWatchpoint(true, address, @sizeOf(T));
     if (mem.data_race_detector) |dr| {
-        dr.checkAccess(std.Thread.getCurrentId(), address, @sizeOf(T), true, true, interp.current_pc);
+        if (std.math.cast(usize, address)) |addr_usize| {
+            dr.checkAccess(std.Thread.getCurrentId(), addr_usize, @sizeOf(T), true, true, interp.current_pc);
+        }
     }
     mem.shared_state.rwlock.lockShared();
     defer mem.shared_state.rwlock.unlockShared();
@@ -98,8 +106,9 @@ pub fn rmwMemoryAtomic(interp: anytype, comptime T: type, comptime op: std.lang.
     if (address % size != 0) return error.MemoryAddressNotAligned;
     const mask = mem.bounds_checker.getSpectreMask(address, size);
     const safe_address = address & mask;
-    if (@intFromPtr(mem.data.ptr + safe_address) % @alignOf(T) != 0) return error.MemoryAddressNotAligned;
-    const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_address));
+    const safe_offset: usize = @intCast(safe_address);
+    if (@intFromPtr(mem.data.ptr + safe_offset) % @alignOf(T) != 0) return error.MemoryAddressNotAligned;
+    const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_offset));
     const old_val = if (comptime isNativeGuestAtomic(T)) blk: {
         if (comptime builtin.cpu.arch.endian() != .little and @sizeOf(T) > 1 and (op == .Add or op == .Sub)) {
             var cur_le = @atomicLoad(T, ptr, .seq_cst);
@@ -163,7 +172,9 @@ pub fn rmwMemoryAtomic(interp: anytype, comptime T: type, comptime op: std.lang.
 pub fn cmpxchgMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstance, address: u64, expected: T, replacement: T) !T {
     interp.checkWatchpoint(true, address, @sizeOf(T));
     if (mem.data_race_detector) |dr| {
-        dr.checkAccess(std.Thread.getCurrentId(), address, @sizeOf(T), true, true, interp.current_pc);
+        if (std.math.cast(usize, address)) |addr_usize| {
+            dr.checkAccess(std.Thread.getCurrentId(), addr_usize, @sizeOf(T), true, true, interp.current_pc);
+        }
     }
     mem.shared_state.rwlock.lockShared();
     defer mem.shared_state.rwlock.unlockShared();
@@ -173,8 +184,9 @@ pub fn cmpxchgMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstan
     if (address % size != 0) return error.MemoryAddressNotAligned;
     const mask = mem.bounds_checker.getSpectreMask(address, size);
     const safe_address = address & mask;
-    if (@intFromPtr(mem.data.ptr + safe_address) % @alignOf(T) != 0) return error.MemoryAddressNotAligned;
-    const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_address));
+    const safe_offset: usize = @intCast(safe_address);
+    if (@intFromPtr(mem.data.ptr + safe_offset) % @alignOf(T) != 0) return error.MemoryAddressNotAligned;
+    const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_offset));
     const exp_le = toLE(T, expected);
     const rep_le = toLE(T, replacement);
     if (comptime isNativeGuestAtomic(T)) {

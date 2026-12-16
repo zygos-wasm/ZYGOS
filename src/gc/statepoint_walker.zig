@@ -178,8 +178,9 @@ pub fn collectFrameChainRoots(
     errdefer roots.deinit(allocator);
     for (chain) |slot| {
         if (slot.statepoint_id == 0 or slot.frame_ptr == 0) continue;
+        const fp = std.math.cast(usize, slot.frame_ptr) orelse continue;
         const frame_state = JitFrameState{
-            .frame_pointer = slot.frame_ptr,
+            .frame_pointer = fp,
             .statepoint_id = slot.statepoint_id,
         };
         var frame_roots = try collectFrameRoots(allocator, &frame_state, fallback_table, fallback_rle);

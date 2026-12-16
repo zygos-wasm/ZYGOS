@@ -505,9 +505,12 @@ pub fn posixSignalHandler(sig_enum: std.posix.SIG, info: *const std.posix.siginf
         }
 
         const in_registered = isFaultAddressInRegisteredRegions(fault_addr);
-        const in_active_8gb = (active_memory_base != 0 and
-            fault_addr >= active_memory_base and
-            fault_addr < active_memory_base + (8 * 1024 * 1024 * 1024));
+        const in_active_8gb = if (comptime @sizeOf(usize) >= 8)
+            (active_memory_base != 0 and
+                fault_addr >= active_memory_base and
+                fault_addr < active_memory_base + (@as(u64, 8) * 1024 * 1024 * 1024))
+        else
+            false;
 
         const current_sp = @intFromPtr(&sig);
         const near_stack_anchor = (active_stack_base != 0 and

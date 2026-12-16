@@ -475,13 +475,14 @@ pub fn wasi_fd_read(
 
         if (target_fd.kind == .file) {
             if (target_fd.crypto_buffer) |*c_buf| {
-                const avail = if (target_fd.seek_offset < c_buf.items.len)
-                    c_buf.items.len - target_fd.seek_offset
+                const avail: usize = if (target_fd.seek_offset < c_buf.items.len)
+                    c_buf.items.len - @as(usize, @intCast(target_fd.seek_offset))
                 else
                     0;
-                const n = @min(buf_len, avail);
+                const n: usize = @min(buf_len, avail);
                 if (n > 0) {
-                    @memcpy(buf[0..n], c_buf.items[target_fd.seek_offset..][0..n]);
+                    const seek_idx: usize = @intCast(target_fd.seek_offset);
+                    @memcpy(buf[0..n], c_buf.items[seek_idx..][0..n]);
                     target_fd.seek_offset += n;
                 }
                 total_read += n;

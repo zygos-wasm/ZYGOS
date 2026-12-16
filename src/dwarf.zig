@@ -163,7 +163,8 @@ pub const DwarfContext = struct {
             std.Io.Reader.takeInt(&reader, u64, .little) catch return null
         else
             std.Io.Reader.takeInt(&reader, u32, .little) catch return null;
-        return self.getString(str_offset);
+        const str_offset_usize = std.math.cast(usize, str_offset) orelse return null;
+        return self.getString(str_offset_usize);
     }
 
     pub fn getStrOffsetsBase(self: *const DwarfContext, cu_index: usize, is_dwarf64: bool) u64 {

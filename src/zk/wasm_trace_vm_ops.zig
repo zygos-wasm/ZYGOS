@@ -298,7 +298,8 @@ pub fn execMemoryBulk(self: *TraceVm, inst: pvk.DecodedInstr, ev: *CpuStepEvent)
     var cur_dst: i64 = start_dst;
     var cur_src: i64 = start_src;
     const step_dir: i64 = if (is_bwd) -1 else 1;
-    for (0..n32) |k| {
+    const n_usize: usize = @intCast(n32);
+    for (0..n_usize) |k| {
         const d_addr: u32 = @intCast(cur_dst);
         const s_addr: u32 = @intCast(cur_src);
         const b: u8 = if (is_fill) @intCast(start_src) else (self.ram.get(s_addr) orelse 0);

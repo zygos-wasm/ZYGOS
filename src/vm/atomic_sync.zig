@@ -97,12 +97,13 @@ pub fn waitMemory(comptime T: type, mem: *MemoryInstance, address: u64, expected
 
     const mask = mem.bounds_checker.getSpectreMask(address, size);
     const safe_address = address & mask;
-    if (@intFromPtr(mem.data.ptr + safe_address) % @alignOf(T) != 0) {
+    const safe_offset: usize = @intCast(safe_address);
+    if (@intFromPtr(mem.data.ptr + safe_offset) % @alignOf(T) != 0) {
         state.mutex.unlock();
         state.rwlock.unlockShared();
         return error.MemoryAddressNotAligned;
     }
-    const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_address));
+    const ptr: *volatile T = @ptrCast(@alignCast(mem.data.ptr + safe_offset));
     const raw = if (comptime @sizeOf(T) <= @sizeOf(usize) and @sizeOf(T) <= 8)
         @atomicLoad(T, ptr, .seq_cst)
     else if (comptime @sizeOf(T) == 8 and @sizeOf(usize) < 8) blk: {

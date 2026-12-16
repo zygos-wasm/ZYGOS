@@ -111,7 +111,8 @@ fn readFileAlloc(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]
     const file = try dir.openFile(io, path, .{});
     defer file.close(io);
 
-    const len = try file.length(io);
+    const len_u64 = try file.length(io);
+    const len = std.math.cast(usize, len_u64) orelse return error.FileTooBig;
     const content = try allocator.alloc(u8, len);
     errdefer allocator.free(content);
 

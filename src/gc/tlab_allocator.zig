@@ -69,7 +69,11 @@ pub const TlabState = extern struct {
     padding: [7]u8 = @splat(0),
 
     comptime {
-        std.debug.assert(@sizeOf(TlabState) == CACHELINE_SIZE);
+        if (@sizeOf(usize) >= 8) {
+            std.debug.assert(@sizeOf(TlabState) == CACHELINE_SIZE);
+        } else {
+            std.debug.assert(@sizeOf(TlabState) <= CACHELINE_SIZE);
+        }
     }
 };
 

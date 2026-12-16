@@ -102,8 +102,12 @@ fn hashInject(has_base: bool, base: Hash, table_idx: u32, leaf_hash: Hash) Hash 
     return out;
 }
 
+inline fn pow2Usize(k: u6) usize {
+    return @as(usize, 1) << @as(std.math.Log2Int(usize), @intCast(k));
+}
+
 fn levelOffset(k: u6) usize {
-    return (@as(usize, 1) << k) - 1;
+    return pow2Usize(k) - 1;
 }
 
 fn validateTableLens(eval_lens: []const usize) !u6 {
@@ -143,7 +147,7 @@ pub const MultiMatrixTree = struct {
         }
         const max_k = try validateTableLens(lens);
         if (max_k >= @bitSizeOf(usize) - 2) return error.InvalidMatrixLength;
-        const count_max = @as(usize, 1) << max_k;
+        const count_max = pow2Usize(max_k);
         const total_nodes = (count_max << 1) - 1;
         const nodes = try allocator.alloc(Hash, total_nodes);
         errdefer allocator.free(nodes);
@@ -151,7 +155,7 @@ pub const MultiMatrixTree = struct {
         var step: usize = 0;
         while (step <= max_k) : (step += 1) {
             const k: u6 = @intCast(@as(usize, max_k) - step);
-            const count = @as(usize, 1) << k;
+            const count = pow2Usize(k);
             const cur_slice = nodes[levelOffset(k) .. levelOffset(k) + count];
             var has_base = step > 0;
             if (has_base) {
@@ -221,7 +225,7 @@ pub const MultiMatrixTree = struct {
         var k: u6 = self.max_k;
         var cur_len = active.len;
         while (k > 0) : (k -= 1) {
-            const lvl = self.nodes[levelOffset(k) .. levelOffset(k) + (@as(usize, 1) << k)];
+            const lvl = self.nodes[levelOffset(k) .. levelOffset(k) + pow2Usize(k)];
             var i: usize = 0;
             var out_len: usize = 0;
             while (i < cur_len) {
@@ -345,7 +349,7 @@ fn initActivePositions(
     eval_lens: []const usize,
     pair_indices_per_table: []const []const usize,
 ) ![]usize {
-    const max_half = @as(usize, 1) << max_k;
+    const max_half = pow2Usize(max_k);
     var first_t: ?usize = null;
     for (eval_lens, 0..) |len, ti| {
         if ((len >> 1) == max_half) {
@@ -368,7 +372,7 @@ fn verifyTablesCoverActive(
     k: u6,
     active_pos: []const usize,
 ) !void {
-    const half_len = @as(usize, 1) << k;
+    const half_len = pow2Usize(k);
     for (eval_lens, 0..) |len, ti| {
         if ((len >> 1) != half_len) continue;
         try validateStrictPairs(pair_indices_per_table[ti], half_len);
@@ -386,7 +390,7 @@ fn initActiveNodes(
     pair_indices_per_table: []const []const usize,
     pair_hashes_per_table: []const []const Hash,
 ) ![]ActiveNode {
-    const max_half = @as(usize, 1) << max_k;
+    const max_half = pow2Usize(max_k);
     var first_t: ?usize = null;
     for (eval_lens, 0..) |len, ti| {
         if ((len >> 1) == max_half) {
@@ -426,7 +430,7 @@ fn injectLevelHashes(
     pair_hashes_per_table: []const []const Hash,
     k: u6,
 ) !void {
-    const half_len = @as(usize, 1) << k;
+    const half_len = pow2Usize(k);
     for (eval_lens, 0..) |len, ti| {
         if ((len >> 1) != half_len) continue;
         validateStrictPairs(pair_indices_per_table[ti], half_len) catch return error.InvalidMerkleProof;
