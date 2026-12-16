@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const zygos = @import("zygos.zig");
 const telemetry = @import("debug/telemetry.zig");
 const thermal = @import("gpu_thermal.zig");
+const atomic64 = @import("sync/atomic64.zig");
 
 pub const Config = struct {
     iterations: u64,
@@ -390,13 +391,13 @@ const Ring = struct {
 
 const Shared = struct {
     cfg: Config,
-    next: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    done: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    next: atomic64.AtomicU64 = atomic64.AtomicU64.init(0),
+    done: atomic64.AtomicU64 = atomic64.AtomicU64.init(0),
     ring: ?*Ring = null,
     stop: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     gpu_state: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
-    gpu_batches: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-    gpu_paused_ms: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    gpu_batches: atomic64.AtomicU64 = atomic64.AtomicU64.init(0),
+    gpu_paused_ms: atomic64.AtomicU64 = atomic64.AtomicU64.init(0),
     gpu_max_c: std.atomic.Value(i32) = std.atomic.Value(i32).init(0),
 };
 

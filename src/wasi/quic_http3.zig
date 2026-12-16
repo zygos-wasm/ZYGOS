@@ -100,13 +100,13 @@ pub const QuicHttp3Engine = struct {
             iMaxUdpDg: u16,
             lpVendorInfo: ?*u8,
         };
-        extern "ws2_32" fn WSAStartup(wVersionRequired: u16, lpWSAData: *WSADATA) c_int;
-        extern "ws2_32" fn socket(af: c_int, type_: c_int, protocol: c_int) std.posix.socket_t;
-        extern "ws2_32" fn bind(s: std.posix.socket_t, name: *const sockaddr_in, namelen: c_int) c_int;
-        extern "ws2_32" fn getsockname(s: std.posix.socket_t, name: *sockaddr_in, namelen: *c_int) c_int;
-        extern "ws2_32" fn sendto(s: std.posix.socket_t, buf: [*]const u8, len: c_int, flags: c_int, to: *const sockaddr_in, tolen: c_int) c_int;
-        extern "ws2_32" fn recvfrom(s: std.posix.socket_t, buf: [*]u8, len: c_int, flags: c_int, from: ?*sockaddr_in, fromlen: ?*c_int) c_int;
-        extern "ws2_32" fn closesocket(s: std.posix.socket_t) c_int;
+        extern "ws2_32" fn WSAStartup(wVersionRequired: u16, lpWSAData: *WSADATA) callconv(.winapi) c_int;
+        extern "ws2_32" fn socket(af: c_int, type_: c_int, protocol: c_int) callconv(.winapi) std.posix.socket_t;
+        extern "ws2_32" fn bind(s: std.posix.socket_t, name: *const sockaddr_in, namelen: c_int) callconv(.winapi) c_int;
+        extern "ws2_32" fn getsockname(s: std.posix.socket_t, name: *sockaddr_in, namelen: *c_int) callconv(.winapi) c_int;
+        extern "ws2_32" fn sendto(s: std.posix.socket_t, buf: [*]const u8, len: c_int, flags: c_int, to: *const sockaddr_in, tolen: c_int) callconv(.winapi) c_int;
+        extern "ws2_32" fn recvfrom(s: std.posix.socket_t, buf: [*]u8, len: c_int, flags: c_int, from: ?*sockaddr_in, fromlen: ?*c_int) callconv(.winapi) c_int;
+        extern "ws2_32" fn closesocket(s: std.posix.socket_t) callconv(.winapi) c_int;
     } else struct {};
 
     pub fn writeVarInt(buf: *std.ArrayList(u8), allocator: std.mem.Allocator, val: u64) !void {

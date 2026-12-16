@@ -140,7 +140,7 @@ pub fn wasi_sock_send(
         var bytes_sent: isize = 0;
         if (comptime builtin.os.tag == .windows) {
             const ws2_32 = struct {
-                pub extern "ws2_32" fn send(s: std.posix.socket_t, b: [*]const u8, len: c_int, flags: c_int) c_int;
+                pub extern "ws2_32" fn send(s: std.posix.socket_t, b: [*]const u8, len: c_int, flags: c_int) callconv(.winapi) c_int;
             };
             const s: std.posix.socket_t = @ptrFromInt(@as(usize, @intCast(socket.os_handle)));
             const chunk_len: c_int = @intCast(@min(buf.len, std.math.maxInt(c_int)));
@@ -299,7 +299,7 @@ pub fn wasi_sock_recv(
         var bytes_read: isize = 0;
         if (comptime builtin.os.tag == .windows) {
             const ws2_32 = struct {
-                pub extern "ws2_32" fn recv(s: std.posix.socket_t, b: [*]u8, len: c_int, flags: c_int) c_int;
+                pub extern "ws2_32" fn recv(s: std.posix.socket_t, b: [*]u8, len: c_int, flags: c_int) callconv(.winapi) c_int;
             };
             const s: std.posix.socket_t = @ptrFromInt(@as(usize, @intCast(socket.os_handle)));
             const chunk_len: c_int = @intCast(@min(buf.len, std.math.maxInt(c_int)));

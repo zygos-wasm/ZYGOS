@@ -1,7 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-extern "kernel32" fn Sleep(dwMilliseconds: u32) callconv(.c) void;
+extern "kernel32" fn Sleep(dwMilliseconds: u32) callconv(.winapi) void;
 
 const windows = if (@import("builtin").os.tag == .windows) struct {
     extern "kernel32" fn OpenThread(dwDesiredAccess: u32, bInheritHandle: i32, dwThreadId: u32) callconv(.winapi) ?*anyopaque;

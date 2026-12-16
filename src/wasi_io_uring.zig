@@ -372,7 +372,7 @@ pub const WasiIoUringReactor = struct {
 
         if (comptime builtin.os.tag == .windows) {
             const ws2_32 = struct {
-                pub extern "ws2_32" fn send(s: std.posix.socket_t, buf: [*]const u8, len: c_int, flags: c_int) c_int;
+                pub extern "ws2_32" fn send(s: std.posix.socket_t, buf: [*]const u8, len: c_int, flags: c_int) callconv(.winapi) c_int;
             };
             const s: std.posix.socket_t = @ptrFromInt(@as(usize, @intCast(fd)));
             const chunk_len: c_int = @intCast(@min(data.len, std.math.maxInt(c_int)));
@@ -392,7 +392,7 @@ pub const WasiIoUringReactor = struct {
 
         if (comptime builtin.os.tag == .windows) {
             const ws2_32 = struct {
-                pub extern "ws2_32" fn recv(s: std.posix.socket_t, buf: [*]u8, len: c_int, flags: c_int) c_int;
+                pub extern "ws2_32" fn recv(s: std.posix.socket_t, buf: [*]u8, len: c_int, flags: c_int) callconv(.winapi) c_int;
             };
             const s: std.posix.socket_t = @ptrFromInt(@as(usize, @intCast(fd)));
             const chunk_len: c_int = @intCast(@min(buffer.len, std.math.maxInt(c_int)));
@@ -423,13 +423,13 @@ pub const WasiIoUringReactor = struct {
                     sin_addr: u32,
                     sin_zero: [8]u8 = @splat(0),
                 };
-                pub extern "ws2_32" fn socket(af: c_int, type_: c_int, protocol: c_int) std.posix.socket_t;
-                pub extern "ws2_32" fn bind(s: std.posix.socket_t, name: *const sockaddr_in, namelen: c_int) c_int;
-                pub extern "ws2_32" fn listen(s: std.posix.socket_t, backlog: c_int) c_int;
-                pub extern "ws2_32" fn getsockname(s: std.posix.socket_t, name: *sockaddr_in, namelen: *c_int) c_int;
-                pub extern "ws2_32" fn connect(s: std.posix.socket_t, name: *const sockaddr_in, namelen: c_int) c_int;
-                pub extern "ws2_32" fn accept(s: std.posix.socket_t, addr: ?*sockaddr_in, addrlen: ?*c_int) std.posix.socket_t;
-                pub extern "ws2_32" fn closesocket(s: std.posix.socket_t) c_int;
+                pub extern "ws2_32" fn socket(af: c_int, type_: c_int, protocol: c_int) callconv(.winapi) std.posix.socket_t;
+                pub extern "ws2_32" fn bind(s: std.posix.socket_t, name: *const sockaddr_in, namelen: c_int) callconv(.winapi) c_int;
+                pub extern "ws2_32" fn listen(s: std.posix.socket_t, backlog: c_int) callconv(.winapi) c_int;
+                pub extern "ws2_32" fn getsockname(s: std.posix.socket_t, name: *sockaddr_in, namelen: *c_int) callconv(.winapi) c_int;
+                pub extern "ws2_32" fn connect(s: std.posix.socket_t, name: *const sockaddr_in, namelen: c_int) callconv(.winapi) c_int;
+                pub extern "ws2_32" fn accept(s: std.posix.socket_t, addr: ?*sockaddr_in, addrlen: ?*c_int) callconv(.winapi) std.posix.socket_t;
+                pub extern "ws2_32" fn closesocket(s: std.posix.socket_t) callconv(.winapi) c_int;
             };
 
             const INVALID_SOCKET = @as(std.posix.socket_t, @ptrFromInt(std.math.maxInt(usize)));

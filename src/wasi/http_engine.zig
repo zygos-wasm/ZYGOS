@@ -49,13 +49,13 @@ pub const Http2LoopbackServer = struct {
             iMaxUdpDg: u16,
             lpVendorInfo: ?*u8,
         };
-        extern "ws2_32" fn WSAStartup(wVersionRequired: u16, lpWSAData: *WSADATA) c_int;
-        extern "ws2_32" fn socket(af: c_int, type_: c_int, protocol: c_int) std.posix.socket_t;
-        extern "ws2_32" fn bind(s: std.posix.socket_t, name: *const sockaddr_in, namelen: c_int) c_int;
-        extern "ws2_32" fn listen(s: std.posix.socket_t, backlog: c_int) c_int;
-        extern "ws2_32" fn getsockname(s: std.posix.socket_t, name: *sockaddr_in, namelen: *c_int) c_int;
-        extern "ws2_32" fn accept(s: std.posix.socket_t, addr: ?*sockaddr_in, addrlen: ?*c_int) std.posix.socket_t;
-        extern "ws2_32" fn closesocket(s: std.posix.socket_t) c_int;
+        extern "ws2_32" fn WSAStartup(wVersionRequired: u16, lpWSAData: *WSADATA) callconv(.winapi) c_int;
+        extern "ws2_32" fn socket(af: c_int, type_: c_int, protocol: c_int) callconv(.winapi) std.posix.socket_t;
+        extern "ws2_32" fn bind(s: std.posix.socket_t, name: *const sockaddr_in, namelen: c_int) callconv(.winapi) c_int;
+        extern "ws2_32" fn listen(s: std.posix.socket_t, backlog: c_int) callconv(.winapi) c_int;
+        extern "ws2_32" fn getsockname(s: std.posix.socket_t, name: *sockaddr_in, namelen: *c_int) callconv(.winapi) c_int;
+        extern "ws2_32" fn accept(s: std.posix.socket_t, addr: ?*sockaddr_in, addrlen: ?*c_int) callconv(.winapi) std.posix.socket_t;
+        extern "ws2_32" fn closesocket(s: std.posix.socket_t) callconv(.winapi) c_int;
     } else struct {};
 
     pub fn start(allocator: std.mem.Allocator) !Http2LoopbackServer {

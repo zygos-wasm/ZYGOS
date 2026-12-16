@@ -151,12 +151,12 @@ pub const TcpSocket = struct {
             iMaxUdpDg: u16,
             lpVendorInfo: ?*u8,
         };
-        extern "ws2_32" fn WSAStartup(wVersionRequired: u16, lpWSAData: *WSADATA) c_int;
-        extern "ws2_32" fn socket(af: c_int, type_: c_int, protocol: c_int) std.posix.socket_t;
-        extern "ws2_32" fn connect(s: std.posix.socket_t, name: *const sockaddr_in, namelen: c_int) c_int;
-        extern "ws2_32" fn send(s: std.posix.socket_t, buf: [*]const u8, len: c_int, flags: c_int) c_int;
-        extern "ws2_32" fn recv(s: std.posix.socket_t, buf: [*]u8, len: c_int, flags: c_int) c_int;
-        extern "ws2_32" fn closesocket(s: std.posix.socket_t) c_int;
+        extern "ws2_32" fn WSAStartup(wVersionRequired: u16, lpWSAData: *WSADATA) callconv(.winapi) c_int;
+        extern "ws2_32" fn socket(af: c_int, type_: c_int, protocol: c_int) callconv(.winapi) std.posix.socket_t;
+        extern "ws2_32" fn connect(s: std.posix.socket_t, name: *const sockaddr_in, namelen: c_int) callconv(.winapi) c_int;
+        extern "ws2_32" fn send(s: std.posix.socket_t, buf: [*]const u8, len: c_int, flags: c_int) callconv(.winapi) c_int;
+        extern "ws2_32" fn recv(s: std.posix.socket_t, buf: [*]u8, len: c_int, flags: c_int) callconv(.winapi) c_int;
+        extern "ws2_32" fn closesocket(s: std.posix.socket_t) callconv(.winapi) c_int;
     } else struct {};
 
     pub fn connectIp4(ip_str: []const u8, port: u16) !TcpSocket {

@@ -112,7 +112,7 @@ pub const WindowsTrapHandler = struct {
             return context.Rip;
         } else if (comptime builtin.cpu.arch == .aarch64) {
             return context.Pc;
-        } else if (comptime builtin.cpu.arch == .i386) {
+        } else if (comptime builtin.cpu.arch == .x86) {
             return context.Eip;
         }
         return 0;
@@ -263,9 +263,12 @@ pub const WindowsTrapHandler = struct {
                 }
 
                 const in_registered = traps_pkg.isFaultAddressInRegisteredRegions(fault_addr);
-                const in_active_8gb = (traps_pkg.active_memory_base != 0 and
-                    fault_addr >= traps_pkg.active_memory_base and
-                    fault_addr < traps_pkg.active_memory_base + (8 * 1024 * 1024 * 1024));
+                const in_active_8gb = if (comptime @sizeOf(usize) >= 8)
+                    (traps_pkg.active_memory_base != 0 and
+                        fault_addr >= traps_pkg.active_memory_base and
+                        fault_addr < traps_pkg.active_memory_base + (@as(u64, 8) * 1024 * 1024 * 1024))
+                else
+                    false;
 
                 if (in_registered or in_active_8gb) {
                     trap_fault_address = fault_addr;
@@ -290,7 +293,8 @@ inline fn setInstructionPointer(context: *windows.CONTEXT, pc: usize) void {
     } else if (comptime builtin.cpu.arch == .aarch64) {
         context.Sp = context.Sp & ~@as(u64, 15);
         context.Pc = pc;
-    } else if (comptime builtin.cpu.arch == .i386) {
+    } else if (comptime builtin.cpu.arch == .x86) {
+        context.Esp = (context.Esp & ~@as(u32, 15)) - 4;
         context.Eip = pc;
     } else {
         @compileError("Unsupported architecture for Windows VEH");
