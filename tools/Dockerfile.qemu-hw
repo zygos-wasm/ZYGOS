@@ -12,6 +12,7 @@ RUN apk add --no-cache \
     qemu-system-x86_64 \
     qemu-system-arm \
     qemu-system-aarch64 \
+    qemu-system-riscv32 \
     qemu-system-riscv64
 
 WORKDIR /workspace

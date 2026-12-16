@@ -289,3 +289,23 @@ jobs:
 
       - name: Build and Run Cortex-M3 Ring-0 Verification Battery in QEMU
         run: zig build cortex-m3-qemu-test --summary all
+
+  emulated-riscv32-baremetal:
+    name: Emulated Bare-Metal Verification (RISC-V 32 virt)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
+      - name: Install QEMU RISC-V System Emulator
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-misc
+
+      - name: Build and Run RISC-V 32 Ring-0 Verification Battery in QEMU
+        run: zig build riscv32-baremetal-qemu-test --summary all

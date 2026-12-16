@@ -540,6 +540,32 @@ pub fn build(b: *std.Build) void {
         run_cortex_m3_qemu.step.dependOn(&cortex_m3_install.step);
         cortex_m3_qemu_step.dependOn(&run_cortex_m3_qemu.step);
 
+        // RISC-V 32 Bare-Metal Ring-0 Verification Firmware (QEMU virt)
+        const riscv32_bm_target = b.resolveTargetQuery(.{
+            .cpu_arch = .riscv32,
+            .os_tag = .freestanding,
+        });
+        const riscv32_bm_exe = b.addExecutable(.{
+            .name = "riscv32_virt.elf",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/pal/riscv32_entry.zig"),
+                .target = riscv32_bm_target,
+                .optimize = .small,
+            }),
+        });
+        riscv32_bm_exe.setLinkerScript(b.path("src/pal/riscv32_virt.ld"));
+        const riscv32_bm_install = b.addInstallArtifact(riscv32_bm_exe, .{});
+        const riscv32_bm_step = b.step("riscv32-baremetal", "Build RISC-V 32 Ring-0 verification firmware ELF (QEMU virt)");
+        riscv32_bm_step.dependOn(&riscv32_bm_install.step);
+
+        const riscv32_bm_qemu_step = b.step("riscv32-baremetal-qemu-test", "Run automated RISC-V 32 (virt) Ring-0 Wasm QEMU boot test");
+        const run_riscv32_bm_qemu = if (is_windows)
+            b.addSystemCommand(&.{ "wsl", "bash", "tools/qemu_riscv32_boot_test.sh" })
+        else
+            b.addSystemCommand(&.{ "bash", "tools/qemu_riscv32_boot_test.sh" });
+        run_riscv32_bm_qemu.step.dependOn(&riscv32_bm_install.step);
+        riscv32_bm_qemu_step.dependOn(&run_riscv32_bm_qemu.step);
+
         const wasm_fs_target = b.resolveTargetQuery(.{
             .cpu_arch = .wasm32,
             .os_tag = .freestanding,
