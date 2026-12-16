@@ -1,6 +1,22 @@
 // Platform Abstraction Layer - ARM Cortex-M Bare-Metal Implementation
 const std = @import("std");
+const builtin = @import("builtin");
 const isr = @import("isr.zig");
+
+fn hasFpuOrMve() bool {
+    if (builtin.cpu.arch != .arm and builtin.cpu.arch != .thumb) return false;
+    return std.Target.arm.featureSetHas(builtin.cpu.features, .vfp2) or
+        std.Target.arm.featureSetHas(builtin.cpu.features, .vfp3) or
+        std.Target.arm.featureSetHas(builtin.cpu.features, .vfp4) or
+        std.Target.arm.featureSetHas(builtin.cpu.features, .fp_armv8) or
+        std.Target.arm.featureSetHas(builtin.cpu.features, .mve) or
+        std.Target.arm.featureSetHas(builtin.cpu.features, .mve_fp);
+}
+
+pub const UartKind = enum {
+    stellaris,
+    cmsdk_apb,
+};
 
 pub const ArmCortexMPAL = struct {
     // Hardware Memory-Mapped Register Addresses
@@ -8,42 +24,81 @@ pub const ArmCortexMPAL = struct {
     pub const DWT_CYCCNT: *volatile u32 = @ptrFromInt(0xE0001004);
     pub const DEMCR: *volatile u32 = @ptrFromInt(0xE000EDFC);
 
+    pub const STELLARIS_UART0_BASE: usize = 0x4000C000;
+    pub const CMSDK_UART0_BASE: usize = 0x40004000;
+
     pub var uart_enabled: bool = true;
-    pub var uart_dr: *volatile u32 = @ptrFromInt(0x4000C000);
-    pub var uart_fr: *volatile u32 = @ptrFromInt(0x4000C018);
+    pub var uart_kind: UartKind = .stellaris;
+    pub var uart_dr: *volatile u32 = @ptrFromInt(STELLARIS_UART0_BASE);
+    pub var uart_fr: *volatile u32 = @ptrFromInt(STELLARIS_UART0_BASE + 0x18);
 
     pub fn configureUart(enabled: bool, dr_addr: usize, fr_addr: usize) void {
         uart_enabled = enabled;
+        uart_kind = .stellaris;
         uart_dr = @ptrFromInt(dr_addr);
         uart_fr = @ptrFromInt(fr_addr);
+    }
+
+    pub fn configureStellarisUart(base_addr: usize) void {
+        uart_enabled = true;
+        uart_kind = .stellaris;
+        uart_dr = @ptrFromInt(base_addr);
+        uart_fr = @ptrFromInt(base_addr + 0x18);
+    }
+
+    pub fn configureCmsdkUart(base_addr: usize, bauddiv: u32) void {
+        uart_enabled = true;
+        uart_kind = .cmsdk_apb;
+        uart_dr = @ptrFromInt(base_addr);
+        uart_fr = @ptrFromInt(base_addr + 0x04);
+        if (comptime (builtin.cpu.arch == .arm or builtin.cpu.arch == .thumb)) {
+            const ctrl: *volatile u32 = @ptrFromInt(base_addr + 0x08);
+            const baud: *volatile u32 = @ptrFromInt(base_addr + 0x10);
+            baud.* = if (bauddiv >= 16) bauddiv else 16;
+            ctrl.* = 1; // TX enable
+        }
     }
     pub const ITM_PORT0: *volatile u8 = @ptrFromInt(0xE0000000); // ITM Stimulus Port 0 (byte access)
     pub const ITM_TCR: *volatile u32 = @ptrFromInt(0xE0000E80); // ITM Trace Control Register
 
     var last_dwt_cycles = std.atomic.Value(u32).init(0);
-    var dwt_overflows = std.atomic.Value(u64).init(0);
-    var simulated_cycles = std.atomic.Value(u64).init(0);
+    // Protected by PRIMASK interrupt masking (cpsid i) in initCycleCounter/readFull64BitCycles.
+    var dwt_overflows: u64 = 0;
+    var simulated_cycles: if (@sizeOf(usize) >= 8) std.atomic.Value(u64) else u64 =
+        if (@sizeOf(usize) >= 8) std.atomic.Value(u64).init(0) else 0;
     var console_buf: [4096]u8 = undefined;
     var console_pos: usize = 0;
 
     pub const CPACR: *volatile u32 = @ptrFromInt(0xE000ED88); // Coprocessor Access Control Register (FPU & Helium MVE)
 
     pub fn initCycleCounter() void {
-        if (@import("builtin").cpu.arch == .arm or @import("builtin").cpu.arch == .thumb) {
-            // Enable CP10 and CP11 coprocessors for FPU and ARM Helium (MVE) SIMD
-            CPACR.* |= (0xF << 20);
+        if (comptime (builtin.cpu.arch == .arm or builtin.cpu.arch == .thumb)) {
+            if (comptime hasFpuOrMve()) {
+                // Enable CP10 and CP11 coprocessors for FPU and ARM Helium (MVE) SIMD.
+                CPACR.* |= (0xF << 20);
+            }
+            var primask: u32 = 0;
+            asm volatile (
+                \\mrs %[pm], primask
+                \\cpsid i
+                : [pm] "=r" (primask),
+                :
+                : .{ .memory = true });
+            defer if ((primask & 1) == 0) {
+                asm volatile ("cpsie i" ::: .{ .memory = true });
+            };
             // Enable TRCENA in DEMCR
             DEMCR.* |= (1 << 24);
             // Reset and enable CYCCNT in DWT_CTRL
             DWT_CYCCNT.* = 0;
             DWT_CTRL.* |= 1;
             last_dwt_cycles.store(0, .release);
-            dwt_overflows.store(0, .release);
+            dwt_overflows = 0;
         }
     }
 
     pub fn readFull64BitCycles() u64 {
-        if (@import("builtin").cpu.arch == .arm or @import("builtin").cpu.arch == .thumb) {
+        if (comptime (builtin.cpu.arch == .arm or builtin.cpu.arch == .thumb)) {
             var primask: u32 = 0;
             asm volatile (
                 \\mrs %[pm], primask
@@ -56,13 +111,17 @@ pub const ArmCortexMPAL = struct {
             };
             const current = DWT_CYCCNT.*;
             const prev = last_dwt_cycles.swap(current, .acq_rel);
-            const ovf = if (current < prev)
-                dwt_overflows.fetchAdd(1, .acq_rel) + 1
-            else
-                dwt_overflows.load(.acquire);
-            return (ovf << 32) | @as(u64, current);
+            if (current < prev) {
+                dwt_overflows += 1;
+            }
+            return (dwt_overflows << 32) | @as(u64, current);
         } else {
-            return simulated_cycles.fetchAdd(10, .acq_rel) + 10;
+            if (comptime @sizeOf(usize) >= 8) {
+                return simulated_cycles.fetchAdd(10, .acq_rel) + 10;
+            } else {
+                simulated_cycles += 10;
+                return simulated_cycles;
+            }
         }
     }
 
@@ -87,10 +146,16 @@ pub const ArmCortexMPAL = struct {
                     }
                 }
 
-                // Wait until UART Transmit FIFO is not full (UART_FR bit 5 = TXFF)
+                // Wait until UART Transmit FIFO is not full:
+                // - Stellaris UARTFR bit 5 = TXFF
+                // - CMSDK APB STATE bit 0 = TX buffer full
                 if (uart_enabled) {
+                    const tx_full_mask: u32 = switch (uart_kind) {
+                        .stellaris => 1 << 5,
+                        .cmsdk_apb => 1 << 0,
+                    };
                     var timeout: u32 = 10000;
-                    while ((uart_fr.* & (1 << 5)) != 0 and timeout > 0) : (timeout -= 1) {
+                    while ((uart_fr.* & tx_full_mask) != 0 and timeout > 0) : (timeout -= 1) {
                         std.atomic.spinLoopHint();
                     }
                     if (timeout > 0) {
