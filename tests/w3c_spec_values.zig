@@ -341,9 +341,19 @@ pub fn toRuntimeValue(spec_val: SpecValue) Value {
             .nan => @bitCast(@as(u64, 0x7FF8000000000000)),
         } },
         .v128 => |v| .{ .v128 = v },
+        // Each hierarchy converts to its own null -- the same table
+        // `compareValues` matches against. The switch is exhaustive
+        // on purpose: a future RefType variant must name its null
+        // here instead of falling through to another hierarchy's.
         .null_ref => |r| switch (r) {
+            .funcref => .{ .funcref = null },
             .externref => .{ .externref = null },
-            else => .{ .funcref = null },
+            .anyref => .{ .anyref = null },
+            .eqref => .{ .eqref = null },
+            .i31ref => .{ .i31ref = 0 },
+            .structref => .{ .structref = null },
+            .arrayref => .{ .arrayref = null },
+            .contref => .{ .contref = null },
         },
         .func_ref => |addr| .{ .funcref = addr },
         .extern_ref => |addr| .{ .externref = addr },

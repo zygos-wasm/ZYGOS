@@ -660,3 +660,71 @@ test "W3C Spec Runner Harness - value collection under allocation failure" {
     // propagates; a scan that never errors proves nothing.
     try std.testing.expect(error_runs > 0);
 }
+
+// ---------------------------------------------------------------------------
+// Directed regression for the argument conversion of the null
+// reference forms. `toRuntimeValue` turns a parsed spec value into
+// the runtime value an invoke passes as an argument, and its
+// `.null_ref` arm used to answer every payload except `externref`
+// with a funcref null: an `anyref` "null" argument would have been
+// handed to the callee as a null of the wrong hierarchy. The vendored
+// suite never places these forms in argument position, so the arm
+// was unreachable there; the conversion is total, though, and each
+// form now converts to the null of its own hierarchy -- the same
+// table `compareValues` matches against. The five payloads the
+// parser never produces (eqref, i31ref, structref, arrayref,
+// contref) are pinned by direct construction below: the switch over
+// `RefType` is exhaustive, so each one names its null in the arm.
+// ---------------------------------------------------------------------------
+test "W3C Spec Runner Harness - null reference argument conversion" {
+    // The corner: `{"type": "anyref", "value": "null"}` in argument
+    // position converts to an anyref null, not a funcref null, and
+    // the converted value satisfies its own assertion form.
+    const any_null = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "anyref", .value = .{ .string = "null" } });
+    const any_rt = toRuntimeValue(any_null);
+    try std.testing.expect(any_rt == .anyref and any_rt.anyref == null);
+    try std.testing.expect(compareValues(any_rt, any_null));
+
+    // The parser forms that already converted exactly keep doing so.
+    const nofunc_null = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "nullfuncref" });
+    const nofunc_rt = toRuntimeValue(nofunc_null);
+    try std.testing.expect(nofunc_rt == .funcref and nofunc_rt.funcref == null);
+    try std.testing.expect(compareValues(nofunc_rt, nofunc_null));
+
+    const func_null = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "funcref", .value = .{ .string = "null" } });
+    const func_rt = toRuntimeValue(func_null);
+    try std.testing.expect(func_rt == .funcref and func_rt.funcref == null);
+    try std.testing.expect(compareValues(func_rt, func_null));
+
+    const noextern_null = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "nullexternref" });
+    const noextern_rt = toRuntimeValue(noextern_null);
+    try std.testing.expect(noextern_rt == .externref and noextern_rt.externref == null);
+    try std.testing.expect(compareValues(noextern_rt, noextern_null));
+
+    const extern_null = try W3CSuiteRunner.parseJsonSpecValue(.{ .type = "externref", .value = .{ .string = "null" } });
+    const extern_rt = toRuntimeValue(extern_null);
+    try std.testing.expect(extern_rt == .externref and extern_rt.externref == null);
+    try std.testing.expect(compareValues(extern_rt, extern_null));
+
+    // The payloads no JSON form produces still convert to the null
+    // of their own hierarchy when constructed directly.
+    const eq_rt = toRuntimeValue(.{ .null_ref = .eqref });
+    try std.testing.expect(eq_rt == .eqref and eq_rt.eqref == null);
+    try std.testing.expect(compareValues(eq_rt, .{ .null_ref = .eqref }));
+
+    const i31_rt = toRuntimeValue(.{ .null_ref = .i31ref });
+    try std.testing.expect(i31_rt == .i31ref and i31_rt.i31ref == 0);
+    try std.testing.expect(compareValues(i31_rt, .{ .null_ref = .i31ref }));
+
+    const struct_rt = toRuntimeValue(.{ .null_ref = .structref });
+    try std.testing.expect(struct_rt == .structref and struct_rt.structref == null);
+    try std.testing.expect(compareValues(struct_rt, .{ .null_ref = .structref }));
+
+    const array_rt = toRuntimeValue(.{ .null_ref = .arrayref });
+    try std.testing.expect(array_rt == .arrayref and array_rt.arrayref == null);
+    try std.testing.expect(compareValues(array_rt, .{ .null_ref = .arrayref }));
+
+    const cont_rt = toRuntimeValue(.{ .null_ref = .contref });
+    try std.testing.expect(cont_rt == .contref and cont_rt.contref == null);
+    try std.testing.expect(compareValues(cont_rt, .{ .null_ref = .contref }));
+}
