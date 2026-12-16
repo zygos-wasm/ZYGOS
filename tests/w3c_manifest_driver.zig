@@ -16,11 +16,17 @@ fn readFileAlloc(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     return cwd.readFileAlloc(io, path, allocator, .limited(64 * 1024 * 1024)) catch return error.FileNotFound;
 }
 
-fn collectValues(self: *W3CSuiteRunner, specs: ?[]const JsonValueSpec, out: *std.ArrayList(SpecValue)) bool {
+/// Collects one command's argument or expected values into `out`.
+/// Returns false only when a value's JSON form cannot be represented
+/// (the parse above allocates nothing, so its failures are all value
+/// failures). An allocation failure while collecting propagates as an
+/// error instead: a memory shortage is an environment failure, not an
+/// unsupported value, and must never be counted in the values bucket.
+fn collectValues(self: *W3CSuiteRunner, specs: ?[]const JsonValueSpec, out: *std.ArrayList(SpecValue)) !bool {
     const items = specs orelse return true;
     for (items) |item| {
         const v = values.parseJsonSpecValue(item) catch return false;
-        out.append(self.allocator, v) catch return false;
+        try out.append(self.allocator, v);
     }
     return true;
 }
@@ -202,7 +208,7 @@ pub fn runSpecManifestFile(self: *W3CSuiteRunner, json_path: []const u8) !usize 
             defer args.deinit(self.allocator);
             var expected = std.ArrayList(SpecValue).empty;
             defer expected.deinit(self.allocator);
-            if (!collectValues(self, jact.args, &args) or !collectValues(self, jcmd.expected, &expected)) {
+            if (!try collectValues(self, jact.args, &args) or !try collectValues(self, jcmd.expected, &expected)) {
                 self.skipped_assertions += 1;
                 self.skipped_unsupported_values += 1;
                 continue;

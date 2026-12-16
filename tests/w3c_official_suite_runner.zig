@@ -543,3 +543,120 @@ test "W3C Spec Runner Harness - anyref and null bottom spec values" {
     try std.testing.expectError(error.UnsupportedType, W3CSuiteRunner.parseJsonSpecValue(.{ .type = "nullfuncref", .value = .{ .string = "5" } }));
     try std.testing.expectError(error.UnsupportedType, W3CSuiteRunner.parseJsonSpecValue(.{ .type = "nullexternref", .value = .{ .string = "5" } }));
 }
+
+// ---------------------------------------------------------------------------
+// Directed regression for the values skip bucket: collecting a command's
+// argument or expected values appends each parsed value to a list, and
+// the append can fail for lack of memory. That failure used to travel
+// back as the same `false` an unrepresentable JSON form produces, so an
+// allocation failure was counted as an unsupported value -- an
+// environment problem disguised as a format limitation. The two classes
+// now travel separately: an unrepresentable form still skips, and an
+// allocation failure propagates as an error.
+//
+// The module under test is loaded and registered before the manifest
+// runs, with the failing allocator disarmed; it is armed only for the
+// manifest run itself, so every fallible point in the scan belongs to
+// the manifest phase (file read, JSON parse, value collection, invoke)
+// and the collection appends are among them.
+// ---------------------------------------------------------------------------
+const oom_add_wasm = [_]u8{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01,
+    0x7f, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01,
+    0x03, 0x61, 0x64, 0x64, 0x00, 0x00, 0x0a, 0x09,
+    0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a,
+    0x0b,
+};
+
+const oom_values_manifest =
+    \\{
+    \\  "source_filename": "oom-values.wast",
+    \\  "commands": [
+    \\    { "type": "assert_return", "line": 1, "action": { "type": "invoke", "module": "M", "field": "add", "args": [ { "type": "i32", "value": "1" }, { "type": "i32", "value": "2" } ] }, "expected": [ { "type": "i32", "value": "3" } ] }
+    \\  ]
+    \\}
+;
+
+const unsupported_values_manifest =
+    \\{
+    \\  "source_filename": "unsupported-values.wast",
+    \\  "commands": [
+    \\    { "type": "assert_return", "line": 1, "action": { "type": "invoke", "module": "M", "field": "add", "args": [ { "type": "exnref", "value": "5" } ] }, "expected": [] }
+    \\  ]
+    \\}
+;
+
+test "W3C Spec Runner Harness - value collection under allocation failure" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "oom-values.wast.json", .data = oom_values_manifest });
+    try tmp.dir.writeFile(io, .{ .sub_path = "unsupported-values.wast.json", .data = unsupported_values_manifest });
+
+    const allocator = std.testing.allocator;
+    const sub_path: []const u8 = &tmp.sub_path;
+    const dir_path = try std.fs.path.join(allocator, &.{ std.testing.TmpDir.parent_dir_path, sub_path });
+    defer allocator.free(dir_path);
+    const values_path = try std.fs.path.join(allocator, &.{ dir_path, "oom-values.wast.json" });
+    defer allocator.free(values_path);
+    const unsupported_path = try std.fs.path.join(allocator, &.{ dir_path, "unsupported-values.wast.json" });
+    defer allocator.free(unsupported_path);
+
+    // Control: a genuinely unrepresentable value form still skips into
+    // the values bucket, with no error -- the behavior the bucket
+    // exists for, unchanged by this fix.
+    {
+        var runner = W3CSuiteRunner.init(allocator);
+        defer runner.deinit();
+        try runner.loadAndInstantiateWasmNamed(&oom_add_wasm, "M");
+        _ = try runner.runSpecManifestFile(unsupported_path);
+        try std.testing.expectEqual(@as(usize, 1), runner.skipped_unsupported_values);
+        try std.testing.expectEqual(@as(usize, 0), runner.passed_assertions);
+    }
+
+    // Calibrate on a healthy manifest run: count the allocations the
+    // run itself performs (the module load happened before, disarmed),
+    // so the scan below covers every fallible point of the run,
+    // including the appends that collect the argument and expected
+    // values.
+    var total: usize = 0;
+    {
+        var counting = std.testing.FailingAllocator.init(allocator, .{});
+        var runner = W3CSuiteRunner.init(counting.allocator());
+        defer runner.deinit();
+        try runner.loadAndInstantiateWasmNamed(&oom_add_wasm, "M");
+        const base_idx = counting.alloc_index;
+        _ = try runner.runSpecManifestFile(values_path);
+        total = counting.alloc_index - base_idx;
+        try std.testing.expectEqual(@as(usize, 1), runner.passed_assertions);
+        try std.testing.expectEqual(@as(usize, 0), runner.skipped_unsupported_values);
+    }
+
+    // Scan: fail the Kth allocation of the manifest run (a failing
+    // allocator keeps failing every allocation from the armed index
+    // on). Whatever point the failure lands on, the run must never
+    // report success with the failure counted as an unsupported value:
+    // the failure either propagates as an error or the assertion is
+    // handled by another, honest path. On the previous driver the scan
+    // reaches the collection appends and the run succeeds with the
+    // values bucket incremented -- the disguise this test pins against.
+    var error_runs: usize = 0;
+    var k: usize = 0;
+    while (k <= total) : (k += 1) {
+        var failing = std.testing.FailingAllocator.init(std.heap.page_allocator, .{});
+        var runner = W3CSuiteRunner.init(failing.allocator());
+        try runner.loadAndInstantiateWasmNamed(&oom_add_wasm, "M");
+        failing.fail_index = failing.alloc_index + k;
+        if (runner.runSpecManifestFile(values_path)) |_| {
+            try std.testing.expectEqual(@as(usize, 0), runner.skipped_unsupported_values);
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            error_runs += 1;
+        }
+        runner.deinit();
+    }
+    // The scan must actually reach fallible points whose failure
+    // propagates; a scan that never errors proves nothing.
+    try std.testing.expect(error_runs > 0);
+}
