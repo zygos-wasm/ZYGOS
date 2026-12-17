@@ -326,6 +326,9 @@ pub fn sigusr1Handler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, ctx_
         @atomicStore(bool, &is_in_jit, false, .seq_cst);
         @atomicStore(bool, &is_in_interpreter, false, .seq_cst);
         zygosLongJmp(&active_jmp_buf, 3);
+    } else if (is_in_sandbox) {
+        is_in_sandbox = false;
+        zygosLongJmp(&active_jmp_buf, 7);
     }
 }
 
@@ -611,7 +614,7 @@ pub noinline fn initTraps() void {
         var act_usr1: std.posix.Sigaction = .{
             .handler = .{ .sigaction = &sigusr1Handler },
             .mask = std.mem.zeroes(std.posix.sigset_t),
-            .flags = std.posix.SA.SIGINFO,
+            .flags = std.posix.SA.SIGINFO | std.posix.SA.NODEFER,
         };
         wrapSigaction(std.posix.SIG.USR1, &act_usr1, &old_usr1_act);
     }
@@ -646,7 +649,9 @@ pub fn initHardwareSafepointPage() !void {
         };
         const PROT_READ = 0x1;
         const MAP_PRIVATE = 0x02;
-        const MAP_ANONYMOUS = 0x20;
+        // Darwin <sys/mman.h> defines MAP_ANON/MAP_ANONYMOUS as 0x1000 (0x0020 is MAP_RENAME);
+        // Linux and other POSIX targets use 0x20.
+        const MAP_ANONYMOUS: c_int = if (comptime builtin.os.tag == .macos) 0x1000 else 0x20;
         const ptr = c.mmap(null, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (ptr != null and @intFromPtr(ptr) != @as(usize, @bitCast(@as(isize, -1)))) {
             @atomicStore(?[*]u8, &hardware_safepoint_page, @ptrCast(ptr), .release);

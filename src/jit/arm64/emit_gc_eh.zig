@@ -254,6 +254,75 @@ pub fn emitGcPollCheckArm64(encoder: anytype) !void {
     patchBCondToArm64(encoder, zero_pos, done_pos);
 }
 
+/// Emits the ARM64 epoch check: hardware safepoint page probe (when mapped),
+/// GC safepoint poll, and software epoch comparison fallback (`*store.epoch_ptr >= store.epoch_deadline -> triggerEpochDeadline`),
+/// mirroring x86_64's `emit_control.zig` so loops remain preemptible even without a hardware safepoint page.
+pub fn emitEpochCheckArm64(encoder: anytype) !void {
+    const traps = @import("../../vm/traps.zig");
+    if (traps.getOrInitHardwareSafepointPage()) |page| {
+        const page_addr = @intFromPtr(page);
+        try encoder.emitMovz(16, @intCast(page_addr & 0xFFFF), 0, true);
+        try encoder.emitMovk(16, @intCast((page_addr >> 16) & 0xFFFF), 1, true);
+        try encoder.emitMovk(16, @intCast((page_addr >> 32) & 0xFFFF), 2, true);
+        try encoder.emitMovk(16, @intCast((page_addr >> 48) & 0xFFFF), 3, true);
+        try encoder.emitWord(0xB9400210); // LDR W16, [X16]
+    }
+    try emitGcPollCheckArm64(encoder);
+    try emitSoftwareEpochCheckArm64(encoder);
+}
+
+pub fn emitSoftwareEpochCheckArm64(encoder: anytype) !void {
+    if (encoder.is_leaf_no_frame) return;
+    const JitContext = jit.JitContext;
+    const StoreT = @typeInfo(@FieldType(JitContext, "store")).pointer.child;
+    const epoch_ptr_off: i64 = @intCast(@offsetOf(StoreT, "epoch_ptr"));
+    const deadline_off: i64 = @intCast(@offsetOf(StoreT, "epoch_deadline"));
+
+    try encoder.emitLoadSignedOffset(16, 29, encoder.ctx_stack_offset, true); // LDR X16, [X29, #ctx_stack_offset]
+    try encoder.emitLoadSignedOffset(16, 16, @intCast(@offsetOf(JitContext, "store")), true); // LDR X16, [X16] (Store*)
+    try encoder.emitLoadSignedOffset(17, 16, epoch_ptr_off, true); // LDR X17, [X16, #epoch_ptr]
+    const cbz_pos = encoder.code.items.len;
+    try encoder.emitWord(0xB4000011); // CBZ X17, done (patched below)
+    try encoder.emitWord(0xF9400231); // LDR X17, [X17] (*epoch_ptr)
+    try encoder.emitLoadSignedOffset(16, 16, deadline_off, true); // LDR X16, [X16, #epoch_deadline]
+    try encoder.emitWord(0xEB10023F); // CMP X17, X16
+    const blo_pos = encoder.code.items.len;
+    try encoder.emitWord(0x54000003); // B.LO done (patched below)
+    const trig_addr = @intFromPtr(&jit.triggerEpochDeadline);
+    try encoder.emitMovz(17, @intCast(trig_addr & 0xFFFF), 0, true);
+    try encoder.emitMovk(17, @intCast((trig_addr >> 16) & 0xFFFF), 1, true);
+    try encoder.emitMovk(17, @intCast((trig_addr >> 32) & 0xFFFF), 2, true);
+    try encoder.emitMovk(17, @intCast((trig_addr >> 48) & 0xFFFF), 3, true);
+    try encoder.emitWord(0xD61F0220); // BR X17
+    const done_pos = encoder.code.items.len;
+    patchBCondToArm64(encoder, cbz_pos, done_pos);
+    patchBCondToArm64(encoder, blo_pos, done_pos);
+}
+
+test "emitSoftwareEpochCheckArm64 emits compare and triggerEpochDeadline branch" {
+    const Arm64Encoder = @import("../codegen_arm64.zig").Arm64Encoder;
+    var enc = Arm64Encoder.init(std.testing.allocator);
+    defer enc.deinit();
+    enc.ctx_stack_offset = -8;
+    try emitSoftwareEpochCheckArm64(&enc);
+    const code = enc.getCode();
+    try std.testing.expect(code.len >= 40);
+    // Verify key instructions: LDR X17, [X17] (0xF9400231), CMP X17, X16 (0xEB10023F), BR X17 (0xD61F0220).
+    var saw_ldr = false;
+    var saw_cmp = false;
+    var saw_br = false;
+    var off: usize = 0;
+    while (off + 4 <= code.len) : (off += 4) {
+        const w = std.mem.readInt(u32, code[off..][0..4], .little);
+        if (w == 0xF9400231) saw_ldr = true;
+        if (w == 0xEB10023F) saw_cmp = true;
+        if (w == 0xD61F0220) saw_br = true;
+    }
+    try std.testing.expect(saw_ldr);
+    try std.testing.expect(saw_cmp);
+    try std.testing.expect(saw_br);
+}
+
 pub fn encodeArm64GcEh(encoder: anytype, instr: MachInstr) !bool {
     switch (instr.kind) {
         .tail_call_direct => {

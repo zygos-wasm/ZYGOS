@@ -711,20 +711,7 @@ pub const Arm64Encoder = struct {
                 try self.emitV128Xor(@intCast(instr.rd), @intCast(instr.rn), @intCast(instr.rm));
             },
             .epoch_check => {
-                const page_opt = traps.getOrInitHardwareSafepointPage();
-                if (page_opt) |page| {
-                    const page_addr = @intFromPtr(page);
-                    try self.emitMovz(16, @intCast(page_addr & 0xFFFF), 0, true);
-                    try self.emitMovk(16, @intCast((page_addr >> 16) & 0xFFFF), 1, true);
-                    try self.emitMovk(16, @intCast((page_addr >> 32) & 0xFFFF), 2, true);
-                    try self.emitMovk(16, @intCast((page_addr >> 48) & 0xFFFF), 3, true);
-                    const ldr_word: u32 = 0xB9400210; // LDR W16, [X16]
-                    try self.emitWord(ldr_word);
-                }
-                // GC Phase 3.3: the GC safepoint poll rides on the
-                // epoch check (entries and loop headers), as on
-                // x86_64 (GC Phase 3.2).
-                try arm64_gc_eh.emitGcPollCheckArm64(self);
+                try arm64_gc_eh.emitEpochCheckArm64(self);
             },
             .deopt_trap => {
                 // Save X0..X28 onto a 16-byte-aligned 240-byte register snapshot buffer on SP.

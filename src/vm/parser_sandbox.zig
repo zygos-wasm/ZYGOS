@@ -54,6 +54,7 @@ const PosixPthread = if (builtin.os.tag != .windows and builtin.os.tag != .frees
     extern "c" fn pthread_cancel(thread: std.Thread.Handle) c_int;
     extern "c" fn pthread_setcancelstate(state: c_int, oldstate: ?*c_int) c_int;
     extern "c" fn pthread_setcanceltype(cancel_type: c_int, oldtype: ?*c_int) c_int;
+    extern "c" fn pthread_kill(thread: std.Thread.Handle, sig: c_int) c_int;
 } else struct {};
 
 /// Executes a function in a restricted environment with quota allocation and native panic isolation.
@@ -128,9 +129,12 @@ pub fn runSandboxed(
 
         fn entry(ctx: *@This()) void {
             if (comptime builtin.os.tag != .windows and builtin.os.tag != .freestanding and builtin.link_libc) {
-                // PTHREAD_CANCEL_ENABLE = 0, PTHREAD_CANCEL_ASYNCHRONOUS = 1
-                _ = PosixPthread.pthread_setcancelstate(0, null);
-                _ = PosixPthread.pthread_setcanceltype(1, null);
+                // Darwin <pthread.h> defines PTHREAD_CANCEL_ENABLE=0x01 and PTHREAD_CANCEL_ASYNCHRONOUS=0x00
+                // (whereas Linux glibc/musl use 0 and 1; passing 0 on Darwin disables cancellation).
+                const cancel_enable: c_int = if (comptime builtin.os.tag == .macos) 0x01 else 0;
+                const cancel_async: c_int = if (comptime builtin.os.tag == .macos) 0x00 else 1;
+                _ = PosixPthread.pthread_setcancelstate(cancel_enable, null);
+                _ = PosixPthread.pthread_setcanceltype(cancel_async, null);
             }
             defer {
                 ctx.completed_futex.store(1, .release);
@@ -138,16 +142,22 @@ pub fn runSandboxed(
                 ctx.release();
             }
 
-            if (comptime vm.traps.has_native_jmp) {
+            if (comptime vm.traps.has_native_jmp or vm.traps.has_posix_signals) {
+                if (comptime vm.traps.has_posix_signals) {
+                    vm.traps.initTraps();
+                }
                 vm.traps.is_in_sandbox = true;
                 vm.traps.sandbox_panic_msg = null;
                 const setjmp_res = vm.traps.zygosSetJmp(&vm.traps.active_jmp_buf);
                 if (setjmp_res == 2) {
                     ctx.err = error.SandboxPanic;
                     return;
+                } else if (setjmp_res == 7) {
+                    ctx.err = error.SandboxTimeout;
+                    return;
                 }
             }
-            defer if (comptime vm.traps.has_native_jmp) {
+            defer if (comptime vm.traps.has_native_jmp or vm.traps.has_posix_signals) {
                 vm.traps.is_in_sandbox = false;
             };
 
@@ -205,6 +215,12 @@ pub fn runSandboxed(
             } else if (comptime builtin.os.tag != .freestanding and builtin.link_libc) {
                 if (!ctx.in_allocator.load(.acquire) and ctx.completed_futex.load(.acquire) == 0) {
                     _ = PosixPthread.pthread_cancel(thread.getHandle());
+                    if (comptime builtin.os.tag == .macos) {
+                        // Darwin libsystem_pthread does not deliver an async signal to break out of
+                        // a pure user-space spinloop on pthread_cancel; deliver SIGUSR1 so
+                        // traps.sigusr1Handler unwinds via zygosLongJmp(&active_jmp_buf, 7).
+                        _ = PosixPthread.pthread_kill(thread.getHandle(), @intCast(@backingInt(std.posix.SIG.USR1)));
+                    }
                     thread.join();
                     if (ctx.completed_futex.load(.acquire) == 0) {
                         ctx.release();
@@ -358,11 +374,13 @@ pub const OopSandboxManager = struct {
                 std.posix.sigaction(std.posix.SIG.SEGV, &sa, null);
                 std.posix.sigaction(std.posix.SIG.ABRT, &sa, null);
 
-                // Set memory limits (RLIMIT_AS)
-                const rlimit = extern struct { cur: u64, max: u64 };
-                const RLIMIT_AS = 9;
-                var rlim = rlimit{ .cur = self.memory_limit, .max = self.memory_limit };
-                _ = std.os.linux.syscall2(.setrlimit, RLIMIT_AS, @intFromPtr(&rlim));
+                // Set memory limits (RLIMIT_AS) on Linux; Darwin uses a different syscall ABI.
+                if (comptime builtin.os.tag == .linux) {
+                    const rlimit = extern struct { cur: u64, max: u64 };
+                    const RLIMIT_AS = 9;
+                    var rlim = rlimit{ .cur = self.memory_limit, .max = self.memory_limit };
+                    _ = std.os.linux.syscall2(.setrlimit, RLIMIT_AS, @intFromPtr(&rlim));
+                }
 
                 // Execute worker
                 const shared_futex: *std.atomic.Value(u32) = @ptrCast(@alignCast(shared_status.ptr + 8));
