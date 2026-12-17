@@ -298,9 +298,11 @@ pub fn encodeArm64Extended(encoder: anytype, instr: MachInstr) !bool {
 }
 
 fn emitArm64BitsetMarkWord(encoder: anytype, base_reg: u5, page_reg: u5, words_off: i64, count_off: i64) !void {
-    // Scratch: X11=word_addr, X12=bit_mask, X13=old, X14=desired, X15=status
-    try encoder.emitMovImm(11, words_off, true);
-    try encoder.emitWord(0x8B000000 | (@as(u32, 11) << 16) | (@as(u32, base_reg) << 5) | 11); // ADD X11, Xbase, X11
+    // Scratch: X11=word_addr, X12=offset/bit_mask, X13=old, X14=desired, X15=status.
+    // Load words_off into X12 first so base_reg (which is X11 at all call sites) is not
+    // clobbered before ADD X11, Xbase, X12.
+    try encoder.emitMovImm(12, words_off, true);
+    try encoder.emitWord(0x8B000000 | (@as(u32, 12) << 16) | (@as(u32, base_reg) << 5) | 11); // ADD X11, Xbase, X12
     try encoder.emitWord(0xD346FC00 | (@as(u32, page_reg) << 5) | 12); // LSR X12, Xpage, #6 (word_idx)
     try encoder.emitWord(0x8B0C0D6B); // ADD X11, X11, X12, LSL #3
     try encoder.emitWord(0x92401400 | (@as(u32, page_reg) << 5) | 13); // AND X13, Xpage, #63
@@ -318,9 +320,13 @@ fn emitArm64BitsetMarkWord(encoder: anytype, base_reg: u5, page_reg: u5, words_o
     try encoder.emitWord(0x35000000 | ((@as(u32, @bitCast(loop_delta)) & 0x7FFFF) << 5) | 15); // CBNZ W15, loop
     const cbz_skip_idx = encoder.code.items.len;
     try encoder.emitWord(0xB5000000 | 13); // CBNZ X13, done (prev != 0)
-    // Atomically increment dirty_word_count (u32)
-    try encoder.emitMovImm(11, count_off, true);
-    try encoder.emitWord(0x8B000000 | (@as(u32, 11) << 16) | (@as(u32, base_reg) << 5) | 11); // ADD X11, Xbase, X11
+    // Atomically increment dirty_word_count (u32).
+    // When base_reg == 11, X11 now holds word_addr; reload the original base pointer saved at [SP, #56].
+    if (base_reg == 11) {
+        try encoder.emitWord(0xF9401FEB); // LDR X11, [SP, #56]
+    }
+    try encoder.emitMovImm(12, count_off, true);
+    try encoder.emitWord(0x8B000000 | (@as(u32, 12) << 16) | (@as(u32, base_reg) << 5) | 11); // ADD X11, Xbase, X12
     const cnt_loop_off: i64 = @intCast(encoder.code.items.len);
     try encoder.emitWord(0x885FFD6D); // LDAXR W13, [X11]
     try encoder.emitWord(0x110005AE); // ADD W14, W13, #1
@@ -348,7 +354,7 @@ fn emitArm64MarkDirtyPage(encoder: anytype, instr: MachInstr) !void {
     try encoder.emitStpOffset(9, 10, 31, 0);
     try encoder.emitStpOffset(11, 12, 31, 2);
     try encoder.emitStpOffset(13, 14, 31, 4);
-    try encoder.emitWord(0xF9001BFF); // STR X15, [SP, #48]
+    try encoder.emitWord(0xF9001BEF); // STR X15, [SP, #48]
 
     // X9 = start_page = addr >> 16; X10 = end_page = (addr + store_bytes - 1) >> 16
     const rn: u5 = @intCast(instr.rn & 31);
@@ -448,7 +454,7 @@ fn emitArm64MarkDirtyPage(encoder: anytype, instr: MachInstr) !void {
         std.mem.writeInt(u32, encoder.code.items[idx..][0..4], base_w | ((@as(u32, @bitCast(d)) & 0x7FFFF) << 5), .little);
     }
 
-    try encoder.emitWord(0xF9401BFF); // LDR X15, [SP, #48]
+    try encoder.emitWord(0xF9401BEF); // LDR X15, [SP, #48]
     try emitLdpOffset(encoder, 13, 14, 31, 4);
     try emitLdpOffset(encoder, 11, 12, 31, 2);
     try emitLdpOffset(encoder, 9, 10, 31, 0);

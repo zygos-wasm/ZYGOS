@@ -163,3 +163,143 @@ test "ARM64 MachInstr SVE/DotProd, Multi-Memory, Spectre v4 ISB, and Dirty Page 
     try std.testing.expect(found_dirty);
     try std.testing.expect(found_mem2_off);
 }
+
+test "ARM64 mark_dirty_page preserves base register (no 2x offset) and updates Store/Memory bitset" {
+    const builtin = @import("builtin");
+    const allocator = std.testing.allocator;
+
+    if (comptime builtin.cpu.arch == .aarch64 and zygos.has_native_jit) {
+        // Live ARM64 JIT probe: store i32 to page 0 and verify Store + MemoryInstance dirty bitsets.
+        const store_wasm = [_]u8{
+            0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+            0x01, 0x06, 0x01, 0x60, 0x02, 0x7F, 0x7F, 0x00, // (i32, i32) -> ()
+            0x03, 0x02, 0x01, 0x00,
+            0x05, 0x03, 0x01, 0x00, 0x01, // 1 page memory
+            0x07, 0x05, 0x01, 0x01, 'w',
+            0x00, 0x00, 0x0A, 0x0B, 0x01,
+            0x09, 0x00,
+            0x20, 0x00, // local.get 0 (addr)
+            0x20, 0x01, // local.get 1 (val)
+            0x36, 0x02, 0x00, // i32.store align=2 offset=0
+            0x0B,
+        };
+        var mod = try zygos.parseAndValidate(allocator, &store_wasm);
+        defer mod.deinit();
+        var store = zygos.vm.Store.init(allocator);
+        defer store.deinit();
+        var linker = zygos.Linker.init(allocator);
+        defer linker.deinit();
+        var inst = try zygos.instantiate(allocator, &store, &mod, &linker);
+        defer inst.deinit();
+        store.active_instance = inst;
+
+        const disp = try zygos.jit.compileModuleJit(allocator, &mod, false);
+        defer {
+            disp.detachFromStore(&store);
+            if (disp.decRef()) {
+                disp.deinit();
+                allocator.destroy(disp);
+            }
+        }
+        disp.attachToStore(&store);
+
+        _ = try disp.invoke(&store, 0, &.{ 0, 0x1357_2468 });
+        try std.testing.expectEqual(@as(u32, 0x1357_2468), std.mem.readInt(u32, store.mems.items[0].data[0..4], .little));
+        try std.testing.expectEqual(@as(u64, 1), store.dirty_bitset.words[0].load(.acquire) & 1);
+        try std.testing.expectEqual(@as(u32, 1), store.dirty_bitset.dirty_word_count.load(.acquire));
+        try std.testing.expectEqual(@as(u64, 1), store.mems.items[0].dirty_bitset.words[0].load(.acquire) & 1);
+        try std.testing.expectEqual(@as(u32, 1), store.mems.items[0].dirty_bitset.dirty_word_count.load(.acquire));
+    }
+
+    var enc = arm64.Arm64Encoder.init(allocator);
+    defer enc.deinit();
+    try enc.encode(.{ .kind = .mark_dirty_page, .rn = 0, .op_size = 4, .mem_offset = -8, .imm = 0 });
+    const code = enc.getCode();
+    try std.testing.expect(code.len >= 32 and code.len % 4 == 0);
+
+    // 0x8B0B016B is `ADD X11, X11, X11` (self-clobber that doubled words_off -> 0xfad0/0xee40).
+    // 0x8B0C016B is `ADD X11, X11, X12` (distinct offset register X12 added to base X11).
+    var bad_self_add: usize = 0;
+    var good_add_x12: usize = 0;
+    var off: usize = 0;
+    while (off + 4 <= code.len) : (off += 4) {
+        const w = std.mem.readInt(u32, code[off..][0..4], .little);
+        if (w == 0x8B0B016B) bad_self_add += 1;
+        if (w == 0x8B0C016B) good_add_x12 += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 0), bad_self_add);
+    try std.testing.expect(good_add_x12 >= 4);
+}
+
+test "ARM64 mark_dirty_page saves and restores X15 (Rt=15, never Rt=31 XZR)" {
+    const builtin = @import("builtin");
+    const allocator = std.testing.allocator;
+
+    if (comptime builtin.cpu.arch == .aarch64 and zygos.has_native_jit) {
+        // Live ARM64 execution probe: load sentinel into X15, run mark_dirty_page, return X15.
+        var store = zygos.vm.Store.init(allocator);
+        defer store.deinit();
+        var jit_ctx = std.mem.zeroes(zygos.jit_impl.JitContext);
+        jit_ctx.store = &store;
+
+        var stub_enc = arm64.Arm64Encoder.init(allocator);
+        defer stub_enc.deinit();
+        try stub_enc.emitStpPreIndex(29, 30, 31, -2); // STP X29, X30, [SP, #-16]!
+        try stub_enc.emitWord(0x910003FD); // MOV X29, SP
+        try stub_enc.emitWord(0xD10043FF); // SUB SP, SP, #16
+        try stub_enc.emitStoreSignedOffset(0, 29, -8, true); // STR X0 (JitContext*), [X29, #-8]
+        try stub_enc.emitMovImm(0, 0, true); // X0 = addr 0 (page 0)
+        const sentinel: u64 = 0x1122_3344_5566_7788;
+        try stub_enc.emitMovImm(15, @bitCast(sentinel), true); // X15 = sentinel
+        try stub_enc.encode(.{ .kind = .mark_dirty_page, .rn = 0, .op_size = 4, .mem_offset = -8, .imm = 0 });
+        try stub_enc.emitMovReg(0, 15, true); // MOV X0, X15
+        try stub_enc.emitWord(0x910003BF); // MOV SP, X29
+        try stub_enc.emitLdpPostIndex(29, 30, 31, 2); // LDP X29, X30, [SP], #16
+        try stub_enc.emitRet();
+
+        var mem = try zygos.jit.JitMemory.alloc(allocator, 4096);
+        defer mem.deinit();
+        _ = try mem.writeCode(stub_enc.getCode());
+        try mem.protectAndFlush();
+
+        const StubFn = *const fn (*zygos.jit_impl.JitContext) callconv(.c) u64;
+        const stub: StubFn = @ptrCast(@alignCast(mem.getExecutablePtr()));
+        try std.testing.expectEqual(sentinel, stub(&jit_ctx));
+        try std.testing.expectEqual(@as(u64, 1), store.dirty_bitset.words[0].load(.acquire) & 1);
+        try std.testing.expectEqual(@as(u32, 1), store.dirty_bitset.dirty_word_count.load(.acquire));
+    }
+
+    var enc = arm64.Arm64Encoder.init(allocator);
+    defer enc.deinit();
+    try enc.encode(.{ .kind = .mark_dirty_page, .rn = 0, .op_size = 4, .mem_offset = -8, .imm = 0 });
+    const code = enc.getCode();
+
+    var bad_str_xzr: usize = 0;
+    var bad_ldr_xzr: usize = 0;
+    var good_str_x15: usize = 0;
+    var good_ldr_x15: usize = 0;
+    var off: usize = 0;
+    while (off + 4 <= code.len) : (off += 4) {
+        const w = std.mem.readInt(u32, code[off..][0..4], .little);
+        if (w == 0xF9001BFF) bad_str_xzr += 1;
+        if (w == 0xF9401BFF) bad_ldr_xzr += 1;
+        if (w == 0xF9001BEF) good_str_x15 += 1;
+        if (w == 0xF9401BEF) good_ldr_x15 += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 0), bad_str_xzr);
+    try std.testing.expectEqual(@as(usize, 0), bad_ldr_xzr);
+    try std.testing.expectEqual(@as(usize, 1), good_str_x15);
+    try std.testing.expectEqual(@as(usize, 1), good_ldr_x15);
+}
+
+test "ExecutableMemory Apple Silicon MAP_JIT protection includes PROT_EXEC" {
+    const aarch64_prot = zygos.ExecutableMemory.darwinInitProtSpec(.aarch64);
+    try std.testing.expect(aarch64_prot.read);
+    try std.testing.expect(aarch64_prot.write);
+    try std.testing.expect(aarch64_prot.exec);
+
+    const x64_prot = zygos.ExecutableMemory.darwinInitProtSpec(.x86_64);
+    try std.testing.expect(x64_prot.read);
+    try std.testing.expect(x64_prot.write);
+    try std.testing.expect(!x64_prot.exec);
+}

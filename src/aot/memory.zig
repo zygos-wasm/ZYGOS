@@ -3,6 +3,22 @@ const builtin = @import("builtin");
 const traps = @import("../vm/traps.zig");
 
 pub const ExecutableMemory = struct {
+    pub const DarwinInitProtSpec = struct {
+        read: bool,
+        write: bool,
+        exec: bool,
+    };
+
+    pub fn darwinInitProtSpec(arch: std.Target.Cpu.Arch) DarwinInitProtSpec {
+        // Apple Silicon MAP_JIT regions toggle W^X via pthread_jit_write_protect_np
+        // without calling mprotect, so the initial mmap must grant PROT_EXEC.
+        return .{
+            .read = true,
+            .write = true,
+            .exec = arch == .aarch64,
+        };
+    }
+
     ptr: [*]u8,
     len: usize,
     allocator: std.mem.Allocator,
@@ -22,6 +38,7 @@ pub const ExecutableMemory = struct {
                 .allocator = allocator,
             };
         } else if (comptime builtin.os.tag == .macos) {
+            const init_prot = darwinInitProtSpec(builtin.cpu.arch);
             var map_flags: std.posix.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true };
             if (@hasField(std.posix.MAP, "JIT")) {
                 map_flags.JIT = true;
@@ -30,7 +47,11 @@ pub const ExecutableMemory = struct {
             const slice = std.posix.mmap(
                 null,
                 code_size,
-                std.posix.PROT{ .READ = true, .WRITE = true },
+                std.posix.PROT{
+                    .READ = init_prot.read,
+                    .WRITE = init_prot.write,
+                    .EXEC = init_prot.exec,
+                },
                 map_flags,
                 -1,
                 0,
@@ -197,6 +218,8 @@ pub const ExecutableMemory = struct {
                 extern "kernel32" fn FlushInstructionCache(hProcess: *anyopaque, lpBaseAddress: ?*const anyopaque, dwSize: usize) callconv(.winapi) i32;
             };
             _ = k32.FlushInstructionCache(k32.GetCurrentProcess(), @ptrFromInt(start), len);
+        } else if (comptime builtin.os.tag == .macos) {
+            macos_sys_icache_invalidate(@ptrFromInt(start), len);
         } else {
             var addr = start & ~@as(usize, 63);
             while (addr < end) : (addr += 16) {
@@ -233,6 +256,12 @@ const macos_pthread_jit_write_protect_np = if (builtin.os.tag == .macos and buil
     pub extern "c" fn pthread_jit_write_protect_np(enabled: c_int) void;
 }.pthread_jit_write_protect_np else struct {
     pub fn dummy(_: c_int) void {}
+}.dummy;
+
+const macos_sys_icache_invalidate = if (builtin.os.tag == .macos and builtin.cpu.arch == .aarch64) struct {
+    pub extern "c" fn sys_icache_invalidate(start: *anyopaque, len: usize) void;
+}.sys_icache_invalidate else struct {
+    pub fn dummy(_: *anyopaque, _: usize) void {}
 }.dummy;
 
 const windows_VirtualAlloc = if (builtin.os.tag == .windows) struct {
