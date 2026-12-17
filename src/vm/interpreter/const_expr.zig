@@ -5,6 +5,7 @@ const types = @import("../../types.zig");
 const errors = @import("../../errors.zig");
 const decoder = @import("../../decoder.zig");
 const vm_module = @import("../../vm.zig");
+const cross_boundary_feed = @import("../../gc/cross_boundary_feed.zig");
 
 const Value = types.Value;
 const WasmError = errors.WasmError;
@@ -204,6 +205,14 @@ pub fn evaluateConstExprWithVisited(allocator: std.mem.Allocator, store: *Store,
                     0x1A => {
                         if (stack_len < 1) return error.ValidationError;
                         const v = stack_buf[stack_len - 1];
+                        // The interpreter's any.convert_extern, with
+                        // the same cross-boundary release: one hold on
+                        // the named object ends here.
+                        if (v == .externref) {
+                            if (v.externref) |ext_id| {
+                                try store.gc_heap.releaseCrossBoundary(ext_id);
+                            }
+                        }
                         stack_buf[stack_len - 1] = switch (v) {
                             .externref => |e| if (e) |id| Value{ .anyref = @ptrFromInt(@as(usize, id) +% 1) } else Value{ .anyref = null },
                             else => v,
@@ -218,6 +227,15 @@ pub fn evaluateConstExprWithVisited(allocator: std.mem.Allocator, store: *Store,
                             .i31ref => |i| Value{ .externref = @as(u32, i) },
                             else => v,
                         };
+                        // The interpreter's extern.convert_any, with
+                        // the same cross-boundary registration: a heap
+                        // object named by the resulting externref
+                        // enters the cycle graph.
+                        if (stack_buf[stack_len - 1] == .externref) {
+                            if (stack_buf[stack_len - 1].externref) |ext_id| {
+                                try cross_boundary_feed.registerConvertedObject(&store.gc_heap, ext_id);
+                            }
+                        }
                     },
                     else => return error.ValidationError,
                 }

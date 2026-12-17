@@ -596,3 +596,177 @@ test "Wasm GC - Runtime Helpers Update Global CardTable on jit_gc_struct_set and
     try std.testing.expect(ct.isCardDirty(s_ptr));
     try std.testing.expect(ct.isCardDirty(a_ptr));
 }
+
+// Modules for the cross-boundary wiring tests below, assembled byte by
+// byte and decoded back against the spec before becoming pins.
+//
+// xbd_module: type 0 is (struct (field (ref null 0) mut)); two mutable
+// externref globals hold the converted references between calls.
+//   "make":     a = struct.new(null); b = struct.new(null);
+//               ea = extern.convert_any(a); eb = extern.convert_any(b);
+//               a.f = b; b.f = a; g0 = ea; g1 = eb
+//   "drop":     any.convert_extern(g0); drop; any.convert_extern(g1);
+//               drop; g0 = null; g1 = null
+//   "make_one": c = struct.new(null); g0 = extern.convert_any(c)
+const xbd_module = [_]u8{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x5f,
+    0x01, 0x63, 0x00, 0x01, 0x60, 0x00, 0x00, 0x03, 0x04, 0x03, 0x01, 0x01,
+    0x01, 0x06, 0x0b, 0x02, 0x6f, 0x01, 0xd0, 0x6f, 0x0b, 0x6f, 0x01, 0xd0,
+    0x6f, 0x0b, 0x07, 0x1a, 0x03, 0x04, 0x6d, 0x61, 0x6b, 0x65, 0x00, 0x00,
+    0x04, 0x64, 0x72, 0x6f, 0x70, 0x00, 0x01, 0x08, 0x6d, 0x61, 0x6b, 0x65,
+    0x5f, 0x6f, 0x6e, 0x65, 0x00, 0x02, 0x0a, 0x69, 0x03, 0x39, 0x02, 0x02,
+    0x63, 0x00, 0x02, 0x6f, 0xd0, 0x00, 0xfb, 0x00, 0x00, 0x21, 0x00, 0xd0,
+    0x00, 0xfb, 0x00, 0x00, 0x21, 0x01, 0x20, 0x00, 0xfb, 0x1b, 0x21, 0x02,
+    0x20, 0x01, 0xfb, 0x1b, 0x21, 0x03, 0x20, 0x00, 0x20, 0x01, 0xfb, 0x05,
+    0x00, 0x00, 0x20, 0x01, 0x20, 0x00, 0xfb, 0x05, 0x00, 0x00, 0x20, 0x02,
+    0x24, 0x00, 0x20, 0x03, 0x24, 0x01, 0x0b, 0x14, 0x00, 0x23, 0x00, 0xfb,
+    0x1a, 0x1a, 0x23, 0x01, 0xfb, 0x1a, 0x1a, 0xd0, 0x6f, 0x24, 0x00, 0xd0,
+    0x6f, 0x24, 0x01, 0x0b, 0x18, 0x02, 0x01, 0x63, 0x00, 0x01, 0x6f, 0xd0,
+    0x00, 0xfb, 0x00, 0x00, 0x21, 0x00, 0x20, 0x00, 0xfb, 0x1b, 0x21, 0x01,
+    0x20, 0x01, 0x24, 0x00, 0x0b,
+};
+
+// plain_module: the same struct type, but heap objects are never
+// converted.
+//   "plain": a = struct.new(null); b = struct.new(null);
+//            a.f = b; b.f = a
+//   "i31c":  extern.convert_any(ref.i31(7)); drop;
+//            extern.convert_any(ref.null any); drop
+const plain_module = [_]u8{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x5f,
+    0x01, 0x63, 0x00, 0x01, 0x60, 0x00, 0x00, 0x03, 0x03, 0x02, 0x01, 0x01,
+    0x07, 0x10, 0x02, 0x05, 0x70, 0x6c, 0x61, 0x69, 0x6e, 0x00, 0x00, 0x04,
+    0x69, 0x33, 0x31, 0x63, 0x00, 0x01, 0x0a, 0x34, 0x02, 0x23, 0x01, 0x02,
+    0x63, 0x00, 0xd0, 0x00, 0xfb, 0x00, 0x00, 0x21, 0x00, 0xd0, 0x00, 0xfb,
+    0x00, 0x00, 0x21, 0x01, 0x20, 0x00, 0x20, 0x01, 0xfb, 0x05, 0x00, 0x00,
+    0x20, 0x01, 0x20, 0x00, 0xfb, 0x05, 0x00, 0x00, 0x0b, 0x0e, 0x00, 0x41,
+    0x07, 0xfb, 0x1c, 0xfb, 0x1b, 0x1a, 0xd0, 0x6e, 0xfb, 0x1b, 0x1a, 0x0b,
+};
+
+fn invokeFuncIdx(allocator: std.mem.Allocator, store: *zygos.vm.Store, inst: *zygos.Instance, func_idx: u32) !void {
+    const res = try zygos.vm.invoke(allocator, store, inst.func_addrs[func_idx], &.{});
+    allocator.free(res);
+}
+
+test "Wasm GC - CrossBoundary graph fed by conversions collects a released cycle" {
+    const allocator = std.testing.allocator;
+
+    var mod = try zygos.parseAndValidate(allocator, &xbd_module);
+    defer mod.deinit();
+    var store = zygos.vm.Store.init(allocator);
+    defer store.deinit();
+    var linker = zygos.Linker.init(allocator);
+    defer linker.deinit();
+    var inst = try zygos.instantiate(allocator, &store, &mod, &linker);
+    defer inst.deinit();
+    store.active_instance = inst;
+
+    const heap = &store.gc_heap;
+    const live_before = countLive(heap);
+
+    // "make" builds the cycle in the guest and converts both objects
+    // to externref: both enter the graph, one edge each way, mirroring
+    // the struct fields written by struct.set.
+    try invokeFuncIdx(allocator, &store, inst, 0);
+    try std.testing.expectEqual(@as(usize, 2), heap.cycle_collector.nodes.count());
+    try std.testing.expectEqual(@as(usize, 2), heap.hybrid_objects.count());
+    var ids: [2]usize = undefined;
+    var n: usize = 0;
+    var kit = heap.cycle_collector.nodes.keyIterator();
+    while (kit.next()) |k| {
+        ids[n] = k.*;
+        n += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 2), n);
+    for (ids) |id| {
+        const node = heap.cycle_collector.nodes.get(id).?;
+        try std.testing.expectEqual(@as(usize, 1), node.children.items.len);
+        const other = if (id == ids[0]) ids[1] else ids[0];
+        try std.testing.expectEqual(other, node.children.items[0]);
+    }
+
+    // While the host domain holds both externrefs, a major collection
+    // keeps both objects.
+    try heap.collectGarbageGenerational(&.{}, true);
+    try std.testing.expectEqual(live_before + 2, countLive(heap));
+    try std.testing.expectEqual(@as(usize, 2), heap.cycle_collector.nodes.count());
+
+    // "drop" converts both externrefs back, ending the holds; the
+    // next major collection reclaims the cycle and empties the graph.
+    try invokeFuncIdx(allocator, &store, inst, 1);
+    try heap.collectGarbageGenerational(&.{}, true);
+    try std.testing.expectEqual(live_before, countLive(heap));
+    try std.testing.expectEqual(@as(usize, 0), heap.cycle_collector.nodes.count());
+    try std.testing.expectEqual(@as(usize, 0), heap.hybrid_objects.count());
+}
+
+test "Wasm GC - CrossBoundary registration pairs with release for a single object" {
+    const allocator = std.testing.allocator;
+
+    var mod = try zygos.parseAndValidate(allocator, &xbd_module);
+    defer mod.deinit();
+    var store = zygos.vm.Store.init(allocator);
+    defer store.deinit();
+    var linker = zygos.Linker.init(allocator);
+    defer linker.deinit();
+    var inst = try zygos.instantiate(allocator, &store, &mod, &linker);
+    defer inst.deinit();
+    store.active_instance = inst;
+
+    const heap = &store.gc_heap;
+    const live_before = countLive(heap);
+
+    // "make_one" converts a single object: one node, no edges.
+    try invokeFuncIdx(allocator, &store, inst, 2);
+    try std.testing.expectEqual(@as(usize, 1), heap.cycle_collector.nodes.count());
+    try std.testing.expectEqual(@as(usize, 1), heap.hybrid_objects.count());
+    var kit = heap.cycle_collector.nodes.valueIterator();
+    const node = kit.next().?;
+    try std.testing.expectEqual(@as(usize, 0), node.children.items.len);
+
+    // The held object survives a major collection.
+    try heap.collectGarbageGenerational(&.{}, true);
+    try std.testing.expectEqual(live_before + 1, countLive(heap));
+
+    // "drop" converts the externref back (the second global is null);
+    // releasing the only hold takes the node out of the graph at
+    // once, and the object is reclaimed by the next major collection.
+    try invokeFuncIdx(allocator, &store, inst, 1);
+    try std.testing.expectEqual(@as(usize, 0), heap.cycle_collector.nodes.count());
+    try heap.collectGarbageGenerational(&.{}, true);
+    try std.testing.expectEqual(live_before, countLive(heap));
+    try std.testing.expectEqual(@as(usize, 0), heap.hybrid_objects.count());
+}
+
+test "Wasm GC - Ordinary objects and non-heap conversions stay out of the CrossBoundary graph" {
+    const allocator = std.testing.allocator;
+
+    var mod = try zygos.parseAndValidate(allocator, &plain_module);
+    defer mod.deinit();
+    var store = zygos.vm.Store.init(allocator);
+    defer store.deinit();
+    var linker = zygos.Linker.init(allocator);
+    defer linker.deinit();
+    var inst = try zygos.instantiate(allocator, &store, &mod, &linker);
+    defer inst.deinit();
+    store.active_instance = inst;
+
+    const heap = &store.gc_heap;
+    const live_before = countLive(heap);
+
+    // Conversions of an i31 payload and of a null reference register
+    // nothing: neither names a heap object.
+    try invokeFuncIdx(allocator, &store, inst, 1);
+    try std.testing.expectEqual(@as(usize, 0), heap.cycle_collector.nodes.count());
+    try std.testing.expectEqual(@as(usize, 0), heap.hybrid_objects.count());
+
+    // Two structs written into a cycle by the same instructions the
+    // wired path uses, but never converted, never enter the graph;
+    // the plain tracing collector reclaims them as ordinary garbage.
+    try invokeFuncIdx(allocator, &store, inst, 0);
+    try std.testing.expectEqual(@as(usize, 0), heap.cycle_collector.nodes.count());
+    try std.testing.expectEqual(@as(usize, 0), heap.hybrid_objects.count());
+    try heap.collectGarbageGenerational(&.{}, true);
+    try std.testing.expectEqual(live_before, countLive(heap));
+    try std.testing.expectEqual(@as(usize, 0), heap.cycle_collector.nodes.count());
+}

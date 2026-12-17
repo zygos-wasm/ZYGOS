@@ -6,6 +6,7 @@ const errors = @import("../../errors.zig");
 const decoder_mod = @import("../../decoder.zig");
 const vm_module = @import("../../vm.zig");
 const helpers = @import("../helpers.zig");
+const cross_boundary_feed = @import("../../gc/cross_boundary_feed.zig");
 
 const Value = types.Value;
 const WasmError = errors.WasmError;
@@ -232,10 +233,12 @@ pub fn executeGc(
             if (field_idx >= fields.len) {
                 return error.MemoryOutOfBounds;
             }
+            const old_val = fields[field_idx];
             fields[field_idx] = val;
             if (self.store.gc_heap.getRefId(val)) |target_id| {
                 self.store.gc_heap.writeBarrier(obj_id, target_id);
             }
+            cross_boundary_feed.syncFieldWrite(&self.store.gc_heap, obj_id, old_val, val);
         },
         0x06, 0x07, 0x08 => { // array.new, array.new_default, array.new_fixed
             const type_idx = try dec.readVarUint(u32);
@@ -417,10 +420,12 @@ pub fn executeGc(
             if (idx >= elements.len) {
                 return error.MemoryOutOfBounds;
             }
+            const old_val = elements[idx];
             elements[idx] = val;
             if (self.store.gc_heap.getRefId(val)) |target_id| {
                 self.store.gc_heap.writeBarrier(obj_id, target_id);
             }
+            cross_boundary_feed.syncFieldWrite(&self.store.gc_heap, obj_id, old_val, val);
         },
         0x0F => { // array.len
             const obj_val = try self.popValue();
@@ -629,6 +634,15 @@ pub fn executeGc(
         },
         0x1A => { // any.convert_extern
             const val = try self.popValue();
+            // The externref stops being a handle the host domain can
+            // hold and becomes a tracked guest reference again, which
+            // ends one cross-boundary hold; releasing an id that was
+            // never registered is a no-op in the collector.
+            if (val == .externref) {
+                if (val.externref) |ext_id| {
+                    try self.store.gc_heap.releaseCrossBoundary(ext_id);
+                }
+            }
             const converted: Value = switch (val) {
                 .externref => |e| if (e) |id| Value{ .anyref = @ptrFromInt(@as(usize, id) +% 1) } else Value{ .anyref = null },
                 else => val,
@@ -643,6 +657,14 @@ pub fn executeGc(
                 .i31ref => |i| Value{ .externref = @as(u32, i) },
                 else => val,
             };
+            // The result is a handle the host domain can hold across
+            // collections; when it names a heap object, that object
+            // enters the cross-boundary cycle graph.
+            if (converted == .externref) {
+                if (converted.externref) |ext_id| {
+                    try cross_boundary_feed.registerConvertedObject(&self.store.gc_heap, ext_id);
+                }
+            }
             try self.pushValue(converted);
         },
         0x1C, 0x28 => { // ref.i31
