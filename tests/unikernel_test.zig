@@ -120,7 +120,7 @@ test "UEFI: Defensive ExitBootServices retry loop on MapKey invalidation" {
             map_key: *usize,
             desc_size: *usize,
             desc_ver: *u32,
-        ) callconv(.winapi) uefi.EFI_STATUS {
+        ) callconv(uefi.efi_cc) uefi.EFI_STATUS {
             _ = map_buffer;
             map_size.* = 128;
             map_key.* = 101; // First pass produces 101
@@ -132,7 +132,7 @@ test "UEFI: Defensive ExitBootServices retry loop on MapKey invalidation" {
         fn mockExitBootServices(
             handle: uefi.EFI_HANDLE,
             map_key: usize,
-        ) callconv(.winapi) uefi.EFI_STATUS {
+        ) callconv(uefi.efi_cc) uefi.EFI_STATUS {
             _ = handle;
             // Simulate MapKey race on first attempt
             if (map_key == 101) {
@@ -158,7 +158,7 @@ test "UEFI: Defensive ExitBootServices retry loop on MapKey invalidation" {
         .free_pages = undefined,
         .get_memory_map = struct {
             var counter: usize = 0;
-            fn f(map_size: *usize, buf: [*]u8, key: *usize, desc_sz: *usize, ver: *u32) callconv(.winapi) uefi.EFI_STATUS {
+            fn f(map_size: *usize, buf: [*]u8, key: *usize, desc_sz: *usize, ver: *u32) callconv(uefi.efi_cc) uefi.EFI_STATUS {
                 _ = buf;
                 counter += 1;
                 map_size.* = 64;
@@ -191,7 +191,7 @@ test "UEFI: Defensive ExitBootServices retry loop on MapKey invalidation" {
         .unload_image = null,
         .exit_boot_services = struct {
             var call_count: usize = 0;
-            fn f(handle: uefi.EFI_HANDLE, key: usize) callconv(.winapi) uefi.EFI_STATUS {
+            fn f(handle: uefi.EFI_HANDLE, key: usize) callconv(uefi.efi_cc) uefi.EFI_STATUS {
                 _ = handle;
                 call_count += 1;
                 if (call_count == 1) {

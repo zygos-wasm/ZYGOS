@@ -318,7 +318,7 @@ test "WasmFxJitEmitter Live Native JIT Execution (cont.new -> resume -> suspend 
     }
 
     const DriverFn = *const fn () callconv(.c) u64;
-    const driver: DriverFn = @ptrCast(drv_mem.getExecutablePtr());
+    const driver: DriverFn = @ptrCast(@alignCast(drv_mem.getExecutablePtr()));
     const final_val = driver();
 
     try std.testing.expectEqual(@as(u64, 77), yield1_slot);

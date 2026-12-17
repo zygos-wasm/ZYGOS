@@ -119,7 +119,7 @@ pub const RecursiveWitJitEncoder = struct {
 
         try exec_mem.makeExecutable();
         try self.stubs.append(self.allocator, exec_mem);
-        return @ptrCast(exec_mem.ptr);
+        return @ptrCast(@alignCast(exec_mem.ptr));
     }
 
     /// Compiles a native JIT serialization stub for recursive WIT structures with nest depth traversal.
@@ -143,7 +143,7 @@ pub const RecursiveWitJitEncoder = struct {
 
         try exec_mem.makeExecutable();
         try self.stubs.append(self.allocator, exec_mem);
-        const fn_ptr: *const fn () callconv(.c) void = @ptrCast(exec_mem.ptr);
+        const fn_ptr: *const fn () callconv(.c) void = @ptrCast(@alignCast(exec_mem.ptr));
         return fn_ptr;
     }
 
@@ -182,7 +182,7 @@ pub const RecursiveWitJitEncoder = struct {
 
         try exec_mem.makeExecutable();
         try self.stubs.append(self.allocator, exec_mem);
-        const fn_ptr: *const fn () callconv(.c) void = @ptrCast(exec_mem.ptr);
+        const fn_ptr: *const fn () callconv(.c) void = @ptrCast(@alignCast(exec_mem.ptr));
         return fn_ptr;
     }
 
@@ -319,7 +319,7 @@ pub const RecursiveWitJitEncoder = struct {
 
         try exec_mem.makeExecutable();
         try self.stubs.append(self.allocator, exec_mem);
-        return @ptrCast(exec_mem.ptr);
+        return @ptrCast(@alignCast(exec_mem.ptr));
     }
 
     /// Compiles JIT lowering stub for discriminated WIT variant unions
@@ -343,7 +343,7 @@ pub const RecursiveWitJitEncoder = struct {
 
         try exec_mem.makeExecutable();
         try self.stubs.append(self.allocator, exec_mem);
-        const fn_ptr: *const fn () callconv(.c) void = @ptrCast(exec_mem.ptr);
+        const fn_ptr: *const fn () callconv(.c) void = @ptrCast(@alignCast(exec_mem.ptr));
         return fn_ptr;
     }
 };

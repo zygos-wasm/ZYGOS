@@ -16,8 +16,9 @@ const kernel32 = if (builtin.os.tag == .windows) struct {
     pub extern "kernel32" fn CloseHandle(hObject: *anyopaque) callconv(.winapi) i32;
 } else struct {};
 
-const D3D12SerializeRootSignatureFn = *const fn (*const dx12.D3D12_ROOT_SIGNATURE_DESC, u32, *?*ComObj, *?*ComObj) callconv(.winapi) i32;
-const D3DCompileFn = *const fn (*const anyopaque, usize, ?[*:0]const u8, ?*const anyopaque, ?*const anyopaque, [*:0]const u8, [*:0]const u8, u32, u32, *?*ComObj, *?*ComObj) callconv(.winapi) i32;
+const winapi_cc: std.builtin.CallingConvention = if (builtin.os.tag == .windows) .winapi else .c;
+const D3D12SerializeRootSignatureFn = *const fn (*const dx12.D3D12_ROOT_SIGNATURE_DESC, u32, *?*ComObj, *?*ComObj) callconv(winapi_cc) i32;
+const D3DCompileFn = *const fn (*const anyopaque, usize, ?[*:0]const u8, ?*const anyopaque, ?*const anyopaque, [*:0]const u8, [*:0]const u8, u32, u32, *?*ComObj, *?*ComObj) callconv(winapi_cc) i32;
 
 const CachedDx12Pipeline = struct {
     rs: *ComObj,

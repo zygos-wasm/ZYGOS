@@ -1,3 +1,4 @@
+const std = @import("std");
 const virtio_net = @import("drivers/virtio_net.zig");
 const pit = @import("pit.zig");
 const net = @import("net/net.zig");
@@ -47,7 +48,7 @@ pub fn runNetworkPollLoop(
             }
         }
         if (is_bare_metal) {
-            asm volatile ("pause" ::: .{ .memory = true });
+            std.atomic.spinLoopHint();
         }
     }
 }

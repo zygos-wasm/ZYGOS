@@ -5,7 +5,10 @@
 //! ACPI RSDP discovery, and atomic ExitBootServices handoff to Ring 0 Long Mode.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const unikernel = @import("../unikernel.zig");
+
+pub const efi_cc: std.builtin.CallingConvention = if (builtin.os.tag == .windows or builtin.os.tag == .uefi) .winapi else .c;
 
 pub const EFI_HANDLE = ?*anyopaque;
 pub const EFI_STATUS = usize;
@@ -71,13 +74,13 @@ pub const EFI_CONFIGURATION_TABLE = extern struct {
 };
 
 pub const EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL = extern struct {
-    reset: *const fn (?*const EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL, bool) callconv(.winapi) EFI_STATUS,
-    output_string: *const fn (?*const EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL, [*:0]const u16) callconv(.winapi) EFI_STATUS,
+    reset: *const fn (?*const EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL, bool) callconv(efi_cc) EFI_STATUS,
+    output_string: *const fn (?*const EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL, [*:0]const u16) callconv(efi_cc) EFI_STATUS,
     test_string: ?*anyopaque,
     query_mode: ?*anyopaque,
     set_mode: ?*anyopaque,
     set_attribute: ?*anyopaque,
-    clear_screen: *const fn (?*const EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL) callconv(.winapi) EFI_STATUS,
+    clear_screen: *const fn (?*const EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL) callconv(efi_cc) EFI_STATUS,
     set_cursor_position: ?*anyopaque,
     enable_cursor: ?*anyopaque,
     mode: ?*anyopaque,
@@ -117,8 +120,8 @@ pub const EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE = extern struct {
 };
 
 pub const EFI_GRAPHICS_OUTPUT_PROTOCOL = extern struct {
-    query_mode: *const fn (?*const EFI_GRAPHICS_OUTPUT_PROTOCOL, u32, *usize, *?*const EFI_GRAPHICS_OUTPUT_MODE_INFORMATION) callconv(.winapi) EFI_STATUS,
-    set_mode: *const fn (?*const EFI_GRAPHICS_OUTPUT_PROTOCOL, u32) callconv(.winapi) EFI_STATUS,
+    query_mode: *const fn (?*const EFI_GRAPHICS_OUTPUT_PROTOCOL, u32, *usize, *?*const EFI_GRAPHICS_OUTPUT_MODE_INFORMATION) callconv(efi_cc) EFI_STATUS,
+    set_mode: *const fn (?*const EFI_GRAPHICS_OUTPUT_PROTOCOL, u32) callconv(efi_cc) EFI_STATUS,
     blt: ?*anyopaque,
     mode: ?*const EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE,
 };
@@ -183,11 +186,11 @@ pub const EFI_BOOT_SERVICES = extern struct {
     hdr: EFI_TABLE_HEADER,
     raise_tpl: ?*anyopaque,
     restore_tpl: ?*anyopaque,
-    allocate_pages: *const fn (EFI_ALLOCATE_TYPE, EFI_MEMORY_TYPE, usize, *u64) callconv(.winapi) EFI_STATUS,
-    free_pages: *const fn (u64, usize) callconv(.winapi) EFI_STATUS,
-    get_memory_map: *const fn (*usize, [*]u8, *usize, *usize, *u32) callconv(.winapi) EFI_STATUS,
-    allocate_pool: *const fn (EFI_MEMORY_TYPE, usize, *?*anyopaque) callconv(.winapi) EFI_STATUS,
-    free_pool: *const fn (*anyopaque) callconv(.winapi) EFI_STATUS,
+    allocate_pages: *const fn (EFI_ALLOCATE_TYPE, EFI_MEMORY_TYPE, usize, *u64) callconv(efi_cc) EFI_STATUS,
+    free_pages: *const fn (u64, usize) callconv(efi_cc) EFI_STATUS,
+    get_memory_map: *const fn (*usize, [*]u8, *usize, *usize, *u32) callconv(efi_cc) EFI_STATUS,
+    allocate_pool: *const fn (EFI_MEMORY_TYPE, usize, *?*anyopaque) callconv(efi_cc) EFI_STATUS,
+    free_pool: *const fn (*anyopaque) callconv(efi_cc) EFI_STATUS,
     create_event: ?*anyopaque,
     set_timer: ?*anyopaque,
     wait_for_event: ?*anyopaque,
@@ -197,7 +200,7 @@ pub const EFI_BOOT_SERVICES = extern struct {
     install_protocol_interface: ?*anyopaque,
     reinstall_protocol_interface: ?*anyopaque,
     uninstall_protocol_interface: ?*anyopaque,
-    handle_protocol: *const fn (EFI_HANDLE, *const EFI_GUID, *?*anyopaque) callconv(.winapi) EFI_STATUS,
+    handle_protocol: *const fn (EFI_HANDLE, *const EFI_GUID, *?*anyopaque) callconv(efi_cc) EFI_STATUS,
     reserved: ?*anyopaque,
     register_protocol_notify: ?*anyopaque,
     locate_handle: ?*anyopaque,
@@ -207,18 +210,18 @@ pub const EFI_BOOT_SERVICES = extern struct {
     start_image: ?*anyopaque,
     exit: ?*anyopaque,
     unload_image: ?*anyopaque,
-    exit_boot_services: *const fn (EFI_HANDLE, usize) callconv(.winapi) EFI_STATUS,
+    exit_boot_services: *const fn (EFI_HANDLE, usize) callconv(efi_cc) EFI_STATUS,
     get_next_monotonic_count: ?*anyopaque,
-    stall: *const fn (usize) callconv(.winapi) EFI_STATUS,
-    set_watchdog_timer: *const fn (usize, u64, usize, ?[*:0]const u16) callconv(.winapi) EFI_STATUS,
+    stall: *const fn (usize) callconv(efi_cc) EFI_STATUS,
+    set_watchdog_timer: *const fn (usize, u64, usize, ?[*:0]const u16) callconv(efi_cc) EFI_STATUS,
     connect_controller: ?*anyopaque,
     disconnect_controller: ?*anyopaque,
     open_protocol: ?*anyopaque,
     close_protocol: ?*anyopaque,
     open_protocol_information: ?*anyopaque,
     protocols_per_handle: ?*anyopaque,
-    locate_handle_buffer: *const fn (EFI_LOCATE_SEARCH_TYPE, ?*const EFI_GUID, ?*anyopaque, *usize, *?[*]EFI_HANDLE) callconv(.winapi) EFI_STATUS,
-    locate_protocol: *const fn (*const EFI_GUID, ?*anyopaque, *?*anyopaque) callconv(.winapi) EFI_STATUS,
+    locate_handle_buffer: *const fn (EFI_LOCATE_SEARCH_TYPE, ?*const EFI_GUID, ?*anyopaque, *usize, *?[*]EFI_HANDLE) callconv(efi_cc) EFI_STATUS,
+    locate_protocol: *const fn (*const EFI_GUID, ?*anyopaque, *?*anyopaque) callconv(efi_cc) EFI_STATUS,
 };
 
 pub const EFI_RUNTIME_SERVICES = extern struct {
@@ -233,7 +236,7 @@ pub const EFI_RUNTIME_SERVICES = extern struct {
     get_next_variable_name: ?*anyopaque,
     set_variable: ?*anyopaque,
     get_next_high_monotonic_count: ?*anyopaque,
-    reset_system: *const fn (u32, EFI_STATUS, usize, ?*anyopaque) callconv(.winapi) noreturn,
+    reset_system: *const fn (u32, EFI_STATUS, usize, ?*anyopaque) callconv(efi_cc) noreturn,
 };
 
 pub const EFI_SYSTEM_TABLE = extern struct {
@@ -401,7 +404,7 @@ pub var global_boot_info: BootInfo = .{};
 pub export fn efi_main(
     image_handle: EFI_HANDLE,
     system_table: *const EFI_SYSTEM_TABLE,
-) callconv(.winapi) EFI_STATUS {
+) callconv(efi_cc) EFI_STATUS {
     unikernel.Serial.init();
     unikernel.Serial.writeString("\r\n[ZYGOS-UEFI] Bootloader initialized.\r\n");
 
