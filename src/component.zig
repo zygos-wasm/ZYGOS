@@ -70,9 +70,12 @@ pub const ComponentTypeRef = union(enum) {
 /// A component function type from the type section. Parameter labels are
 /// part of the binary encoding but are not stored; the runtime does not
 /// need them. Per the spec, a function type has at most one result.
+/// `is_async` records the async function type form (tag 0x43); the plain
+/// form (tag 0x40) leaves it false.
 pub const ComponentFuncType = struct {
     params: []ComponentTypeRef = &.{},
     results: []ComponentTypeRef = &.{},
+    is_async: bool = false,
 
     pub fn deinit(self: ComponentFuncType, allocator: std.mem.Allocator) void {
         for (self.params) |*p| p.deinit(allocator);
@@ -96,10 +99,12 @@ pub const TypeDef = union(enum) {
 };
 
 /// A `canon lift` definition: wraps a core function as a component
-/// function with the declared type `type_idx`.
+/// function with the declared type `type_idx`. `is_async` records the
+/// `async` canonical option; lifts without options leave it false.
 pub const CanonLift = struct {
     core_func_idx: u32,
     type_idx: u32,
+    is_async: bool = false,
 };
 
 /// One entry of the component function index space.

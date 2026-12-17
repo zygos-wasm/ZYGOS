@@ -6,8 +6,8 @@
 //!   1 core module, 2 core instance, 6 alias, 7 type, 8 canon, 11 export.
 //! Custom sections (0) carry no semantics and are skipped. Any other
 //! section is a named error (UnsupportedComponentSection), never silently
-//! ignored. Canon definitions other than a synchronous `lift` without
-//! options are named errors as well.
+//! ignored. Canon definitions other than `lift` are named errors as well,
+//! and so is any lift option other than `async`.
 
 const std = @import("std");
 const component = @import("../component.zig");
@@ -254,15 +254,15 @@ pub const ComponentDecoder = struct {
             const save = self.pos;
             const first = try self.readByte();
             switch (first) {
-                0x40 => { // Synchronous function type
-                    const ft = try self.decodeFuncType(allocator);
+                0x40, 0x43 => { // Function type (0x43 is the async form)
+                    var ft = try self.decodeFuncType(allocator);
                     errdefer ft.deinit(allocator);
+                    ft.is_async = first == 0x43;
                     try comp.type_defs.append(allocator, .{ .func = ft });
                 },
-                // Async function types (0x43), component types (0x41),
-                // instance types (0x42) and resource types (0x3f) are
-                // outside the v1 subset.
-                0x43, 0x41, 0x42, 0x3F => return error.UnsupportedComponentType,
+                // Component types (0x41), instance types (0x42) and
+                // resource types (0x3f) are outside the v1 subset.
+                0x41, 0x42, 0x3F => return error.UnsupportedComponentType,
                 else => { // Defined value type
                     self.pos = save;
                     const vt = try self.decodeType(allocator);
@@ -350,15 +350,27 @@ pub const ComponentDecoder = struct {
                     if (sort_byte != 0x00) return error.MalformedSection; // func sort
                     const core_func_idx = try self.readVarUint(u32);
                     const opt_count = try self.readVarUint(u32);
-                    if (opt_count != 0) {
-                        // Memory/realloc/post-return/async options are
-                        // outside the v1 flat-scalar subset.
-                        return error.UnsupportedCanonOption;
+                    if (opt_count > self.data.len - self.pos) return error.MalformedSection;
+                    var is_async = false;
+                    var opt_i: u32 = 0;
+                    while (opt_i < opt_count) : (opt_i += 1) {
+                        const opt = try self.readByte();
+                        switch (opt) {
+                            0x06 => { // async
+                                if (is_async) return error.MalformedSection;
+                                is_async = true;
+                            },
+                            // String-encoding, memory, realloc, post-return
+                            // and callback options are outside the v1
+                            // flat-scalar subset.
+                            else => return error.UnsupportedCanonOption,
+                        }
                     }
                     const type_idx = try self.readVarUint(u32);
                     try comp.funcs.append(allocator, .{ .lift = .{
                         .core_func_idx = core_func_idx,
                         .type_idx = type_idx,
+                        .is_async = is_async,
                     } });
                 },
                 // Canon lower, resource.*, task.*, stream/future and thread

@@ -140,17 +140,6 @@ pub const FuncType = struct {
     params: []ParamDef,
     results: []ResultDef,
 
-    pub fn isAsync(self: *const FuncType) bool {
-        for (self.results) |res| {
-            if (res.name) |n| {
-                if (std.mem.startsWith(u8, n, "async") or std.mem.startsWith(u8, n, "future") or std.mem.startsWith(u8, n, "stream")) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
     pub fn deinit(self: FuncType, allocator: std.mem.Allocator) void {
         for (self.params) |p| allocator.free(p.name);
         allocator.free(self.params);

@@ -73,6 +73,39 @@ const fixture_string = [_]u8{
     0x00, 0x00,
 };
 
+// Minimal component carrying an async function type (tag 0x43) and a
+// canon lift with the async option (canonopt 0x06), in the specification
+// encoding: type section declares func type (a: s32, b: s32) -> s32, the
+// canon section lifts core function 0 at that type.
+const fixture_async_lift = [_]u8{
+    0x00, 0x61, 0x73, 0x6D, 0x0D, 0x00, 0x01, 0x00, // Header
+    0x07, 0x0B, 0x01, 0x43, 0x02, 0x01, 0x61, 0x7A, 0x01, 0x62, 0x7A, 0x00, 0x7A, // Type section
+    0x08, 0x07, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x00, // Canon section
+};
+
+// The synchronous counterpart of fixture_async_lift: tag 0x40 and a lift
+// with no options.
+const fixture_sync_lift = [_]u8{
+    0x00, 0x61, 0x73, 0x6D, 0x0D, 0x00, 0x01, 0x00, // Header
+    0x07, 0x0B, 0x01, 0x40, 0x02, 0x01, 0x61, 0x7A, 0x01, 0x62, 0x7A, 0x00, 0x7A, // Type section
+    0x08, 0x06, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, // Canon section
+};
+
+// fixture_async_lift with a second lift option after async: memory 0.
+// The async option is accepted; the memory option stays a named error.
+const fixture_async_lift_memory_opt = [_]u8{
+    0x00, 0x61, 0x73, 0x6D, 0x0D, 0x00, 0x01, 0x00, // Header
+    0x07, 0x0B, 0x01, 0x43, 0x02, 0x01, 0x61, 0x7A, 0x01, 0x62, 0x7A, 0x00, 0x7A, // Type section
+    0x08, 0x09, 0x01, 0x00, 0x00, 0x00, 0x02, 0x06, 0x03, 0x00, 0x00, // Canon section
+};
+
+// fixture_async_lift with the async option listed twice.
+const fixture_async_lift_dup_async = [_]u8{
+    0x00, 0x61, 0x73, 0x6D, 0x0D, 0x00, 0x01, 0x00, // Header
+    0x07, 0x0B, 0x01, 0x43, 0x02, 0x01, 0x61, 0x7A, 0x01, 0x62, 0x7A, 0x00, 0x7A, // Type section
+    0x08, 0x08, 0x01, 0x00, 0x00, 0x00, 0x02, 0x06, 0x06, 0x00, // Canon section
+};
+
 fn loadComponent(allocator: std.mem.Allocator, bytes: []const u8) !zygos.Module {
     return zygos.parseAndValidate(allocator, bytes);
 }
@@ -138,4 +171,74 @@ test "component CLI: string export fails with named errors, never a silent no-op
     try std.testing.expectError(error.UnsupportedCanonOption, dec.decode(allocator));
 
     try std.testing.expectError(error.Unsupported, loadComponent(allocator, &fixture_string));
+}
+
+test "component decoder: async function type and async canon lift decode" {
+    const allocator = std.testing.allocator;
+    var dec = ComponentDecoder.init(&fixture_async_lift);
+    var comp = try dec.decode(allocator);
+    defer comp.deinit();
+
+    try std.testing.expectEqual(@as(usize, 1), comp.type_defs.items.len);
+    switch (comp.type_defs.items[0]) {
+        .func => |ft| {
+            try std.testing.expect(ft.is_async);
+            try std.testing.expectEqual(@as(usize, 2), ft.params.len);
+            try std.testing.expectEqual(@as(usize, 1), ft.results.len);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    try std.testing.expectEqual(@as(usize, 1), comp.funcs.items.len);
+    switch (comp.funcs.items[0]) {
+        .lift => |lift| {
+            try std.testing.expect(lift.is_async);
+            try std.testing.expectEqual(@as(u32, 0), lift.core_func_idx);
+            try std.testing.expectEqual(@as(u32, 0), lift.type_idx);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "component decoder: synchronous function type and optionless lift still decode" {
+    const allocator = std.testing.allocator;
+    var dec = ComponentDecoder.init(&fixture_sync_lift);
+    var comp = try dec.decode(allocator);
+    defer comp.deinit();
+
+    try std.testing.expectEqual(@as(usize, 1), comp.type_defs.items.len);
+    switch (comp.type_defs.items[0]) {
+        .func => |ft| try std.testing.expect(!ft.is_async),
+        else => return error.TestUnexpectedResult,
+    }
+
+    try std.testing.expectEqual(@as(usize, 1), comp.funcs.items.len);
+    switch (comp.funcs.items[0]) {
+        .lift => |lift| try std.testing.expect(!lift.is_async),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "component decoder: non-async canon option after async is a named error" {
+    const allocator = std.testing.allocator;
+    var dec = ComponentDecoder.init(&fixture_async_lift_memory_opt);
+    try std.testing.expectError(error.UnsupportedCanonOption, dec.decode(allocator));
+}
+
+test "component decoder: duplicate async canon option is malformed" {
+    const allocator = std.testing.allocator;
+    var dec = ComponentDecoder.init(&fixture_async_lift_dup_async);
+    try std.testing.expectError(error.MalformedSection, dec.decode(allocator));
+}
+
+test "component decoder: truncated async fixture never panics" {
+    const allocator = std.testing.allocator;
+    var len: usize = 0;
+    while (len <= fixture_async_lift.len) : (len += 1) {
+        var dec = ComponentDecoder.init(fixture_async_lift[0..len]);
+        var result = dec.decode(allocator);
+        if (result) |*comp| {
+            comp.deinit();
+        } else |_| {}
+    }
 }
