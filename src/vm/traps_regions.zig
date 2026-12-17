@@ -141,6 +141,29 @@ pub const LockFreeRegionTable = struct {
         return false;
     }
 
+    /// End (exclusive) of the region containing addr, or null when addr
+    /// is outside every registered region.
+    pub fn containingEnd(self: *const LockFreeRegionTable, addr: usize) ?usize {
+        const count = self.count.load(.acquire);
+        if (count == 0) return null;
+        const current_ptr = self.ptr.load(.acquire) orelse return null;
+
+        var low: usize = 0;
+        var high: usize = count;
+        while (low < high) {
+            const mid = low + (high - low) / 2;
+            const region = current_ptr[mid];
+            if (addr >= region.base and (addr - region.base) < region.size) {
+                return region.base + region.size;
+            } else if (addr < region.base) {
+                high = mid;
+            } else {
+                low = mid + 1;
+            }
+        }
+        return null;
+    }
+
     pub fn sizeOf(self: *const LockFreeRegionTable, base: usize) ?usize {
         const count = self.count.load(.acquire);
         if (count == 0) return null;

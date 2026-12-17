@@ -129,6 +129,12 @@ pub fn isPcInCodeRegions(pc: usize) bool {
     return jit_code_regions.contains(pc);
 }
 
+/// End (exclusive) of the registered JIT code region containing addr,
+/// or null when addr is outside every registered region.
+pub fn codeRegionEnd(addr: usize) ?usize {
+    return jit_code_regions.containingEnd(addr);
+}
+
 pub fn isFaultPcInJitCode(pc: usize) bool {
     return isPcInCodeRegions(pc);
 }
@@ -472,6 +478,7 @@ pub fn posixSignalHandler(sig_enum: std.posix.SIG, info: *const std.posix.siginf
                             gdb_mod.registers.SIGTRAP;
                         const is_wp = (info.code == gdb_mod.registers.POSIX_TRAP_HWBKPT) and
                             (gdb.checkWatchpointHit(trap_addr, 1, true) != null or gdb.checkWatchpointHit(trap_addr, 1, false) != null);
+                        gdb_mod.native_snapshot.capturePosixContext(gdb, ctx_ptr);
                         if (info.code == 0) {
                             gdb.handleHardwareException(interp, pc, trap_code, is_wp, trap_addr) catch {};
                         } else {

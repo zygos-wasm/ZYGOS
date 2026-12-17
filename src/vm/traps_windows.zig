@@ -145,6 +145,7 @@ pub const WindowsTrapHandler = struct {
 
         const interp = @import("interpreter.zig").active_interpreter;
         const pc: u64 = if (interp) |i| @intCast(i.current_pc) else @intCast(raw_pc);
+        gdb_mod.native_snapshot.captureWindowsContext(gdb, ExceptionInfo.ContextRecord);
         gdb.handleHardwareException(interp, pc, record.ExceptionCode, false, fault_addr) catch {};
 
         // Consume the planted-breakpoint stop marker. The original bytes are

@@ -5,6 +5,7 @@ const types = @import("../types.zig");
 const transport = @import("transport.zig");
 const registers = @import("registers.zig");
 const native_breakpoints = @import("native_breakpoints.zig");
+const native_snapshot = @import("native_snapshot.zig");
 const thread_info = @import("thread_info.zig");
 const module_pkg = @import("../module.zig");
 const atomic64 = @import("../sync/atomic64.zig");
@@ -50,6 +51,11 @@ pub const GdbState = struct {
     hw_regs: HardwareDebugRegisters = .{},
     regs_cache: [20]u64 = @splat(0),
     jit_reg_snapshot: ?[]u64 = null,
+    /// Register context captured by a platform trap handler at a native
+    /// stop (native_snapshot.zig); jit_reg_snapshot points here while
+    /// that stop is in effect.
+    jit_reg_storage: [20]u64 = @splat(0),
+    jit_ctx_pending: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
     interp_paused: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     pause_epoch: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
@@ -231,6 +237,7 @@ pub const GdbState = struct {
     }
 
     pub fn resumeExecution(self: *GdbState, single_step_next: bool) void {
+        native_snapshot.clear(self);
         const step = native_breakpoints.resumeStep(self, single_step_next);
         self.single_step.store(step, .release);
         self.interp_paused.store(false, .release);
@@ -316,6 +323,7 @@ pub const GdbState = struct {
 
     pub fn handleHardwareExceptionWithSiCode(self: *GdbState, interp: ?*vm.Interpreter, pc: u64, trap_code: u32, si_code: i32, is_watchpoint: bool, fault_addr: u64) !void {
         if (!self.has_client.load(.acquire)) return;
+        const have_ctx = native_snapshot.takePending(self);
         const step_outcome = native_breakpoints.consumeStepOver(self, trap_code);
         if (step_outcome == .silent) return;
         const skip_patch_recognition = step_outcome == .report;
@@ -343,6 +351,7 @@ pub const GdbState = struct {
         if (!is_watchpoint and !skip_patch_recognition) {
             if (native_breakpoints.noteStop(self, pc)) |patch_addr| stop_pc = patch_addr;
         }
+        if (have_ctx) native_snapshot.publish(self, stop_pc);
         self.waitUntilPausedClear(interp, stop_pc, msg);
     }
 
@@ -744,15 +753,19 @@ pub const GdbState = struct {
         const parsed = parsePointArgs(args) orelse return self.sendErr(fd);
         var hex_buf: [4096]u8 = undefined;
         if (parsed.len > hex_buf.len / 2) return self.sendErr(fd);
-        var hp: usize = 0;
-        {
+        var tmp: [2048]u8 = undefined;
+        const bytes: []const u8 = blk: {
+            if (native_breakpoints.readCodeBytes(self, parsed.addr, tmp[0..parsed.len])) break :blk tmp[0..parsed.len];
             const interp = self.acquireActiveInterp() orelse return self.sendErr(fd);
             defer self.releaseActiveInterp();
             const slice = getGuestMemSlice(interp, parsed.addr, parsed.len) orelse return self.sendErr(fd);
-            for (slice) |b| {
-                const bh = std.fmt.bufPrint(hex_buf[hp..], "{x:0>2}", .{b}) catch return self.sendErr(fd);
-                hp += bh.len;
-            }
+            @memcpy(tmp[0..parsed.len], slice);
+            break :blk tmp[0..parsed.len];
+        };
+        var hp: usize = 0;
+        for (bytes) |b| {
+            const bh = std.fmt.bufPrint(hex_buf[hp..], "{x:0>2}", .{b}) catch return self.sendErr(fd);
+            hp += bh.len;
         }
         self.sendPacketRaw(fd, hex_buf[0..hp]);
     }
@@ -766,6 +779,7 @@ pub const GdbState = struct {
         if (parsed.len > 2048 or hex_bytes.len != parsed.len * 2) return self.sendErr(fd);
         var tmp: [2048]u8 = undefined;
         if (!decodeHexBytes(hex_bytes, tmp[0..parsed.len])) return self.sendErr(fd);
+        if (native_breakpoints.writeCodeBytes(self, parsed.addr, tmp[0..parsed.len])) return self.sendPacketRaw(fd, "OK");
         {
             const interp = self.acquireActiveInterp() orelse return self.sendErr(fd);
             defer self.releaseActiveInterp();

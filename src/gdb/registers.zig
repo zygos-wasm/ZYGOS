@@ -107,6 +107,14 @@ pub const SoftwareBreakpointPatch = struct {
     }
 };
 
+/// Writes bytes into code memory whose pages are not writable (JIT
+/// code), flipping the page protection for the duration of the write.
+/// The GDB server's native memory write route goes through this same
+/// path as the patch machinery.
+pub fn writeCodeBytes(addr: usize, bytes: []const u8) !void {
+    return writeProtectedCode(addr, bytes);
+}
+
 fn writeProtectedCode(addr: usize, bytes: []const u8) !void {
     const dst: [*]u8 = @ptrFromInt(addr);
     if (comptime builtin.os.tag == .windows) {
