@@ -15,8 +15,12 @@
 //! registration does not happen (error.LiftTypeMismatch).
 //!
 //! v1 subset: exactly one core module, instantiated once with no
-//! arguments; exported functions must be synchronous canon lifts with
-//! flat scalar signatures (no strings, no compound types, no handles).
+//! arguments; exported functions must be canon lifts with flat scalar
+//! signatures (no strings, no compound types, no handles). A lift
+//! whose declared function type is async, or that carries the async
+//! canon option, registers as an async export and is invoked through
+//! the instance's async manager; the type check below applies to it
+//! unchanged.
 
 const std = @import("std");
 const component = @import("../component.zig");
@@ -103,8 +107,14 @@ fn registerFuncExport(
     }
 
     // initFromComponent appends core instances in module order, so the
-    // runtime core instance position is the module index.
-    try comp_inst.registerTypedExport(exp.name, module_idx, target.name, params, results);
+    // runtime core instance position is the module index. An async
+    // lift registers as an async export under the same check;
+    // anything else registers as a synchronous export.
+    if (declared.is_async or lift.is_async) {
+        try comp_inst.registerAsyncTypedExport(exp.name, module_idx, target.name, params, results);
+    } else {
+        try comp_inst.registerTypedExport(exp.name, module_idx, target.name, params, results);
+    }
 }
 
 /// Resolves signature type references into concrete component types.

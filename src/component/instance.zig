@@ -4,6 +4,7 @@ const types = @import("../types.zig");
 const vm = @import("../vm.zig");
 const CanonicalAbi = @import("canonical.zig").CanonicalAbi;
 const CanonicalAbiJit = @import("canonical_abi_jit.zig").CanonicalAbiJit;
+const AsyncCanonicalAbiManager = @import("async_abi.zig").AsyncCanonicalAbiManager;
 const ResourceTable = @import("resource_table.zig").ResourceTable;
 const TypeVerifier = @import("type_verifier.zig").TypeVerifier;
 
@@ -99,6 +100,22 @@ fn cloneTypeSlice(allocator: std.mem.Allocator, src: []const component_pkg.Compo
     return out;
 }
 
+/// Resolves the store address of a core instance's function export,
+/// with the same scan and the same error as
+/// `Instance.invokeFunctionName`; the async manager addresses core
+/// functions by store address, not by name.
+fn coreFuncAddr(inst: *vm.Instance, name: []const u8) !u32 {
+    for (inst.exports) |exp| {
+        if (std.mem.eql(u8, exp.name, name)) {
+            return switch (exp.value) {
+                .func => |addr| addr,
+                else => return error.ExportNotFound,
+            };
+        }
+    }
+    return error.ExportNotFound;
+}
+
 /// Live Component Model runtime instance backed by core VM instances and CanonicalAbiJit stubs.
 pub const ComponentInstance = struct {
     pub const TypedExport = struct {
@@ -109,6 +126,7 @@ pub const ComponentInstance = struct {
         flat_param_types: []types.ValType,
         flat_result_types: []types.ValType,
         use_native_jit: bool,
+        is_async: bool = false,
 
         fn deinit(self: TypedExport, allocator: std.mem.Allocator) void {
             allocator.free(self.core_export_name);
@@ -126,6 +144,7 @@ pub const ComponentInstance = struct {
     core_instances: std.ArrayListUnmanaged(*vm.Instance) = .empty,
     owned_core_instances: std.ArrayListUnmanaged(*vm.Instance) = .empty,
     resource_table: ResourceTable,
+    async_manager: AsyncCanonicalAbiManager,
     abi_jit: ?CanonicalAbiJit = null,
     exports: std.StringHashMap(TypedExport),
     native_jit_calls: usize = 0,
@@ -136,6 +155,7 @@ pub const ComponentInstance = struct {
             .allocator = allocator,
             .store = store,
             .resource_table = ResourceTable.init(allocator),
+            .async_manager = AsyncCanonicalAbiManager.init(allocator),
             .abi_jit = if (comptime CanonicalAbiJit.supportsNativeCodegen())
                 CanonicalAbiJit.init(allocator)
             else
@@ -178,6 +198,7 @@ pub const ComponentInstance = struct {
             kv.value_ptr.deinit(self.allocator);
         }
         self.exports.deinit();
+        self.async_manager.deinit();
         self.resource_table.deinit();
         if (self.abi_jit) |*jit_engine| {
             jit_engine.deinit();
@@ -203,6 +224,33 @@ pub const ComponentInstance = struct {
         core_export_name: []const u8,
         params: []const component_pkg.ComponentType,
         results: []const component_pkg.ComponentType,
+    ) !void {
+        return self.registerTypedExportImpl(export_name, core_instance_idx, core_export_name, params, results, false);
+    }
+
+    /// Registers a typed export whose canon lift is async. Registration
+    /// is identical to `registerTypedExport`; the flag only changes
+    /// invocation, which routes through this instance's async manager
+    /// instead of calling the core function directly.
+    pub fn registerAsyncTypedExport(
+        self: *ComponentInstance,
+        export_name: []const u8,
+        core_instance_idx: usize,
+        core_export_name: []const u8,
+        params: []const component_pkg.ComponentType,
+        results: []const component_pkg.ComponentType,
+    ) !void {
+        return self.registerTypedExportImpl(export_name, core_instance_idx, core_export_name, params, results, true);
+    }
+
+    fn registerTypedExportImpl(
+        self: *ComponentInstance,
+        export_name: []const u8,
+        core_instance_idx: usize,
+        core_export_name: []const u8,
+        params: []const component_pkg.ComponentType,
+        results: []const component_pkg.ComponentType,
+        is_async: bool,
     ) !void {
         if (core_instance_idx >= self.core_instances.items.len) return error.InvalidCoreInstanceIndex;
         for (params) |pt| {
@@ -254,6 +302,7 @@ pub const ComponentInstance = struct {
             .flat_param_types = try flat_params.toOwnedSlice(self.allocator),
             .flat_result_types = try flat_results.toOwnedSlice(self.allocator),
             .use_native_jit = use_native,
+            .is_async = is_async,
         };
         if (self.exports.fetchRemove(export_name)) |old| {
             self.allocator.free(old.key);
@@ -278,6 +327,10 @@ pub const ComponentInstance = struct {
             try CanonicalAbi.lowerFlatValue(pt, arg, &lowered_vals, self.allocator);
         }
         if (lowered_vals.items.len != exp.flat_param_types.len) return error.CanonicalTypeMismatch;
+
+        if (exp.is_async) {
+            return self.invokeTypedAsync(exp, lowered_vals.items);
+        }
 
         const slot_count = lowered_vals.items.len;
         const src_slots = try self.allocator.alloc(u64, slot_count);
@@ -326,6 +379,40 @@ pub const ComponentInstance = struct {
         const raw_res = try core_inst.invokeFunctionName(self.allocator, self.store, exp.core_export_name, core_args);
         defer self.allocator.free(raw_res);
 
+        return self.liftTypedResults(exp, raw_res);
+    }
+
+    /// Invokes an async typed export through this instance's async
+    /// manager: the manager calls the core function, fulfills a future
+    /// with its results, and the future is lowered back to flat values
+    /// and lifted to typed results. A core trap rejects the future
+    /// inside the manager and surfaces here as
+    /// error.AsyncExecutionFailed. The future handle is dropped on
+    /// every path once its results have been lowered out.
+    fn invokeTypedAsync(
+        self: *ComponentInstance,
+        exp: TypedExport,
+        lowered_args: []const types.Value,
+    ) ![]CanonicalAbi.ComponentValue {
+        const core_inst = self.core_instances.items[exp.core_instance_idx];
+        const func_addr = try coreFuncAddr(core_inst, exp.core_export_name);
+        const fut_id = try self.async_manager.asyncLift(self.store, func_addr, lowered_args);
+        const raw_res = self.async_manager.asyncLowerAll(fut_id, self.allocator) catch |err| {
+            _ = self.async_manager.futureDrop(fut_id) catch {};
+            return err;
+        };
+        _ = self.async_manager.futureDrop(fut_id) catch {};
+        defer self.allocator.free(raw_res);
+        return self.liftTypedResults(exp, raw_res);
+    }
+
+    /// Lifts flat core results into typed component values, consuming
+    /// the flat values of one declared result at a time.
+    fn liftTypedResults(
+        self: *ComponentInstance,
+        exp: TypedExport,
+        raw_res: []const types.Value,
+    ) ![]CanonicalAbi.ComponentValue {
         var out = try self.allocator.alloc(CanonicalAbi.ComponentValue, exp.results.len);
         var init_n: usize = 0;
         errdefer {
