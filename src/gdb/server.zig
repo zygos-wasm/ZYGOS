@@ -4,6 +4,8 @@ const vm = @import("../vm.zig");
 const types = @import("../types.zig");
 const transport = @import("transport.zig");
 const registers = @import("registers.zig");
+const native_breakpoints = @import("native_breakpoints.zig");
+const thread_info = @import("thread_info.zig");
 const module_pkg = @import("../module.zig");
 const atomic64 = @import("../sync/atomic64.zig");
 const AtomicU64 = atomic64.AtomicU64;
@@ -56,6 +58,9 @@ pub const GdbState = struct {
     active_interp_ptr: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
     current_pc: AtomicU64 = AtomicU64.init(0),
 
+    /// Native software breakpoint stop/step-over state (native_breakpoints.zig).
+    native_bp_state: native_breakpoints.State = .{},
+
     pub fn init(allocator: std.mem.Allocator) !*GdbState {
         const self = try allocator.create(GdbState);
         self.* = .{
@@ -74,10 +79,12 @@ pub const GdbState = struct {
         self.store = store;
         try self.startServer(port);
         store.gdb_state = self;
+        vm.traps.setCodeRetiredHook(self, native_breakpoints.codeRetiredHook);
         return self;
     }
 
     pub fn deinit(self: *GdbState) void {
+        vm.traps.clearCodeRetiredHook(self);
         self.running.store(false, .release);
         const cfd = self.client_fd.load(.acquire);
         if (cfd >= 0) transport.netShutdown(@intCast(cfd));
@@ -182,18 +189,13 @@ pub const GdbState = struct {
     pub fn installNativeBreakpoint(self: *GdbState, native_addr: usize) !void {
         self.mutex.lock();
         defer self.mutex.unlock();
-        const key: u64 = @intCast(native_addr);
-        if (self.sw_patches.contains(key)) return;
-        try self.sw_patches.put(key, try SoftwareBreakpointPatch.patchNativeAddress(native_addr));
+        try native_breakpoints.installLocked(self, native_addr);
     }
 
     pub fn removeNativeBreakpoint(self: *GdbState, native_addr: usize) !void {
         self.mutex.lock();
         defer self.mutex.unlock();
-        if (self.sw_patches.fetchRemove(@intCast(native_addr))) |kv| {
-            var patch = kv.value;
-            try SoftwareBreakpointPatch.restoreNativeAddress(&patch);
-        }
+        try native_breakpoints.removeLocked(self, native_addr);
     }
 
     pub fn syncHostThreadDebugContext(self: *GdbState, thread_handle: usize) !void {
@@ -229,7 +231,8 @@ pub const GdbState = struct {
     }
 
     pub fn resumeExecution(self: *GdbState, single_step_next: bool) void {
-        self.single_step.store(single_step_next, .release);
+        const step = native_breakpoints.resumeStep(self, single_step_next);
+        self.single_step.store(step, .release);
         self.interp_paused.store(false, .release);
         _ = self.pause_epoch.fetchAdd(1, .acq_rel);
         futexWake(&self.pause_epoch, true);
@@ -313,6 +316,9 @@ pub const GdbState = struct {
 
     pub fn handleHardwareExceptionWithSiCode(self: *GdbState, interp: ?*vm.Interpreter, pc: u64, trap_code: u32, si_code: i32, is_watchpoint: bool, fault_addr: u64) !void {
         if (!self.has_client.load(.acquire)) return;
+        const step_outcome = native_breakpoints.consumeStepOver(self, trap_code);
+        if (step_outcome == .silent) return;
+        const skip_patch_recognition = step_outcome == .report;
         var buf: [64]u8 = undefined;
         self.mutex.lock();
         var trap_info = self.hw_regs.mapHostTrap(trap_code, si_code, self.hw_regs.dr6, fault_addr);
@@ -333,7 +339,11 @@ pub const GdbState = struct {
             .access_watchpoint => try std.fmt.bufPrint(&buf, "T{x:0>2}awatch:{x};", .{ trap_info.signal, trap_info.fault_addr }),
             else => try std.fmt.bufPrint(&buf, "T{x:0>2}", .{trap_info.signal}),
         };
-        self.waitUntilPausedClear(interp, pc, msg);
+        var stop_pc = pc;
+        if (!is_watchpoint and !skip_patch_recognition) {
+            if (native_breakpoints.noteStop(self, pc)) |patch_addr| stop_pc = patch_addr;
+        }
+        self.waitUntilPausedClear(interp, stop_pc, msg);
     }
 
     pub fn triggerStop(self: *GdbState, interp: ?*vm.Interpreter, pc: u64, signal: u8) !void {
@@ -377,7 +387,7 @@ pub const GdbState = struct {
         self.sendPacketRaw(fd, "E01");
     }
 
-    fn sendPacketRaw(self: *GdbState, fd: SocketHandle, data: []const u8) void {
+    pub fn sendPacketRaw(self: *GdbState, fd: SocketHandle, data: []const u8) void {
         if (!self.has_client.load(.acquire)) return;
         var checksum: u8 = 0;
         for (data) |b| checksum +%= b;
@@ -400,6 +410,7 @@ pub const GdbState = struct {
             self.has_client.store(true, .release);
             self.sendPacketRaw(client, "S05");
             self.commandLoop(client);
+            self.native_bp_state = .{};
             transport.netClose(client);
             self.client_fd.store(-1, .release);
             self.has_client.store(false, .release);
@@ -508,8 +519,8 @@ pub const GdbState = struct {
             'v' => self.handleVCommand(fd, cmd),
             'Z', 'z' => try self.handlePointOp(fd, cmd, cmd[0] == 'Z'),
             'q' => self.handleQueryCommand(fd, cmd),
-            'H' => if (cmd.len < 3 or (cmd[1] != 'g' and cmd[1] != 'c')) self.sendErr(fd) else self.sendPacketRaw(fd, if (self.isThreadValid(cmd[2..])) "OK" else "E01"),
-            'T' => if (cmd.len < 2) self.sendErr(fd) else self.sendPacketRaw(fd, if (self.isThreadValid(cmd[1..])) "OK" else "E01"),
+            'H' => if (cmd.len < 3 or (cmd[1] != 'g' and cmd[1] != 'c')) self.sendErr(fd) else self.sendPacketRaw(fd, if (thread_info.isThreadValid(self, cmd[2..])) "OK" else "E01"),
+            'T' => if (cmd.len < 2) self.sendErr(fd) else self.sendPacketRaw(fd, if (thread_info.isThreadValid(self, cmd[1..])) "OK" else "E01"),
             'D' => {
                 self.sendPacketRaw(fd, "OK");
                 self.has_client.store(false, .release);
@@ -557,9 +568,23 @@ pub const GdbState = struct {
         switch (cmd[1]) {
             '0' => {
                 if (insert) {
-                    try self.breakpoints.put(parsed.addr, {});
-                    errdefer _ = self.breakpoints.remove(parsed.addr);
-                    try self.patchWasmBreakpointLocked(parsed.addr);
+                    // Discrimination order: a registered JIT code region
+                    // first. Native addresses never enter the wasm
+                    // breakpoint map: its escape check matches on the high
+                    // key bits, which a native pointer could collide with.
+                    if (vm.traps.isPcInCodeRegions(@intCast(parsed.addr))) {
+                        try native_breakpoints.installLocked(self, @intCast(parsed.addr));
+                    } else {
+                        try self.breakpoints.put(parsed.addr, {});
+                        errdefer _ = self.breakpoints.remove(parsed.addr);
+                        try self.patchWasmBreakpointLocked(parsed.addr);
+                    }
+                } else if (self.sw_patches.contains(parsed.addr) or vm.traps.isPcInCodeRegions(@intCast(parsed.addr))) {
+                    // Record first: a still-planted patch always takes the
+                    // native route. The region check also covers a patch
+                    // whose record retirement already dropped while its
+                    // region lives on.
+                    try native_breakpoints.removeLocked(self, @intCast(parsed.addr));
                 } else {
                     self.restoreWasmBreakpointLocked(parsed.addr);
                     _ = self.breakpoints.remove(parsed.addr);
@@ -599,44 +624,9 @@ pub const GdbState = struct {
         if (std.mem.startsWith(u8, cmd, "qSupported")) return self.sendPacketRaw(fd, "PacketSize=1000;swbreak+;hwbreak+;vContSupported+");
         if (std.mem.startsWith(u8, cmd, "qAttached")) return self.sendPacketRaw(fd, "1");
         if (std.mem.eql(u8, cmd, "qC")) return self.sendPacketRaw(fd, "QC1");
-        if (std.mem.eql(u8, cmd, "qfThreadInfo")) return self.handleThreadInfoQuery(fd);
+        if (std.mem.eql(u8, cmd, "qfThreadInfo")) return thread_info.handleThreadInfoQuery(self, fd);
         if (std.mem.eql(u8, cmd, "qsThreadInfo")) return self.sendPacketRaw(fd, "l");
         self.sendPacketRaw(fd, "");
-    }
-
-    fn handleThreadInfoQuery(self: *GdbState, fd: SocketHandle) void {
-        var buf: [512]u8 = undefined;
-        buf[0] = 'm';
-        var pos: usize = 1;
-        var wrote_any = false;
-        if (self.store) |st| {
-            st.thread_manager.lock();
-            defer st.thread_manager.unlock();
-            if (st.thread_manager.active_threads) |*map| {
-                var it = map.keyIterator();
-                while (it.next()) |tid_ptr| {
-                    if (tid_ptr.* <= 0) continue;
-                    const prefix: []const u8 = if (wrote_any) "," else "";
-                    const slice = std.fmt.bufPrint(buf[pos..], "{s}{x}", .{ prefix, @as(u32, @intCast(tid_ptr.*)) }) catch break;
-                    pos += slice.len;
-                    wrote_any = true;
-                }
-            }
-        }
-        self.sendPacketRaw(fd, if (wrote_any) buf[0..pos] else "m1");
-    }
-
-    fn isThreadValid(self: *GdbState, tid_hex: []const u8) bool {
-        if (tid_hex.len == 0) return false;
-        if (std.mem.eql(u8, tid_hex, "-1") or std.mem.eql(u8, tid_hex, "0")) return true;
-        const tid = std.fmt.parseInt(i32, tid_hex, 16) catch return false;
-        if (tid == 1) return true;
-        if (self.store) |st| {
-            st.thread_manager.lock();
-            defer st.thread_manager.unlock();
-            if (st.thread_manager.active_threads) |map| return map.contains(tid);
-        }
-        return false;
     }
 
     fn valueToU64(loc: types.Value) u64 {

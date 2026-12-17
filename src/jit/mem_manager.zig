@@ -665,6 +665,7 @@ pub const JitSlabAllocator = struct {
                 } else if (slab.write_offset > 0) {
                     const prev_used = slab.write_offset;
                     if (slab.makeWritable()) |_| {
+                        traps.notifyCodeRetired(@intFromPtr(slab.ptr), prev_used);
                         slab.write_offset = 0;
                         freed_bytes += prev_used;
                     } else |_| {}

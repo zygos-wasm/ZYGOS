@@ -93,6 +93,18 @@ pub const SoftwareBreakpointPatch = struct {
         try writeProtectedCode(addr, patch.orig_bytes[0..patch.patch_len]);
         patch.active = false;
     }
+
+    pub fn replantNativeAddress(patch: *SoftwareBreakpointPatch) !void {
+        if (patch.active) return;
+        const addr = std.math.cast(usize, patch.address) orelse return error.InvalidAddress;
+        if (comptime builtin.cpu.arch == .aarch64) {
+            try writeProtectedCode(addr, &ARM64_BRK0_BYTES);
+        } else {
+            const int3_buf = [_]u8{X86_64_INT3};
+            try writeProtectedCode(addr, &int3_buf);
+        }
+        patch.active = true;
+    }
 };
 
 fn writeProtectedCode(addr: usize, bytes: []const u8) !void {

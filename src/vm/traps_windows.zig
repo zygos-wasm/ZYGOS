@@ -147,6 +147,12 @@ pub const WindowsTrapHandler = struct {
         const pc: u64 = if (interp) |i| @intCast(i.current_pc) else @intCast(raw_pc);
         gdb.handleHardwareException(interp, pc, record.ExceptionCode, false, fault_addr) catch {};
 
+        // Consume the planted-breakpoint stop marker. The original bytes are
+        // already restored, so the breakpoint byte check below must not skip
+        // the instruction; while the thread was parked the marker stayed set
+        // for the resume path.
+        gdb.native_bp_state.stopped_patch = null;
+
         if (comptime builtin.cpu.arch == .x86_64) {
             const win_ctx: *gdb_mod.registers.HardwareDebugRegisters.WinContextX64 = @ptrCast(@alignCast(ExceptionInfo.ContextRecord));
             gdb.mutex.lock();

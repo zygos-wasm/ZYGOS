@@ -141,6 +141,16 @@ pub const LockFreeRegionTable = struct {
         return false;
     }
 
+    pub fn sizeOf(self: *const LockFreeRegionTable, base: usize) ?usize {
+        const count = self.count.load(.acquire);
+        if (count == 0) return null;
+        const current_ptr = self.ptr.load(.acquire) orelse return null;
+        for (current_ptr[0..count]) |region| {
+            if (region.base == base) return region.size;
+        }
+        return null;
+    }
+
     pub fn deinit(self: *LockFreeRegionTable) void {
         self.lock();
         defer self.mutex.unlock();

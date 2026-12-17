@@ -1028,3 +1028,256 @@ test "Complete GDB RSP TCP Session (Handshake ?, g/G/p, m/M, Z0/z0, s/c, D)" {
     try std.testing.expectEqual(@as(u32, 0x11223354), std.mem.readInt(u32, store.mems.items[0].data[4..8], .little));
     try std.testing.expectEqual(@as(u32, 0xDEADBEEF), std.mem.readInt(u32, store.mems.items[0].data[16..20], .little));
 }
+
+test "Native software breakpoint on JIT code stops in the JIT, resumes and removes cleanly (189)" {
+    if (builtin.cpu.arch != .x86_64 or builtin.os.tag == .freestanding or comptime builtin.single_threaded) return;
+    if (!zygos.jit.has_native_jit) return;
+    const allocator = std.testing.allocator;
+
+    // func 0(a: i32, b: i32) -> i32: a * 7 + b
+    const wasm_bytes = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x07, 0x01, 0x60, 0x02, 0x7F, 0x7F, 0x01,
+        0x7F, 0x03, 0x02, 0x01, 0x00, 0x0A, 0x0C, 0x01,
+        0x0A, 0x00, 0x20, 0x00, 0x41, 0x07, 0x6C, 0x20,
+        0x01, 0x6A, 0x0B,
+    };
+    var dec = zygos.decoder.Decoder.init(&wasm_bytes);
+    var mod = try dec.decode(allocator);
+    defer mod.deinit();
+
+    var store = zygos.vm.Store.init(allocator);
+    defer store.deinit();
+    var linker = zygos.Linker.init(allocator);
+    defer linker.deinit();
+    var inst = try zygos.instantiate(allocator, &store, &mod, &linker);
+    defer inst.deinit();
+    store.active_instance = inst;
+
+    var jit_mem = try zygos.jit.JitMemory.alloc(allocator, 64);
+    jit_mem.protectAndFlush() catch |err| {
+        if (err == error.PermissionDenied or err == error.AccessDenied) {
+            jit_mem.deinit();
+            return;
+        }
+        return err;
+    };
+    if (jit_mem.interpreter_fallback) {
+        jit_mem.deinit();
+        return;
+    }
+
+    var disp = zygos.jit.JitDispatcher.init(allocator, jit_mem);
+    defer disp.deinit();
+    disp.module = &mod;
+    disp.interp_baseline_threshold = 4;
+    disp.hotness_profiler.thresholds.baseline = 5;
+    disp.attachToStore(&store);
+    defer disp.detachFromStore(&store);
+
+    // Compile func 0 to the baseline tier before any breakpoint exists.
+    for (0..6) |_| {
+        try std.testing.expectEqual(@as(i64, 37), try disp.invoke(&store, 0, &.{ 5, 2 }));
+    }
+    disp.waitUntilNoActiveCompilations();
+    try std.testing.expectEqual(@as(usize, 1), disp.compiled_funcs.items.len);
+    try std.testing.expectEqual(zygos.jit.impl.JitTier.baseline, disp.compiled_funcs.items[0].tier);
+    // Pin the tier: no promotion may swap the code under the breakpoint.
+    disp.hotness_profiler.thresholds.optimizing = std.math.maxInt(u32);
+    disp.hotness_profiler.thresholds.tier3 = std.math.maxInt(u32);
+
+    const native_addr = disp.jit_code_ptrs[0].load(.acquire);
+    try std.testing.expect(native_addr != 0);
+    const code_ptr: [*]const u8 = @ptrFromInt(native_addr);
+    const orig_byte = code_ptr[0];
+
+    const gdb_server = try gdb.GdbState.start(allocator, &store, 0);
+    const client_fd = try connectLoopbackGdbClient(gdb_server.port);
+    defer closeSocket(client_fd);
+    var pkt_buf: [1024]u8 = undefined;
+    try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
+    setRecvTimeout(client_fd, 10000);
+
+    zygos.traps.initTraps();
+
+    const InvokeWorker = struct {
+        disp: *zygos.jit.JitDispatcher,
+        store: *zygos.vm.Store,
+        result: i64 = 0,
+        failed: bool = false,
+        completed: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+
+        fn run(self: *@This()) void {
+            zygos.vm.setActiveStore(self.store);
+            defer zygos.vm.setActiveStore(null);
+            if (self.disp.invoke(self.store, 0, &.{ 5, 2 })) |res| {
+                self.result = res;
+            } else |_| {
+                self.failed = true;
+            }
+            self.completed.store(true, .release);
+        }
+    };
+
+    // Z0 on the native entry address takes the native route, not the wasm map.
+    var cmd_buf: [64]u8 = undefined;
+    const z0_cmd = try std.fmt.bufPrint(&cmd_buf, "Z0,{x},1", .{native_addr});
+    try sendGdbPacket(client_fd, z0_cmd);
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+    // First hit: wait for the stop packet or for the invocation to finish.
+    // On a tree without the native route the worker completes with no stop.
+    var worker1 = InvokeWorker{ .disp = &disp, .store = &store };
+    const t1 = try std.Thread.spawn(.{}, InvokeWorker.run, .{&worker1});
+    var joined1 = false;
+    defer if (!joined1) t1.join();
+    var stop1: ?[]const u8 = null;
+    setRecvTimeout(client_fd, 200);
+    var poll_slices: usize = 0;
+    while (poll_slices < 50) : (poll_slices += 1) {
+        if (recvGdbPacket(client_fd, &pkt_buf, false)) |pkt| {
+            stop1 = pkt;
+            break;
+        } else |_| {}
+        if (worker1.completed.load(.acquire)) break;
+    }
+    setRecvTimeout(client_fd, 10000);
+    // True on both trees at this point: the function is compiled, baseline.
+    try std.testing.expectEqual(@as(usize, 1), disp.compiled_funcs.items.len);
+    try std.testing.expectEqual(zygos.jit.impl.JitTier.baseline, disp.compiled_funcs.items[0].tier);
+    // The negative of the interpreter escape: it stopped as JIT code.
+    try std.testing.expect(stop1 != null);
+    try std.testing.expect(std.mem.startsWith(u8, stop1.?, "T05"));
+    // The native address never entered the wasm breakpoint map.
+    try std.testing.expect(!gdb_server.breakpoints.contains(native_addr));
+    // While parked at the breakpoint its original byte is already restored.
+    try std.testing.expectEqual(orig_byte, code_ptr[0]);
+    try sendGdbPacket(client_fd, "c");
+    try std.testing.expectEqual(@as(u8, '+'), try recvByte(client_fd));
+    t1.join();
+    joined1 = true;
+    try std.testing.expect(worker1.completed.load(.acquire));
+    try std.testing.expect(!worker1.failed);
+    try std.testing.expectEqual(@as(i64, 37), worker1.result);
+    // The resume stepped over the restored instruction and re-armed the patch.
+    try std.testing.expectEqual(@as(u8, 0xCC), code_ptr[0]);
+
+    // Second hit: the breakpoint survived the first resume.
+    var worker2 = InvokeWorker{ .disp = &disp, .store = &store };
+    const t2 = try std.Thread.spawn(.{}, InvokeWorker.run, .{&worker2});
+    var joined2 = false;
+    defer if (!joined2) t2.join();
+    const stop2 = try recvGdbPacket(client_fd, &pkt_buf, false);
+    try std.testing.expect(std.mem.startsWith(u8, stop2, "T05"));
+    try sendGdbPacket(client_fd, "c");
+    try std.testing.expectEqual(@as(u8, '+'), try recvByte(client_fd));
+    t2.join();
+    joined2 = true;
+    try std.testing.expect(worker2.completed.load(.acquire));
+    try std.testing.expect(!worker2.failed);
+    try std.testing.expectEqual(@as(i64, 37), worker2.result);
+
+    // z0 restores the original byte; a later invocation runs without a stop.
+    const z0_rm = try std.fmt.bufPrint(&cmd_buf, "z0,{x},1", .{native_addr});
+    try sendGdbPacket(client_fd, z0_rm);
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    try std.testing.expectEqual(orig_byte, code_ptr[0]);
+
+    var worker3 = InvokeWorker{ .disp = &disp, .store = &store };
+    const t3 = try std.Thread.spawn(.{}, InvokeWorker.run, .{&worker3});
+    var joined3 = false;
+    defer if (!joined3) t3.join();
+    var spins: usize = 0;
+    while (!worker3.completed.load(.acquire) and spins < 500_000) : (spins += 1) {
+        std.Thread.yield() catch {};
+    }
+    try std.testing.expect(worker3.completed.load(.acquire));
+    t3.join();
+    joined3 = true;
+    try std.testing.expect(!worker3.failed);
+    try std.testing.expectEqual(@as(i64, 37), worker3.result);
+    setRecvTimeout(client_fd, 300);
+    try std.testing.expectError(error.RecvFailed, recvByte(client_fd));
+
+    try sendGdbPacket(client_fd, "D");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+}
+
+test "Native breakpoint retires when slab code is discarded and the address is reused (189)" {
+    if (builtin.cpu.arch != .x86_64 or builtin.os.tag == .freestanding or comptime builtin.single_threaded) return;
+    if (!zygos.jit.has_native_jit) return;
+    const allocator = std.testing.allocator;
+
+    var store = zygos.vm.Store.init(allocator);
+    defer store.deinit();
+    const gdb_server = try gdb.GdbState.start(allocator, &store, 0);
+
+    var jit_mem = try zygos.jit.JitMemory.alloc(allocator, 64);
+    jit_mem.protectAndFlush() catch |err| {
+        if (err == error.PermissionDenied or err == error.AccessDenied) {
+            jit_mem.deinit();
+            return;
+        }
+        return err;
+    };
+    if (jit_mem.interpreter_fallback) {
+        jit_mem.deinit();
+        return;
+    }
+    var disp = zygos.jit.JitDispatcher.init(allocator, jit_mem);
+    defer disp.deinit();
+
+    const code_a = [_]u8{ 0x55, 0x90, 0x90, 0xC3 };
+    const addr_a = try disp.slab_alloc.allocateCode(&code_a);
+    const addr_a_int = @intFromPtr(addr_a);
+    try gdb_server.installNativeBreakpoint(addr_a_int);
+    try std.testing.expectEqual(@as(u8, 0xCC), addr_a[0]);
+
+    // Discarding the slab's contents retires the patch without any write.
+    const reclaimed = disp.slab_alloc.sweepDeadCodeBytes(&.{});
+    try std.testing.expectEqual(@as(usize, code_a.len), reclaimed);
+    try std.testing.expect(!gdb_server.sw_patches.contains(addr_a_int));
+
+    // New code reuses the same address; its first byte differs from the
+    // byte the retired patch had saved.
+    const code_b = [_]u8{ 0x53, 0x90, 0x90, 0xC3 };
+    const addr_b = try disp.slab_alloc.allocateCode(&code_b);
+    try std.testing.expectEqual(addr_a_int, @intFromPtr(addr_b));
+    try std.testing.expectEqual(@as(u8, 0x53), addr_b[0]);
+
+    // Neither removal nor teardown may write the saved byte over code B.
+    try gdb_server.removeNativeBreakpoint(addr_a_int);
+    gdb_server.deinit();
+    store.gdb_state = null;
+    try std.testing.expectEqual(@as(u8, 0x53), addr_b[0]);
+}
+
+test "Native breakpoint retires when its code region is unregistered (189)" {
+    if (builtin.cpu.arch != .x86_64 or builtin.os.tag == .freestanding or comptime builtin.single_threaded) return;
+    if (!zygos.jit.has_native_jit) return;
+    const allocator = std.testing.allocator;
+
+    var store = zygos.vm.Store.init(allocator);
+    defer store.deinit();
+    const gdb_server = try gdb.GdbState.start(allocator, &store, 0);
+
+    var mem = try zygos.jit.JitMemory.alloc(allocator, 4096);
+    const code_a = [_]u8{ 0x55, 0x90, 0x90, 0xC3 };
+    _ = try mem.writeCode(&code_a);
+    try mem.protectAndFlush();
+    const base = @intFromPtr(mem.ptr);
+    try gdb_server.installNativeBreakpoint(base);
+    try std.testing.expectEqual(@as(u8, 0xCC), mem.ptr[0]);
+
+    // The same unregistration JitMemory.deinit performs retires the patch.
+    zygos.vm.traps.unregisterJitCodeRegion(@intFromPtr(mem.ptr));
+    try std.testing.expect(!gdb_server.sw_patches.contains(base));
+
+    // Simulate new code reusing the address, then tear the server down.
+    try mem.makeWritable();
+    mem.ptr[0] = 0x53;
+    gdb_server.deinit();
+    store.gdb_state = null;
+    try std.testing.expectEqual(@as(u8, 0x53), mem.ptr[0]);
+    mem.deinit();
+}

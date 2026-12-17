@@ -84,7 +84,44 @@ pub fn registerJitCodeRegion(base: usize, size: usize) void {
 }
 
 pub fn unregisterJitCodeRegion(base: usize) void {
+    if (jit_code_regions.sizeOf(base)) |size| notifyCodeRetired(base, size);
     jit_code_regions.unregister(base);
+}
+
+/// Invoked synchronously when a registered JIT code region leaves service,
+/// either by unregistration or by an in-place discard of its contents. The
+/// consumer must only drop bookkeeping for the range and never write into
+/// it: the range may already hold different code by the time any later
+/// cleanup runs.
+pub const CodeRetiredHookFn = *const fn (ctx: ?*anyopaque, base: usize, size: usize) void;
+
+var code_retired_hook_ctx: ?*anyopaque = null;
+var code_retired_hook_fn: ?CodeRetiredHookFn = null;
+var code_retired_hook_mutex: module_pkg.BlockingMutex = .{};
+
+pub fn setCodeRetiredHook(ctx: ?*anyopaque, hook_fn: ?CodeRetiredHookFn) void {
+    code_retired_hook_mutex.lock();
+    defer code_retired_hook_mutex.unlock();
+    code_retired_hook_ctx = ctx;
+    code_retired_hook_fn = hook_fn;
+}
+
+pub fn clearCodeRetiredHook(ctx: ?*anyopaque) void {
+    code_retired_hook_mutex.lock();
+    defer code_retired_hook_mutex.unlock();
+    if (code_retired_hook_ctx == ctx) {
+        code_retired_hook_ctx = null;
+        code_retired_hook_fn = null;
+    }
+}
+
+pub fn notifyCodeRetired(base: usize, size: usize) void {
+    if (size == 0) return;
+    code_retired_hook_mutex.lock();
+    const ctx = code_retired_hook_ctx;
+    const hook_fn = code_retired_hook_fn;
+    code_retired_hook_mutex.unlock();
+    if (hook_fn) |f| f(ctx, base, size);
 }
 
 pub fn isPcInCodeRegions(pc: usize) bool {
@@ -439,6 +476,49 @@ pub fn posixSignalHandler(sig_enum: std.posix.SIG, info: *const std.posix.siginf
                             gdb.handleHardwareException(interp, pc, trap_code, is_wp, trap_addr) catch {};
                         } else {
                             gdb.handleHardwareExceptionWithSiCode(interp, pc, trap_code, info.code, is_wp, trap_addr) catch {};
+                        }
+                        if (gdb.native_bp_state.stopped_patch) |patch_addr| {
+                            // The stop was a planted software breakpoint: its
+                            // original bytes are already restored, so resume
+                            // must re-execute them from the patch address
+                            // instead of skipping past the trap encoding.
+                            // Consume the marker here; while the thread was
+                            // parked it stayed set for the resume path.
+                            gdb.native_bp_state.stopped_patch = null;
+                            if (ctx_ptr) |raw_ctx| {
+                                if (comptime builtin.os.tag == .linux and builtin.cpu.arch == .x86_64) {
+                                    const LinuxUcontextX64 = extern struct {
+                                        flags: usize,
+                                        link: ?*anyopaque,
+                                        ss_sp: ?*anyopaque,
+                                        ss_flags: c_int,
+                                        ss_size: usize,
+                                        gregs: [23]u64,
+                                    };
+                                    const uc: *LinuxUcontextX64 = @ptrCast(@alignCast(@constCast(raw_ctx)));
+                                    uc.gregs[16] = @intCast(patch_addr);
+                                } else if (comptime builtin.os.tag == .linux and builtin.cpu.arch == .aarch64) {
+                                    const LinuxMcontextArm64 = extern struct {
+                                        fault_address: u64,
+                                        regs: [31]u64,
+                                        sp: u64,
+                                        pc: u64,
+                                        pstate: u64,
+                                        reserved: [256]u128 align(16),
+                                    };
+                                    const LinuxUcontextArm64 = extern struct {
+                                        uc_flags: usize,
+                                        uc_link: ?*anyopaque,
+                                        ss_sp: ?*anyopaque,
+                                        ss_flags: c_int,
+                                        ss_size: usize,
+                                        uc_sigmask: [16]u64,
+                                        mcontext: LinuxMcontextArm64 align(16),
+                                    };
+                                    const uc: *LinuxUcontextArm64 = @ptrCast(@alignCast(@constCast(raw_ctx)));
+                                    uc.mcontext.pc = patch_addr;
+                                }
+                            }
                         }
                         if (comptime builtin.os.tag == .linux and builtin.cpu.arch == .x86_64) {
                             if (ctx_ptr) |raw_ctx| {
