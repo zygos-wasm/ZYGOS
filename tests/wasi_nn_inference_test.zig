@@ -280,3 +280,171 @@ test "WASI-NN Preview 2 Bindings: wasi:nn/graph, tensor, inference End-to-End" {
     const p3: f32 = @bitCast(std.mem.readInt(u32, mem[140..144], .little));
     try std.testing.expect(p0 > 0.0 and p3 > p0);
 }
+
+test "WASI-NN: fused GEMM epilogue matches separate gemm + silu bit for bit" {
+    const allocator = std.testing.allocator;
+    const ops = wasi_nn_accel.MultidimensionalTensorOps;
+
+    // Shapes as (m, n, k): degenerate, the path's own derivation shapes,
+    // m > k, n below/at/above the vector block width of gemm, and k = 0.
+    const shapes = [_][3]usize{
+        .{ 1, 1, 1 },
+        .{ 2, 2, 3 },
+        .{ 4, 2, 2 },
+        .{ 5, 3, 2 },
+        .{ 3, 5, 4 },
+        .{ 2, 8, 3 },
+        .{ 2, 9, 7 },
+        .{ 1, 16, 16 },
+        .{ 7, 1, 5 },
+        .{ 1, 4, 1 },
+        .{ 2, 3, 0 },
+    };
+
+    var prng = std.Random.DefaultPrng.init(0x527);
+    const rand = prng.random();
+
+    for (shapes) |shape| {
+        const m = shape[0];
+        const n = shape[1];
+        const k = shape[2];
+
+        const a = try allocator.alloc(f32, m * k);
+        defer allocator.free(a);
+        const b = try allocator.alloc(f32, k * n);
+        defer allocator.free(b);
+        for (a) |*v| v.* = rand.float(f32) * 4.0 - 2.0;
+        for (b) |*v| v.* = rand.float(f32) * 4.0 - 2.0;
+
+        const bias = try allocator.alloc(f32, n);
+        defer allocator.free(bias);
+        for (bias) |*v| v.* = rand.float(f32) * 2.0 - 1.0;
+
+        for ([_]bool{ false, true }) |use_bias| {
+            const bias_arg: ?[]const f32 = if (use_bias) bias else null;
+
+            const ref = try allocator.alloc(f32, m * n);
+            defer allocator.free(ref);
+            ops.gemm(m, n, k, a, b, ref, bias_arg);
+            ops.silu(ref);
+
+            const got = try allocator.alloc(f32, m * n);
+            defer allocator.free(got);
+            for (got) |*v| v.* = 999.0;
+            ops.fuseGemm(m, n, k, a, b, bias_arg, .silu, got);
+
+            // Bit-exact: the fused kernel accumulates in the same order
+            // gemm does (bias first, then ascending k), so every element
+            // must be identical, and no sentinel may survive.
+            for (ref, got) |r, g| {
+                try std.testing.expectEqual(@as(u32, @bitCast(r)), @as(u32, @bitCast(g)));
+            }
+        }
+    }
+}
+
+test "WASI-NN: fused GEMM epilogue none and relu activations" {
+    const allocator = std.testing.allocator;
+    const ops = wasi_nn_accel.MultidimensionalTensorOps;
+
+    const m: usize = 3;
+    const n: usize = 4;
+    const k: usize = 5;
+
+    var prng = std.Random.DefaultPrng.init(0x9e37);
+    const rand = prng.random();
+
+    const a = try allocator.alloc(f32, m * k);
+    defer allocator.free(a);
+    const b = try allocator.alloc(f32, k * n);
+    defer allocator.free(b);
+    for (a) |*v| v.* = rand.float(f32) * 4.0 - 2.0;
+    for (b) |*v| v.* = rand.float(f32) * 4.0 - 2.0;
+    const bias = try allocator.alloc(f32, n);
+    defer allocator.free(bias);
+    for (bias) |*v| v.* = rand.float(f32) * 2.0 - 1.0;
+
+    // .none must reproduce gemm alone, bit for bit.
+    const ref_none = try allocator.alloc(f32, m * n);
+    defer allocator.free(ref_none);
+    ops.gemm(m, n, k, a, b, ref_none, bias);
+    const got_none = try allocator.alloc(f32, m * n);
+    defer allocator.free(got_none);
+    ops.fuseGemm(m, n, k, a, b, bias, .none, got_none);
+    for (ref_none, got_none) |r, g| {
+        try std.testing.expectEqual(@as(u32, @bitCast(r)), @as(u32, @bitCast(g)));
+    }
+
+    // .relu must reproduce gemm followed by the relu epilogue
+    // (v > 0 ? v : 0, the same form the elementwise fusor applies).
+    const ref_relu = try allocator.alloc(f32, m * n);
+    defer allocator.free(ref_relu);
+    ops.gemm(m, n, k, a, b, ref_relu, bias);
+    for (ref_relu) |*v| v.* = if (v.* > 0) v.* else 0;
+    const got_relu = try allocator.alloc(f32, m * n);
+    defer allocator.free(got_relu);
+    ops.fuseGemm(m, n, k, a, b, bias, .relu, got_relu);
+    for (ref_relu, got_relu) |r, g| {
+        try std.testing.expectEqual(@as(u32, @bitCast(r)), @as(u32, @bitCast(g)));
+    }
+}
+
+test "WASI-NN: fused GEMM buffer guard is a silent no-op like gemm" {
+    const ops = wasi_nn_accel.MultidimensionalTensorOps;
+
+    var out = [_]f32{ 999.0, 999.0, 999.0, 999.0 };
+    const short_a = [_]f32{1.0};
+    const b = [_]f32{ 1.0, 0.0, 0.0, 1.0 };
+
+    const before = ops.fused_gemm_dispatches.load(.monotonic);
+    // a too short for m * k = 4 elements.
+    ops.fuseGemm(2, 2, 2, &short_a, &b, null, .silu, &out);
+    // m == 0 is rejected by the shared buffer validation.
+    ops.fuseGemm(0, 2, 2, &short_a, &b, null, .silu, &out);
+    try std.testing.expectEqual(before, ops.fused_gemm_dispatches.load(.monotonic));
+    for (out) |v| try std.testing.expectEqual(@as(f32, 999.0), v);
+}
+
+test "WASI-NN: engine compute dispatches the fused GEMM + SiLU kernel" {
+    const allocator = std.testing.allocator;
+    const ops = wasi_nn_accel.MultidimensionalTensorOps;
+    var nn = zygos.wasi.WasiNnEngine.init(allocator);
+    defer nn.deinit();
+
+    // Weights are a 3x2 matrix; with dimensions {2, 3} the engine derives
+    // m = 2, k = 3, n = 2, so compute is SiLU(input * weights).
+    const weights = [_]f32{ 0.5, -1.0, 1.5, 0.25, -0.75, 2.0 };
+    var model_bytes: [24]u8 = undefined;
+    for (weights, 0..) |w, i| {
+        std.mem.writeInt(u32, model_bytes[i * 4 ..][0..4], @bitCast(w), .little);
+    }
+    const graph_id = try nn.load(&model_bytes, .onnx, .cpu);
+    const ctx_id = try nn.initExecutionContext(graph_id);
+
+    const input = [_]f32{ 1.0, -2.0, 0.5, 3.0, -0.25, 1.25 };
+    var in_bytes: [24]u8 = undefined;
+    for (input, 0..) |v, i| {
+        std.mem.writeInt(u32, in_bytes[i * 4 ..][0..4], @bitCast(v), .little);
+    }
+    const dims = [_]u32{ 2, 3 };
+    try nn.setInput(ctx_id, 0, &dims, .f32, &in_bytes);
+
+    // The .cpu target makes the accelerated dispatch decline
+    // unconditionally, so this compute must take the fused CPU kernel
+    // exactly once for the single input tensor.
+    const before = ops.fused_gemm_dispatches.load(.monotonic);
+    const task_id = try nn.submitComputeAsync(ctx_id);
+    try nn.awaitComputeTask(task_id);
+    try std.testing.expectEqual(before + 1, ops.fused_gemm_dispatches.load(.monotonic));
+
+    var ref: [4]f32 = undefined;
+    ops.gemm(2, 2, 3, &input, &weights, &ref, null);
+    ops.silu(&ref);
+
+    var out_bytes: [16]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 16), try nn.getOutput(ctx_id, 0, &out_bytes));
+    for (ref, 0..) |r, i| {
+        const got: f32 = @bitCast(std.mem.readInt(u32, out_bytes[i * 4 ..][0..4], .little));
+        try std.testing.expectEqual(@as(u32, @bitCast(r)), @as(u32, @bitCast(got)));
+    }
+}

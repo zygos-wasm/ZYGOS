@@ -508,6 +508,59 @@ pub const MultidimensionalTensorOps = struct {
         }
     }
 
+    /// Epilogue activation applied by `fuseGemm` to each reduced element.
+    pub const Activation = enum {
+        none,
+        silu,
+        relu,
+    };
+
+    /// Number of times `fuseGemm` passed buffer validation and executed.
+    /// Read by tests to prove the fused path ran; a call rejected by the
+    /// shared buffer validation does not count, matching `gemm`, which
+    /// also returns without writing in that case.
+    pub var fused_gemm_dispatches: std.atomic.Value(u64) = .init(0);
+
+    /// Fused GEMM + epilogue: out = act(A * B + bias) in a single pass.
+    ///
+    /// Each output element is reduced over k and the activation is
+    /// applied to the accumulator before the store, so the pre-activation
+    /// matrix is never materialized. The accumulator starts from the bias
+    /// element (or zero) and adds products in ascending k order, the same
+    /// order `gemm` uses on its scalar path, so results there match
+    /// `gemm` followed by the matching in-place activation bit for bit.
+    /// Unlike `gemm`, this kernel never takes the AMX tiled path.
+    pub fn fuseGemm(
+        m: usize,
+        n: usize,
+        k: usize,
+        a: []align(1) const f32,
+        b: []align(1) const f32,
+        bias: ?[]align(1) const f32,
+        activation: Activation,
+        out: []align(1) f32,
+    ) void {
+        if (!IntelAmxEngine.gemmBuffersValid(m, n, k, a, b, out, bias)) return;
+        _ = fused_gemm_dispatches.fetchAdd(1, .monotonic);
+
+        var i: usize = 0;
+        while (i < m) : (i += 1) {
+            var j: usize = 0;
+            while (j < n) : (j += 1) {
+                var acc: f32 = if (bias) |bs| bs[j] else 0.0;
+                var p: usize = 0;
+                while (p < k) : (p += 1) {
+                    acc += a[i * k + p] * b[p * n + j];
+                }
+                out[i * n + j] = switch (activation) {
+                    .none => acc,
+                    .silu => acc * (1.0 / (1.0 + std.math.exp(-acc))),
+                    .relu => if (acc > 0) acc else 0,
+                };
+            }
+        }
+    }
+
     /// Softmax activation across the last dimension
     pub fn softmax(data: []align(1) f32, rows: usize, cols: usize) void {
         if (rows == 0 or cols == 0) return;

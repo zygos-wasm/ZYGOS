@@ -565,8 +565,7 @@ pub const WasiNnEngine = struct {
                     if (acc == .cuda_ptx or acc == .vulkan_gpu) _ = self.hw_gpu_dispatches.fetchAdd(1, .release);
                     return;
                 }
-                wasi_nn_accel.MultidimensionalTensorOps.gemm(@intCast(m), @intCast(n), @intCast(k), in_floats[0..mk], weight_floats[0..kn], out_floats[0..mn], null);
-                wasi_nn_accel.MultidimensionalTensorOps.silu(out_floats[0..mn]);
+                wasi_nn_accel.MultidimensionalTensorOps.fuseGemm(@intCast(m), @intCast(n), @intCast(k), in_floats[0..mk], weight_floats[0..kn], null, .silu, out_floats[0..mn]);
                 return;
             }
         }
