@@ -525,6 +525,13 @@ pub fn build(b: *std.Build) void {
         const run_x86_win_wow64 = b.addSystemCommand(&.{ "pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools/wow64_x86_windows_test.ps1" });
         x86_win_wow64_step.dependOn(&run_x86_win_wow64.step);
 
+        const riscv32_linux_qemu_step = b.step("riscv32-linux-qemu-test", "Run targeted riscv32-linux-musl pure-interpreter futex_time64, spec, and unit tests under qemu-riscv32");
+        const run_riscv32_linux_qemu = if (is_windows)
+            b.addSystemCommand(&.{ "wsl", "bash", "tools/qemu_riscv32_linux_test.sh" })
+        else
+            b.addSystemCommand(&.{ "bash", "tools/qemu_riscv32_linux_test.sh" });
+        riscv32_linux_qemu_step.dependOn(&run_riscv32_linux_qemu.step);
+
         // ARM Cortex-M3 Bare-Metal Ring-0 Verification Firmware (QEMU mps2-an385)
         const cortex_m3_target = b.resolveTargetQuery(.{
             .cpu_arch = .thumb,

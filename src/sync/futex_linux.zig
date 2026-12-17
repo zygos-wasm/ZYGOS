@@ -93,11 +93,27 @@ test "futex_linux timespec64 layout, relative timeout ETIMEDOUT, and cross-threa
     const err = std.os.linux.errno(rc);
     try std.testing.expectEqual(std.os.linux.E.TIMEDOUT, err);
 
-    // 2. Mismatched expected value must return EAGAIN immediately.
+    // 2. Absolute timeout via FUTEX_WAIT_BITSET must return ETIMEDOUT (proving timespec64 ABI on bitset path).
+    var now_ts: std.c.timespec = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), std.c.clock_gettime(std.posix.CLOCK.MONOTONIC, &now_ts));
+    const deadline_ns: i128 = @as(i128, @intCast(now_ts.sec)) * 1_000_000_000 +
+        @as(i128, @intCast(now_ts.nsec)) + 5_000_000;
+    const rc_bitset = waitBitset(
+        &word.raw,
+        0,
+        .{
+            .sec = @intCast(@divTrunc(deadline_ns, 1_000_000_000)),
+            .nsec = @intCast(@rem(deadline_ns, 1_000_000_000)),
+        },
+        FUTEX_BITSET_MATCH_ANY,
+    );
+    try std.testing.expectEqual(std.os.linux.E.TIMEDOUT, std.os.linux.errno(rc_bitset));
+
+    // 3. Mismatched expected value must return EAGAIN immediately.
     const rc_again = wait(&word.raw, 99, null);
     try std.testing.expectEqual(std.os.linux.E.AGAIN, std.os.linux.errno(rc_again));
 
-    // 3. Cross-thread wait + wake must unblock cleanly.
+    // 4. Cross-thread wait + wake must unblock cleanly.
     const Ctx = struct {
         flag: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
         woke: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
