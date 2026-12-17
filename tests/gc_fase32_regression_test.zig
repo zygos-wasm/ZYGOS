@@ -309,13 +309,12 @@ test "GCF32 - safepoint poll: a collection completes while an optimized loop spi
     // entry point in this Zig version).
     const WatchClock = struct {
         extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
-        const Timespec = extern struct { tv_sec: isize, tv_nsec: isize };
-        extern "c" fn clock_gettime(clk_id: c_int, tp: *Timespec) c_int;
         fn nowMs() u64 {
             if (comptime @import("builtin").os.tag == .windows) return GetTickCount64();
-            var ts: Timespec = undefined;
-            if (clock_gettime(1, &ts) == 0) {
-                return @intCast(ts.tv_sec * 1000 + @divTrunc(ts.tv_nsec, 1000000));
+            var ts: std.c.timespec = undefined;
+            if (std.c.clock_gettime(std.posix.CLOCK.MONOTONIC, &ts) == 0) {
+                const ns: i128 = @as(i128, @intCast(ts.sec)) * 1_000_000_000 + @as(i128, @intCast(ts.nsec));
+                return if (ns > 0) @intCast(@divTrunc(ns, 1_000_000)) else 0;
             }
             return 0;
         }

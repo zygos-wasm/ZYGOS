@@ -196,3 +196,85 @@ test "Fuel vs Epoch Benchmark: overhead sanity check" {
         try instance.invokeFunctionIdx(0, &.{iters}, &results_buf);
     }
 }
+
+test "Darwin monotonic clock uses std.posix.CLOCK.MONOTONIC (never Linux literal 1)" {
+    const builtin = @import("builtin");
+    // Validate the Zig stdlib CLOCK.MONOTONIC constant on POSIX targets and ensure
+    // a monotonic reading succeeds without overflow or uninitialized timespec reads.
+    if (comptime builtin.os.tag != .windows and !builtin.cpu.arch.isWasm() and builtin.os.tag != .freestanding) {
+        if (comptime builtin.os.tag == .macos) {
+            try std.testing.expectEqual(@as(c_int, 6), @backingInt(std.posix.CLOCK.MONOTONIC));
+        }
+        var ts1: std.c.timespec = undefined;
+        var ts2: std.c.timespec = undefined;
+        try std.testing.expectEqual(@as(c_int, 0), std.c.clock_gettime(std.posix.CLOCK.MONOTONIC, &ts1));
+        try std.testing.expectEqual(@as(c_int, 0), std.c.clock_gettime(std.posix.CLOCK.MONOTONIC, &ts2));
+        const ns1: i128 = @as(i128, @intCast(ts1.sec)) * 1_000_000_000 + @as(i128, @intCast(ts1.nsec));
+        const ns2: i128 = @as(i128, @intCast(ts2.sec)) * 1_000_000_000 + @as(i128, @intCast(ts2.nsec));
+        try std.testing.expect(ns1 > 0);
+        try std.testing.expect(ns2 >= ns1);
+    }
+    // Verify none of the 6 previously defective test files hardcode Linux clock_gettime(1, ...).
+    const test_files = [_][]const u8{
+        @embedFile("benchmark.zig"),
+        @embedFile("edge_server_stress_bench.zig"),
+        @embedFile("gc_fase32_regression_test.zig"),
+        @embedFile("heavy_cloud_disadvantage_bench.zig"),
+        @embedFile("unbiased_realworld_disadvantage_bench.zig"),
+        @embedFile("zkwasm_stark_test.zig"),
+    };
+    for (test_files) |src| {
+        try std.testing.expect(std.mem.indexOf(u8, src, "clock_gettime(1,") == null);
+        try std.testing.expect(std.mem.indexOf(u8, src, "std.posix.CLOCK.MONOTONIC") != null);
+    }
+}
+
+test "Z3 native loader includes Darwin .dylib search candidates" {
+    if (comptime !zygos.has_native_jit) return error.SkipZigTest;
+    const Z3NativeApi = zygos.jit.formal_verifier_z3.Z3NativeApi;
+
+    const macos_cands = Z3NativeApi.libraryCandidates(.macos);
+    var has_dylib = false;
+    var has_homebrew_dylib = false;
+    for (macos_cands) |cand| {
+        const s = std.mem.span(cand);
+        try std.testing.expect(std.mem.indexOf(u8, s, ".so") == null);
+        try std.testing.expect(std.mem.indexOf(u8, s, ".dll") == null);
+        if (std.mem.eql(u8, s, "libz3.dylib")) has_dylib = true;
+        if (std.mem.eql(u8, s, "/opt/homebrew/lib/libz3.dylib")) has_homebrew_dylib = true;
+    }
+    try std.testing.expect(has_dylib);
+    try std.testing.expect(has_homebrew_dylib);
+
+    const win_cands = Z3NativeApi.libraryCandidates(.windows);
+    try std.testing.expect(win_cands.len >= 1);
+    try std.testing.expectEqualStrings("libz3.dll", std.mem.span(win_cands[0]));
+
+    const linux_cands = Z3NativeApi.libraryCandidates(.linux);
+    try std.testing.expect(linux_cands.len >= 1);
+    try std.testing.expectEqualStrings("libz3.so.4", std.mem.span(linux_cands[0]));
+}
+
+test "EpochManager OOB signal uses pthread_kill on Darwin and tracks active pthread handle" {
+    const builtin = @import("builtin");
+    const epoch = vm.epoch;
+
+    try std.testing.expectEqual(epoch.OobSignalMechanism.darwin_pthread_kill, epoch.oobSignalMechanism(.macos));
+    try std.testing.expectEqual(epoch.OobSignalMechanism.linux_tgkill, epoch.oobSignalMechanism(.linux));
+    try std.testing.expectEqual(epoch.OobSignalMechanism.windows_apc_iocp, epoch.oobSignalMechanism(.windows));
+
+    var store = vm.Store.init(std.testing.allocator);
+    defer store.deinit();
+    try std.testing.expectEqual(@as(usize, 0), store.active_pthread_handle.load(.acquire));
+
+    const prev_tid = store.setActiveThreadId(std.Thread.getCurrentId());
+    if (comptime builtin.os.tag != .windows and !builtin.cpu.arch.isWasm() and builtin.os.tag != .freestanding and builtin.link_libc) {
+        const handle = store.active_pthread_handle.load(.acquire);
+        try std.testing.expect(handle != 0);
+        try std.testing.expectEqual(epoch.currentPthreadHandleRaw(), handle);
+        zygos.traps.initTraps();
+        try std.testing.expectEqual(@as(c_int, 0), epoch.signalPthreadUsr1(handle));
+    }
+    _ = store.setActiveThreadId(prev_tid);
+    try std.testing.expectEqual(@as(usize, 0), store.active_pthread_handle.load(.acquire));
+}

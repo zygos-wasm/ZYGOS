@@ -15,16 +15,10 @@ fn getTimestampNs() u64 {
         if (freq == 0) return 0;
         return @intCast(@divTrunc(@as(i128, ticks) * 1_000_000_000, freq));
     } else {
-        const c = struct {
-            const Timespec = extern struct {
-                sec: isize,
-                nsec: isize,
-            };
-            pub extern "c" fn clock_gettime(clk_id: c_int, tp: *Timespec) c_int;
-        };
-        var ts: c.Timespec = undefined;
-        _ = c.clock_gettime(1, &ts); // CLOCK_MONOTONIC = 1
-        return @intCast(@as(i64, @intCast(ts.sec)) * 1_000_000_000 + @as(i64, @intCast(ts.nsec)));
+        var ts: std.c.timespec = undefined;
+        if (std.c.clock_gettime(std.posix.CLOCK.MONOTONIC, &ts) != 0) return 0;
+        const ns: i128 = @as(i128, @intCast(ts.sec)) * 1_000_000_000 + @as(i128, @intCast(ts.nsec));
+        return if (ns > 0) @intCast(ns) else 0;
     }
 }
 

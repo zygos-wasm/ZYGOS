@@ -248,6 +248,7 @@ pub const Store = struct {
     next_epoch_store: ?*Store = null,
     prev_epoch_store: ?*Store = null,
     active_thread_tid: std.atomic.Value(usize) = std.atomic.Value(usize).init(NO_ACTIVE_THREAD),
+    active_pthread_handle: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
     epoch_manager: ?*anyopaque = null,
     osr_callback: ?*const fn (*Store, *Interpreter, usize) bool = null,
     pgo_branch_callback: ?*const fn (*Store, u32, u32, bool) void = null,
@@ -486,6 +487,7 @@ pub const Store = struct {
         else
             NO_ACTIVE_THREAD;
         self.active_thread_tid.store(new_raw, .release);
+        self.active_pthread_handle.store(if (tid != null) @import("../epoch.zig").currentPthreadHandleRaw() else 0, .release);
         return if (prev_raw == NO_ACTIVE_THREAD) null else (if (comptime @typeInfo(std.Thread.Id) == .int) @as(std.Thread.Id, @intCast(prev_raw)) else {});
     }
 

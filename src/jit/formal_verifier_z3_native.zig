@@ -164,14 +164,43 @@ pub const Z3NativeApi = struct {
                 .Z3_eval_smtlib2_string = &S.Z3_eval_smtlib2_string,
             };
         }
-        const h: *anyopaque = if (comptime builtin.os.tag == .windows)
-            LoadLibraryA("libz3.dll") orelse LoadLibraryA("z3_win\\z3-4.13.0-x64-win\\bin\\libz3.dll") orelse return null
-        else
-            dlopen("libz3.so.4", 1) orelse dlopen("libz3.so", 1) orelse dlopen("/usr/lib/x86_64-linux-gnu/libz3.so.4", 1) orelse dlopen("/usr/local/lib/libz3.so.4", 1) orelse dlopen("/usr/local/lib/libz3.so", 1) orelse return null;
+        const h: *anyopaque = blk: {
+            for (libraryCandidates(builtin.os.tag)) |candidate| {
+                const loaded = if (comptime builtin.os.tag == .windows)
+                    LoadLibraryA(candidate)
+                else
+                    dlopen(candidate, 1);
+                if (loaded) |ptr| break :blk ptr;
+            }
+            return null;
+        };
 
         return populateApi(h) orelse {
             closeLibHandle(h);
             return null;
+        };
+    }
+
+    /// Returns dynamic library search candidates for libz3 on the target OS.
+    pub fn libraryCandidates(os_tag: std.Target.Os.Tag) []const [*:0]const u8 {
+        return switch (os_tag) {
+            .windows => &.{
+                "libz3.dll",
+                "z3_win\\z3-4.13.0-x64-win\\bin\\libz3.dll",
+            },
+            .macos => &.{
+                "libz3.dylib",
+                "libz3.4.dylib",
+                "/opt/homebrew/lib/libz3.dylib",
+                "/usr/local/lib/libz3.dylib",
+            },
+            else => &.{
+                "libz3.so.4",
+                "libz3.so",
+                "/usr/lib/x86_64-linux-gnu/libz3.so.4",
+                "/usr/local/lib/libz3.so.4",
+                "/usr/local/lib/libz3.so",
+            },
         };
     }
 

@@ -20,6 +20,41 @@ fn apcStub(dwParam: usize) callconv(.winapi) void {
     _ = dwParam;
 }
 
+pub const OobSignalMechanism = enum {
+    windows_apc_iocp,
+    linux_tgkill,
+    darwin_pthread_kill,
+    posix_pthread_kill,
+};
+
+pub fn oobSignalMechanism(os_tag: std.Target.Os.Tag) OobSignalMechanism {
+    return switch (os_tag) {
+        .windows => .windows_apc_iocp,
+        .linux => .linux_tgkill,
+        .macos => .darwin_pthread_kill,
+        else => .posix_pthread_kill,
+    };
+}
+
+/// Returns the calling thread's opaque pthread_t as a raw usize on POSIX+libc targets.
+pub fn currentPthreadHandleRaw() usize {
+    if (comptime builtin.os.tag != .windows and !builtin.cpu.arch.isWasm() and builtin.os.tag != .freestanding and builtin.link_libc) {
+        return @intFromPtr(std.c.pthread_self());
+    }
+    return 0;
+}
+
+/// Delivers SIGUSR1 to a thread identified by its raw pthread_t handle.
+/// Returns 0 on success, -1 if unavailable on this target or handle is null.
+pub fn signalPthreadUsr1(raw_handle: usize) c_int {
+    if (raw_handle == 0) return -1;
+    if (comptime builtin.os.tag != .windows and !builtin.cpu.arch.isWasm() and builtin.os.tag != .freestanding and builtin.link_libc) {
+        const target: std.c.pthread_t = @ptrFromInt(raw_handle);
+        return std.c.pthread_kill(target, std.posix.SIG.USR1);
+    }
+    return -1;
+}
+
 /// Global Epoch Manager.
 /// Maintains a background thread that periodically increments an atomic counter.
 /// Supports out-of-band interruption for threads blocked in WASI calls.
@@ -193,11 +228,9 @@ pub const EpochManager = struct {
             const sig: usize = @intCast(@backingInt(std.posix.SIG.USR1));
             _ = std.os.linux.syscall3(.tgkill, pid, @as(usize, @intCast(tid)), sig);
         } else {
-            // POSIX generic fallback
-            const c = struct {
-                pub extern "c" fn kill(pid: std.posix.pid_t, sig: c_int) c_int;
-            };
-            _ = c.kill(@as(std.posix.pid_t, @intCast(tid)), @intCast(@backingInt(std.posix.SIG.USR1)));
+            // Darwin and other POSIX targets: deliver SIGUSR1 to the active thread via pthread_kill.
+            // Passing a thread ID to kill(2) targets a process PID, not a thread.
+            _ = signalPthreadUsr1(s.active_pthread_handle.load(.acquire));
         }
     }
 
