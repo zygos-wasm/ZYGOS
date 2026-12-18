@@ -987,6 +987,16 @@ test "Phase23 JIT: valid epoch allows normal JIT invocation" {
 
 test "Phase23 JIT: Fast-Path FFI (Direct-Register Trampoline)" {
     if (comptime !zygos.has_native_jit) return error.SkipZigTest;
+    // The direct-register host trampoline is x86_64-only by design:
+    // its generator emits x86_64 machine code (Win64/SysV) and yields
+    // no trampoline on other targets, the host stubs refuse off
+    // x86_64 as well, and the generic plain-C route refuses the call
+    // by name rather than calling with the wrong convention. The
+    // typed switch that could serve this signature from compiled code
+    // is reachable only through the x86_64 call lowering. The ceiling
+    // lifts when a non-x86_64 trampoline lands; until then this fast
+    // path is x86_64 coverage.
+    if (comptime builtin.cpu.arch != .x86_64) return error.SkipZigTest;
     const allocator = std.testing.allocator;
 
     const bytecode = &[_]u8{
