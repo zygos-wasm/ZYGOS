@@ -13,17 +13,37 @@ const zygos = @import("zygos");
 // and the function is invoked on a worker thread once the client has
 // planted a native patch.
 //
+// The host invokes once per round, in phase order, each round armed by
+// the point class its phase plants: a software patch (func 0), a
+// hardware execution point (func 0 again), a data watchpoint (the
+// writer, func 1), and a software patch again (func 0). Each round
+// reports whether a debugger stop was served while its invocation ran:
+// the script reads that host-side measurement for the phases whose
+// stop mechanism is platform-dependent.
+//
 // Protocol with the driving script, on stdout:
-//   ZYGOS-GDB-E2E READY port=<p> code_addr=0x<a> guest_addr=0x<g> orig_byte=0x<bb>
-//   ZYGOS-GDB-E2E RESULT phase=2 value=37
+//   ZYGOS-GDB-E2E READY port=<p> code_addr=0x<a> guest_addr=0x<g> guest_off=0x<o> orig_byte=0x<bb> os=<tag>
+//   ZYGOS-GDB-E2E RESULT phase=<n> value=<v> stop=<served|absent>   (n = 2..5)
 //   ZYGOS-GDB-E2E FAIL phase=<n> reason=<name>   (exit code 3)
-// The host exits 0 after the invocation completes and the session is
-// closed (client detach/quit, stdin EOF, or a bounded grace period).
+// The host exits 0 after the last invocation completes and the session
+// is closed (client detach/quit, stdin EOF, or a bounded grace period).
 
 const watchdog_ms: i64 = 120_000;
 const grace_ms: i64 = 30_000;
 const poll_ms: u32 = 10;
 const settle_ms: u32 = 300;
+
+// The argument the watchpoint round makes the writer store at the
+// guest address: distinct from the validation probe's word, so the
+// client's old/new value report separates the two writes.
+const watch_value: i64 = 0x55667788;
+
+// The writer's store offset inside the fixture's linear memory. The
+// READY line publishes it next to the host address of the same word:
+// the two name the two address models the server's memory and
+// watchpoint routes speak (host addresses for code and debug
+// registers, memory offsets for the interpreter's own checks).
+const writer_offset: u64 = 0x40;
 
 var io_handle: std.Io = undefined;
 var out_buf: [4096]u8 = undefined;
@@ -81,9 +101,53 @@ fn plantedPatchCount(server: *zygos.gdb.GdbState) usize {
     return server.sw_patches.count();
 }
 
+// A hardware execution point is armed at the fixture entry when one of
+// the four debug slots holds that address with its enable bits set and
+// its type field selecting execution (src/gdb/registers.zig DR7
+// layout). Watchpoint slots share the register file, so the address
+// and the type field both have to match.
+fn hwExecPointArmed(server: *zygos.gdb.GdbState, code_addr: u64) bool {
+    server.mutex.lock();
+    defer server.mutex.unlock();
+    const regs = &server.hw_regs;
+    const addrs = [_]u64{ regs.dr0, regs.dr1, regs.dr2, regs.dr3 };
+    for (addrs, 0..) |addr, slot| {
+        if (addr != code_addr) continue;
+        const enable: u64 = (regs.dr7 >> @intCast(2 * slot)) & 0b11;
+        if (enable == 0) continue;
+        const rw: u64 = (regs.dr7 >> @intCast(16 + 4 * slot)) & 0b1111;
+        if (rw == 0) return true;
+    }
+    return false;
+}
+
+const PlantKind = enum { sw_patch, hw_exec, watchpoint };
+
+// Wait until the client plants the point class the round is armed by.
+// Returns false when the driver went away first (stdin closed): the
+// session is already lost on the script side, and the host leaves
+// quietly instead of stamping a failure over it.
+fn waitForPlant(server: *zygos.gdb.GdbState, kind: PlantKind, code_addr: u64, phase: u32) bool {
+    const deadline = nowMs() + watchdog_ms;
+    while (true) {
+        const planted = switch (kind) {
+            .sw_patch => plantedPatchCount(server) > 0,
+            .hw_exec => hwExecPointArmed(server, code_addr),
+            .watchpoint => server.wp_count.load(.acquire) > 0,
+        };
+        if (planted) return true;
+        if (stdinClosed()) return false;
+        if (nowMs() > deadline) fail(phase, "no-plant-before-watchdog");
+        sleepMs(poll_ms);
+    }
+}
+
 const InvokeWorker = struct {
     disp: *zygos.jit.JitDispatcher,
     store: *zygos.vm.Store,
+    func_idx: u32 = 0,
+    args_buf: [2]i64 = .{ 0, 0 },
+    arg_len: usize = 0,
     result: i64 = 0,
     failed: bool = false,
     completed: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
@@ -91,7 +155,7 @@ const InvokeWorker = struct {
     fn run(self: *@This()) void {
         zygos.vm.setActiveStore(self.store);
         defer zygos.vm.setActiveStore(null);
-        if (self.disp.invoke(self.store, 0, &.{ 5, 2 })) |res| {
+        if (self.disp.invoke(self.store, self.func_idx, self.args_buf[0..self.arg_len])) |res| {
             self.result = res;
         } else |_| {
             self.failed = true;
@@ -99,6 +163,50 @@ const InvokeWorker = struct {
         self.completed.store(true, .release);
     }
 };
+
+const RoundOutcome = struct { value: i64, stop_served: bool };
+
+// Invoke once for a round and report the outcome. A stop is served
+// when the server parks the worker in a debugger stop at any point
+// during the invocation; the flag is sampled on the poll loop, and a
+// client-held stop lasts orders of magnitude longer than the poll.
+fn runRound(
+    server: *zygos.gdb.GdbState,
+    disp: *zygos.jit.JitDispatcher,
+    store: *zygos.vm.Store,
+    phase: u32,
+    func_idx: u32,
+    args: []const i64,
+) RoundOutcome {
+    // Settle before invoking: the server reports a trap stop on the
+    // socket the moment it fires, and a real client that has not sent
+    // its resume yet discards a stop packet that arrives in place of
+    // an ack (observed with gdb's thread-set packet between the plant
+    // and the resume). The scripted in-process client never
+    // interleaves a packet there, so the suite cannot see this race.
+    // The settle window lets the client's resume land first.
+    sleepMs(settle_ms);
+    var worker = InvokeWorker{ .disp = disp, .store = store, .func_idx = func_idx };
+    for (args, 0..) |a, i| worker.args_buf[i] = a;
+    worker.arg_len = args.len;
+    const t = std.Thread.spawn(.{}, InvokeWorker.run, .{&worker}) catch fail(phase, "worker-spawn-failed");
+    var stop_served = false;
+    const done_deadline = nowMs() + watchdog_ms;
+    while (!worker.completed.load(.acquire)) {
+        if (server.interp_paused.load(.acquire)) stop_served = true;
+        if (nowMs() > done_deadline) fail(phase, "invocation-incomplete-at-watchdog");
+        sleepMs(poll_ms);
+    }
+    t.join();
+    if (worker.failed) fail(phase, "invocation-failed");
+    return .{ .value = worker.result, .stop_served = stop_served };
+}
+
+fn reportResult(phase: u32, outcome: RoundOutcome) void {
+    say("ZYGOS-GDB-E2E RESULT phase={d} value={d} stop={s}", .{
+        phase, outcome.value, if (outcome.stop_served) "served" else "absent",
+    });
+}
 
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
@@ -167,7 +275,7 @@ pub fn main(init: std.process.Init) !void {
     const code_ptr: [*]const u8 = @ptrFromInt(native_addr);
     const orig_byte = code_ptr[0];
     const mem_base = store.mems.items[inst.mem_addrs[0]].data.ptr;
-    const guest_addr: u64 = @intFromPtr(mem_base) + 0x40;
+    const guest_addr: u64 = @intFromPtr(mem_base) + writer_offset;
 
     // Validate the writer fixture once, below the compile thresholds,
     // so func 1 stays interpreted and func 0 remains the only compiled
@@ -186,37 +294,37 @@ pub fn main(init: std.process.Init) !void {
 
     zygos.traps.initTraps();
 
-    say("ZYGOS-GDB-E2E READY port={d} code_addr=0x{x} guest_addr=0x{x} orig_byte=0x{x:0>2}", .{
-        gdb_server.port, native_addr, guest_addr, orig_byte,
+    say("ZYGOS-GDB-E2E READY port={d} code_addr=0x{x} guest_addr=0x{x} guest_off=0x{x} orig_byte=0x{x:0>2} os={s}", .{
+        gdb_server.port, native_addr, guest_addr, writer_offset, orig_byte, @tagName(builtin.os.tag),
     });
 
-    // Wait for the client to plant a native patch, then invoke once.
-    const plant_deadline = nowMs() + watchdog_ms;
-    while (plantedPatchCount(gdb_server) == 0) {
-        if (stdinClosed()) return; // driver left before planting; nothing to prove or report
-        if (nowMs() > plant_deadline) fail(1, "no-plant-before-watchdog");
-        sleepMs(poll_ms);
-    }
-    // Settle before invoking: the server reports a trap stop on the
-    // socket the moment it fires, and a real client that has not sent
-    // its resume yet discards a stop packet that arrives in place of
-    // an ack (observed with gdb's thread-set packet between the plant
-    // and the resume). The scripted in-process client never
-    // interleaves a packet there, so the suite cannot see this race.
-    // The settle window lets the client's resume land first.
-    sleepMs(settle_ms);
+    // Round of phases 1-2: the client plants a software patch at the
+    // fixture entry, then func 0 is invoked into it.
+    if (!waitForPlant(gdb_server, .sw_patch, native_addr, 1)) return;
+    const r2 = runRound(gdb_server, &disp, &store, 2, 0, &.{ 5, 2 });
+    if (r2.value != 37) fail(2, "result-value-mismatch");
+    reportResult(2, r2);
 
-    var worker = InvokeWorker{ .disp = &disp, .store = &store };
-    const t = try std.Thread.spawn(.{}, InvokeWorker.run, .{&worker});
-    const done_deadline = nowMs() + watchdog_ms;
-    while (!worker.completed.load(.acquire)) {
-        if (nowMs() > done_deadline) fail(2, "invocation-incomplete-at-watchdog");
-        sleepMs(poll_ms);
-    }
-    t.join();
-    if (worker.failed) fail(2, "invocation-failed");
-    if (worker.result != 37) fail(2, "result-value-mismatch");
-    say("ZYGOS-GDB-E2E RESULT phase=2 value={d}", .{worker.result});
+    // Round of phase 3: the client plants a hardware execution point
+    // at the same entry, then func 0 is invoked again.
+    if (!waitForPlant(gdb_server, .hw_exec, native_addr, 3)) return;
+    const r3 = runRound(gdb_server, &disp, &store, 3, 0, &.{ 5, 2 });
+    if (r3.value != 37) fail(3, "result-value-mismatch");
+    reportResult(3, r3);
+
+    // Round of phase 4: the client plants a write watchpoint on the
+    // guest address, then the writer stores the round's word there.
+    if (!waitForPlant(gdb_server, .watchpoint, native_addr, 4)) return;
+    const r4 = runRound(gdb_server, &disp, &store, 4, 1, &.{watch_value});
+    if (r4.value != watch_value) fail(4, "result-value-mismatch");
+    reportResult(4, r4);
+
+    // Round of phase 5: the client plants a software patch again and
+    // the session closes on that stop.
+    if (!waitForPlant(gdb_server, .sw_patch, native_addr, 5)) return;
+    const r5 = runRound(gdb_server, &disp, &store, 5, 0, &.{ 5, 2 });
+    if (r5.value != 37) fail(5, "result-value-mismatch");
+    reportResult(5, r5);
 
     // Bounded grace for the client to detach/quit before teardown.
     const grace_deadline = nowMs() + grace_ms;
