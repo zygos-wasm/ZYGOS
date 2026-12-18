@@ -418,6 +418,24 @@ pub fn build(b: *std.Build) void {
         const run_hello_example = b.addRunArtifact(hello_example_exe);
         const hello_example_step = b.step("hello-example", "Build and run examples/hello_zygos.zig");
         hello_example_step.dependOn(&run_hello_example.step);
+        // Host for the gdb end-to-end CI layer: stands the gdb server
+        // (a library surface with no executable mode) up next to a
+        // compiled fixture so tools/gdb-e2e/run.sh can drive it with a
+        // real gdb client. Install-only; the script runs the binary
+        // from zig-out/bin.
+        const gdb_e2e_host_exe = b.addExecutable(.{
+            .name = "zygos-gdb-e2e-host",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tools/gdb_e2e_host.zig"),
+                .target = target,
+                .optimize = optimize,
+            }),
+        });
+        gdb_e2e_host_exe.root_module.addImport("zygos", zygos_module);
+        gdb_e2e_host_exe.root_module.link_libc = true;
+        const gdb_e2e_host_install = b.addInstallArtifact(gdb_e2e_host_exe, .{});
+        const gdb_e2e_host_step = b.step("gdb-e2e-host", "Build the gdb end-to-end test host (zygos-gdb-e2e-host)");
+        gdb_e2e_host_step.dependOn(&gdb_e2e_host_install.step);
 
         // UEFI Bare-Metal Bootloader Executable (BOOTX64.EFI)
         const uefi_target = b.resolveTargetQuery(.{

@@ -219,6 +219,15 @@ jobs:
           BUILD_RC=${PIPESTATUS[0]}
           exit "$BUILD_RC"
 
+      - name: GDB E2E with Real gdb Client (Ubuntu)
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          sudo apt-get update && sudo apt-get install -y gdb
+          zig build gdb-e2e-host --summary all
+          bash tools/gdb-e2e/run.sh
+
       - name: Build Production Release Binaries
         run: zig build -Doptimize=ReleaseFast --summary all
 
