@@ -123,6 +123,17 @@ jobs:
           Expand-Archive -Path "z3-win.zip" -DestinationPath "z3_win"
           Remove-Item "z3-win.zip"
 
+      - name: Install Z3 SMT Solver (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          brew install z3
+          Z3_PREFIX="$(brew --prefix z3)"
+          echo "$Z3_PREFIX/bin" >> "$GITHUB_PATH"
+          echo "ZYGOS_Z3_BIN=$Z3_PREFIX/bin/z3" >> "$GITHUB_ENV"
+          "$Z3_PREFIX/bin/z3" --version
+          ls -la "$Z3_PREFIX/lib"/libz3*.dylib /opt/homebrew/lib/libz3*.dylib 2>/dev/null || true
+
       - name: Setup Lean 4 Prover (Ubuntu)
         if: runner.os == 'Linux'
         run: |
@@ -140,6 +151,17 @@ jobs:
           sh elan-init.sh -y --default-toolchain leanprover/lean4:v4.33.1
           rm -f elan-init.sh
           echo "$(cygpath -w "$HOME/.elan/bin")" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+
+      - name: Setup Lean 4 Prover (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain leanprover/lean4:v4.33.1
+          rm -f elan-init.sh
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          echo "ZYGOS_LEAN_BIN=$HOME/.elan/bin/lean" >> "$GITHUB_ENV"
           "$HOME/.elan/bin/lean" --version
 
       # Keep in sync with "Run Full ZYGOS Test Suite (macOS instrumented)" below; update both steps together.
