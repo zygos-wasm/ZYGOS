@@ -25,6 +25,7 @@
 //!     message stays readable and never raises afterwards.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const zygos = @import("zygos");
 const vm = zygos.vm;
 const types = zygos.types;
@@ -591,6 +592,10 @@ test "337d U2 - FFI host: an uncaught inner host exception crosses the FFI bound
 }
 
 test "337d U2 - plain C host: an exception caught by the inner guest does not raise again at the plain C boundary" {
+    // The plain C flavor is x86_64-only in production: callPlainCFunc
+    // (host_c_call.zig) returns error.UnsupportedHostSignature on any
+    // other architecture, so there is no plain C boundary to cross.
+    if (builtin.cpu.arch != .x86_64) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     var sc: Scaffold = .{ .store = undefined };
     try sc.init(allocator);
@@ -617,6 +622,10 @@ test "337d U2 - plain C host: an exception caught by the inner guest does not ra
 }
 
 test "337d U2 - plain C host: an uncaught inner host exception crosses the plain C boundary" {
+    // The plain C flavor is x86_64-only in production: callPlainCFunc
+    // (host_c_call.zig) returns error.UnsupportedHostSignature on any
+    // other architecture, so there is no plain C boundary to cross.
+    if (builtin.cpu.arch != .x86_64) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     var sc: Scaffold = .{ .store = undefined };
     try sc.init(allocator);
