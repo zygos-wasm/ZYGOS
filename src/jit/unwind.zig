@@ -635,105 +635,96 @@ pub const UnwindRegistration = struct {
         self.handle = @ptrCast(data.ptr);
     }
 
-    fn registerPosix(self: *UnwindRegistration, base_addr: usize, code_size: usize) !void {
+    /// Byte offset inside the 64-byte `.eh_frame` buffer passed to
+    /// `__register_frame`/`__deregister_frame`: Apple libunwind expects
+    /// the FDE pointer (offset 20, right after the 20-byte CIE), while
+    /// libgcc/ELF expects the start of the `.eh_frame` section (offset 0).
+    pub fn posixRegisterTargetOffset(os_tag: std.Target.Os.Tag) usize {
+        return if (os_tag == .macos) 20 else 0;
+    }
 
-        // Generates minimal .eh_frame in DWARF CIE and FDE format for native unwinding.
-
-        const total_size = 64;
-
-        const data = try self.allocator.alloc(u8, total_size);
-
-        errdefer self.allocator.free(data);
-
+    /// Populates a 64-byte DWARF `.eh_frame` buffer (20-byte CIE at 0,
+    /// 32-byte FDE at 20, 4-byte zero terminator at 52) for the target arch.
+    pub fn buildPosixEhFrame(data: *[64]u8, base_addr: usize, code_size: usize, arch: std.Target.Cpu.Arch) void {
         @memset(data, 0);
 
-        // --- CIE ---
-
+        // CIE (length = 16 -> bytes 4..20, CIE_id = 0)
         std.mem.writeInt(u32, data[0..4], 16, .little);
-
         std.mem.writeInt(u32, data[4..8], 0, .little);
-
         data[8] = 1;
-
         data[9] = 'z';
-
         data[10] = 'R';
-
         data[11] = 0;
-
         data[12] = 1;
-
         data[13] = @bitCast(@as(i8, -8));
-
-        const ra_reg: u8 = switch (builtin.cpu.arch) {
+        data[14] = switch (arch) {
             .x86_64 => 16,
             .aarch64 => 30,
             .riscv64 => 1,
             else => 16,
         };
-        data[14] = ra_reg;
-
         data[15] = 1;
+        data[16] = 0x00; // DW_EH_PE_absptr
 
-        data[16] = 0x00; // DW_EH_PE_absptr (absolute pointers)
-
-        // --- FDE ---
-
+        // FDE (offset 20, length = 28 -> bytes 24..52, CIE_pointer = 24 -> offset 0)
         std.mem.writeInt(u32, data[20..24], 28, .little);
-
         std.mem.writeInt(u32, data[24..28], 24, .little);
-
         std.mem.writeInt(u64, data[28..36], base_addr, .little);
-
         std.mem.writeInt(u64, data[36..44], code_size, .little);
-
         data[44] = 0;
 
-        switch (builtin.cpu.arch) {
+        switch (arch) {
             .aarch64 => {
-                // DW_CFA_def_cfa X31(SP) 0
+                // DW_CFA_def_cfa X31(SP) 0; DW_CFA_same_value X30(LR)
                 data[45] = 0x0C;
                 data[46] = 31;
                 data[47] = 0;
-                // DW_CFA_same_value X30(LR)
                 data[48] = 0x16;
                 data[49] = 30;
             },
             .riscv64 => {
-                // DW_CFA_def_cfa x2(SP) 0
+                // DW_CFA_def_cfa x2(SP) 0; DW_CFA_same_value x1(RA)
                 data[45] = 0x0C;
                 data[46] = 2;
                 data[47] = 0;
-                // DW_CFA_same_value x1(RA)
                 data[48] = 0x16;
                 data[49] = 1;
             },
             else => {
-                // CFI Instructions (DW_CFA_def_cfa RSP 8)
+                // DW_CFA_def_cfa RSP 8; DW_CFA_offset RIP -8
                 data[45] = 0x0C;
                 data[46] = 7;
                 data[47] = 8;
-                // DW_CFA_offset RIP -8
                 data[48] = 0x90;
                 data[49] = 1;
             },
         }
 
         // Terminator FDE zero length
-
         std.mem.writeInt(u32, data[52..56], 0, .little);
+    }
+
+    fn registerPosix(self: *UnwindRegistration, base_addr: usize, code_size: usize) !void {
+        const total_size = 64;
+        const data = try self.allocator.alloc(u8, total_size);
+        errdefer self.allocator.free(data);
+
+        buildPosixEhFrame(data[0..64], base_addr, code_size, builtin.cpu.arch);
+
+        const target_offset = posixRegisterTargetOffset(builtin.os.tag);
+        const frame_ptr: *const anyopaque = @ptrCast(data.ptr + target_offset);
 
         const libc = struct {
             pub extern fn __register_frame(address: *const anyopaque) void;
         };
 
-        // Register unwinding frame in system library
-
-        libc.__register_frame(data.ptr);
+        // Serialize libunwind global FDE cache mutations across worker threads.
+        posix_unwind_mutex.lock();
+        defer posix_unwind_mutex.unlock();
+        libc.__register_frame(frame_ptr);
 
         self.unwind_data = data;
-
-        self.handle = @ptrCast(data.ptr);
+        self.handle = @constCast(frame_ptr);
     }
 
     pub fn unregister(self: *UnwindRegistration) void {
@@ -744,7 +735,6 @@ pub const UnwindRegistration = struct {
                         FunctionTable: *anyopaque,
                     ) callconv(.winapi) u8;
                 };
-
                 _ = kernel32.RtlDeleteFunctionTable(h);
             }
         } else if (builtin.os.tag == .linux or builtin.os.tag == .macos) {
@@ -752,6 +742,8 @@ pub const UnwindRegistration = struct {
                 const libc = struct {
                     pub extern fn __deregister_frame(address: *const anyopaque) void;
                 };
+                posix_unwind_mutex.lock();
+                defer posix_unwind_mutex.unlock();
                 libc.__deregister_frame(h);
             }
         }
@@ -767,6 +759,24 @@ pub const UnwindRegistration = struct {
         self.unregister();
     }
 };
+
+var posix_unwind_mutex: module_pkg.BlockingMutex = .{};
+
+test "UnwindRegistration: Darwin registers FDE offset and serializes concurrent lifecycle" {
+    try std.testing.expectEqual(@as(usize, 20), UnwindRegistration.posixRegisterTargetOffset(.macos));
+    try std.testing.expectEqual(@as(usize, 0), UnwindRegistration.posixRegisterTargetOffset(.linux));
+
+    var buf: [64]u8 = undefined;
+    UnwindRegistration.buildPosixEhFrame(&buf, 0x1000_0000, 0x200, .aarch64);
+    try std.testing.expectEqual(@as(u32, 16), std.mem.readInt(u32, buf[0..4], .little));
+    try std.testing.expectEqual(@as(u32, 0), std.mem.readInt(u32, buf[4..8], .little));
+    try std.testing.expectEqual(@as(u8, 30), buf[14]);
+    try std.testing.expectEqual(@as(u32, 28), std.mem.readInt(u32, buf[20..24], .little));
+    try std.testing.expectEqual(@as(u32, 24), std.mem.readInt(u32, buf[24..28], .little));
+    try std.testing.expectEqual(@as(u64, 0x1000_0000), std.mem.readInt(u64, buf[28..36], .little));
+    try std.testing.expectEqual(@as(u64, 0x200), std.mem.readInt(u64, buf[36..44], .little));
+    try std.testing.expectEqual(@as(u32, 0), std.mem.readInt(u32, buf[52..56], .little));
+}
 
 comptime {
     if (builtin.os.tag == .linux) {
