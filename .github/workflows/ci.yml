@@ -164,6 +164,95 @@ jobs:
           echo "ZYGOS_LEAN_BIN=$HOME/.elan/bin/lean" >> "$GITHUB_ENV"
           "$HOME/.elan/bin/lean" --version
 
+      # TEMPORARY STUDY INSTRUMENT (F10-U12.1): capture real backtrace of diff_fuzz 219b on macos-15.
+      # Remove once the crash backtrace is collected and analyzed.
+      - name: Capture diff_fuzz 219b Backtrace (macOS study F10-U12.1)
+        if: runner.os == 'macOS'
+        timeout-minutes: 20
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          CAP_DIR="/tmp/zygos-u12-1-capture"
+          mkdir -p "$CAP_DIR"
+          MARKER="$CAP_DIR/marker"
+          touch "$MARKER"
+
+          echo "[u12.1] Building and running test-diff-fuzz (isolated step)..."
+          zig build test-diff-fuzz --summary all 2>&1 | tee "$CAP_DIR/zig_build_diff_fuzz.log"
+          BUILD_RC=${PIPESTATUS[0]}
+          echo "[u12.1] zig build test-diff-fuzz RC=$BUILD_RC"
+
+          TEST_BIN="$(ls -t .zig-cache/o/*/test 2>/dev/null | head -n 1)"
+          echo "[u12.1] Resolved TEST_BIN=$TEST_BIN"
+          if [ -z "$TEST_BIN" ] || [ ! -x "$TEST_BIN" ]; then
+            echo "[u12.1] ERROR: test binary not found under .zig-cache/o/*/test"
+            exit 1
+          fi
+
+          # Direct run with exact failing seed so macOS ReportCrash can emit an .ips crash report.
+          echo "[u12.1] Direct run with --seed=0x30d9dcc1..."
+          for attempt in 1 2 3; do
+            echo "[u12.1] direct attempt=$attempt"
+            "$TEST_BIN" --cache-dir=.zig-cache --seed=0x30d9dcc1 2>&1 | tee "$CAP_DIR/direct_attempt_${attempt}.log"
+            DRC=${PIPESTATUS[0]}
+            echo "[u12.1] direct attempt=$attempt RC=$DRC"
+            if [ "$DRC" -ne 0 ]; then
+              break
+            fi
+          done
+
+          # LLDB batch capture: pass SIGSEGV/SIGBUS/SIGILL/SIGFPE through to posixSignalHandler
+          # so legitimate Wasm OOB/arithmetic traps are not intercepted, and stop on fatal SIGTRAP/SIGABRT
+          # (including Zig's recursive-panic @trap(), exit 133).
+          if command -v lldb >/dev/null 2>&1; then
+            for attempt in 1 2 3; do
+              echo "[u12.1] lldb attempt=$attempt (--seed=0x30d9dcc1)"
+              lldb -b \
+                -o "process handle SIGSEGV -s false -p true -n false" \
+                -o "process handle SIGBUS -s false -p true -n false" \
+                -o "process handle SIGILL -s false -p true -n false" \
+                -o "process handle SIGFPE -s false -p true -n false" \
+                -o "process handle SIGTRAP -s true -p true -n true" \
+                -o "process handle SIGABRT -s true -p true -n true" \
+                -o "run --cache-dir=.zig-cache --seed=0x30d9dcc1" \
+                -o "thread list" \
+                -o "thread backtrace all" \
+                -o "register read" \
+                -o "image lookup -v -a \$pc" \
+                -o "quit" \
+                -- "$TEST_BIN" 2>&1 | tee "$CAP_DIR/lldb_attempt_${attempt}.log"
+              if grep -qE "(stop reason = signal SIG(TRAP|ABRT|SEGV|BUS)|recursive panic|Segmentation fault)" "$CAP_DIR/lldb_attempt_${attempt}.log"; then
+                echo "[u12.1] Captured crash in lldb attempt=$attempt"
+                break
+              fi
+            done
+          else
+            echo "[u12.1] lldb not available on runner"
+          fi
+
+          # Collect any newly generated macOS .ips / .crash DiagnosticReports.
+          sleep 3
+          for rdir in "$HOME/Library/Logs/DiagnosticReports" "/Library/Logs/DiagnosticReports"; do
+            if [ -d "$rdir" ]; then
+              find "$rdir" -maxdepth 2 -type f \( -name '*.ips' -o -name '*.crash' \) -newer "$MARKER" 2>/dev/null | while read -r rpt; do
+                echo "[u12.1] Found crash report: $rpt"
+                cp "$rpt" "$CAP_DIR/" 2>/dev/null || true
+                echo "[u12.1] CRASH REPORT: $(basename "$rpt")"
+                cat "$rpt"
+              done
+            fi
+          done
+          ls -la "$CAP_DIR"
+
+      - name: Upload diff_fuzz 219b Crash Artifacts (macOS study F10-U12.1)
+        if: runner.os == 'macOS' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-f10-u12-1-diff-fuzz-backtrace
+          path: /tmp/zygos-u12-1-capture
+          if-no-files-found: ignore
+
       # Keep in sync with "Run Full ZYGOS Test Suite (macOS instrumented)" below; update both steps together.
       - name: Run Full ZYGOS Test Suite
         if: runner.os != 'macOS'
