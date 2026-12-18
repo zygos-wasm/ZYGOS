@@ -459,3 +459,33 @@ test "WASI-Net: .wasm Guest Module HTTP Request Against Real Loopback Server" {
     try std.testing.expectEqual(@as(i32, 200), res[0].i32);
     try std.testing.expectEqualStrings("PONG", store.mems.items[0].data[32..36]);
 }
+
+test "WASI-Sockets: Http2LoopbackServer teardown unblocks accept when no client connects" {
+    if (comptime builtin.cpu.arch.isWasm() or builtin.os.tag == .freestanding) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+
+    var server = try zygos.wasi.Http2LoopbackServer.start(allocator);
+    var entered = std.atomic.Value(bool).init(false);
+
+    const srv_thread = try std.Thread.spawn(.{}, struct {
+        fn run(srv: *zygos.wasi.Http2LoopbackServer, flag: *std.atomic.Value(bool)) void {
+            flag.store(true, .release);
+            srv.serveHttp11Once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK") catch {};
+        }
+    }.run, .{ &server, &entered });
+    defer {
+        server.deinit();
+        srv_thread.join();
+    }
+
+    while (!entered.load(.acquire)) std.atomic.spinLoopHint();
+    if (comptime builtin.os.tag == .windows) {
+        const k32 = struct {
+            extern "kernel32" fn Sleep(ms: u32) callconv(.winapi) void;
+        };
+        k32.Sleep(25);
+    } else if (comptime builtin.link_libc) {
+        const req: std.c.timespec = .{ .sec = 0, .nsec = 25 * std.time.ns_per_ms };
+        _ = std.c.nanosleep(&req, null);
+    }
+}

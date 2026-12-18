@@ -97,6 +97,21 @@ pub const Http2LoopbackServer = struct {
         if (comptime builtin.os.tag == .windows) {
             _ = ws2.closesocket(self.listener_fd);
         } else {
+            _ = std.c.shutdown(self.listener_fd, 2);
+            if (comptime builtin.os.tag == .macos) {
+                // Darwin shutdown(2) on a listening socket returns ENOTCONN and
+                // does not wake a peer thread blocked in accept(2); poke loopback.
+                const wake_fd = std.c.socket(std.posix.AF.INET, std.posix.SOCK.STREAM, 0);
+                if (wake_fd >= 0) {
+                    const addr: std.posix.sockaddr.in = .{
+                        .family = std.posix.AF.INET,
+                        .port = std.mem.nativeToBig(u16, self.port),
+                        .addr = 0x0100007F,
+                    };
+                    _ = std.c.connect(wake_fd, @ptrCast(&addr), @sizeOf(std.posix.sockaddr.in));
+                    _ = std.c.close(wake_fd);
+                }
+            }
             _ = std.c.close(self.listener_fd);
         }
     }
