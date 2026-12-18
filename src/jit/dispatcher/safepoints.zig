@@ -166,6 +166,14 @@ fn maybeScheduleTier3(self: *JitDispatcher, store: *Store, func_idx: u32) void {
 }
 
 pub fn invokeWithTraps(self: *JitDispatcher, store: *Store, func_idx: u32, args: []const i64) !i64 {
+    // Entry epoch check, mirroring the predicate the emitted code tests
+    // (*epoch_ptr >= epoch_deadline, skipped when epoch_ptr is null). The
+    // ARM64 software epoch check is not emitted for leaf functions, so an
+    // invoke entered with an already-expired deadline would run a leaf
+    // function to completion; the host check closes that entry case.
+    if (store.epoch_ptr) |epoch_ptr| {
+        if (epoch_ptr.* >= store.epoch_deadline) return error.EpochDeadlineExceeded;
+    }
     vm.traps_mod.enforceMonotonicRoundingMode();
     traps.initTraps();
     const store_def = @import("../../vm/store/store_def.zig");
