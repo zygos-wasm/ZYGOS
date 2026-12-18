@@ -224,6 +224,36 @@ test "JIT Optimization: eliminateRedundantBoundsChecks detects and marks redunda
     try std.testing.expectEqual(true, block.instructions.items[2].skip_bounds_check);
 }
 
+fn expectJitCode(native_code: []const u8, comptime expect_arm64_leaf_no_frame: bool) !void {
+    switch (comptime builtin.cpu.arch) {
+        .x86_64 => {
+            try std.testing.expect(native_code.len > 4);
+            // ENDBR64 (0xF3 0x0F 0x1E 0xFA) from emitPrologueX64, leaf omits push rbp (0x55), ends in RET (0xC3).
+            try std.testing.expectEqual(@as(u8, 0xF3), native_code[0]);
+            try std.testing.expect(native_code[4] != 0x55);
+            try std.testing.expectEqual(@as(u8, 0xC3), native_code[native_code.len - 1]);
+        },
+        .aarch64 => {
+            try std.testing.expect(native_code.len >= 8);
+            try std.testing.expectEqual(@as(usize, 0), native_code.len % 4);
+            // emitPrologueArm64 emits BTI c (0xD503245F) without PACIASP; STP X29, X30, [SP, #-16]! (0xA9BF7BFD) is omitted only when is_leaf_no_frame holds; emitEpilogueArm64 ends in RET (0xD65F03C0).
+            const first_word = std.mem.readInt(u32, native_code[0..4], .little);
+            const second_word = std.mem.readInt(u32, native_code[4..8], .little);
+            const last_word = std.mem.readInt(u32, native_code[native_code.len - 4 ..][0..4], .little);
+            try std.testing.expectEqual(@as(u32, 0xD503245F), first_word);
+            if (expect_arm64_leaf_no_frame) {
+                try std.testing.expect(second_word != 0xA9BF7BFD);
+            } else {
+                try std.testing.expectEqual(@as(u32, 0xA9BF7BFD), second_word);
+            }
+            try std.testing.expectEqual(@as(u32, 0xD65F03C0), last_word);
+        },
+        else => {
+            try std.testing.expect(native_code.len > 4);
+        },
+    }
+}
+
 test "JIT Pipeline: compile simple add function" {
     const allocator = std.testing.allocator;
 
@@ -243,10 +273,7 @@ test "JIT Pipeline: compile simple add function" {
     defer freeDeoptMetadata(&compile_res.deopt_metadata);
     defer compile_res.call_patches.deinit();
 
-    try std.testing.expect(native_code.len > 4);
-    try std.testing.expectEqual(@as(u8, 0xF3), native_code[0]);
-    try std.testing.expect(native_code[4] != 0x55);
-    try std.testing.expectEqual(@as(u8, 0xC3), native_code[native_code.len - 1]);
+    try expectJitCode(native_code, false);
 }
 
 test "JIT Pipeline: compile i32.const function" {
@@ -268,10 +295,7 @@ test "JIT Pipeline: compile i32.const function" {
     defer freeDeoptMetadata(&compile_res.deopt_metadata);
     defer compile_res.call_patches.deinit();
 
-    try std.testing.expect(native_code.len > 4);
-    try std.testing.expectEqual(@as(u8, 0xF3), native_code[0]);
-    try std.testing.expect(native_code[4] != 0x55);
-    try std.testing.expectEqual(@as(u8, 0xC3), native_code[native_code.len - 1]);
+    try expectJitCode(native_code, true);
 }
 
 test "JIT Pipeline: compile function with locals" {

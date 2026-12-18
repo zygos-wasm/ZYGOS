@@ -30,6 +30,7 @@ pub const TargetArch = enum {
 pub const HardwareCapabilities = struct {
     has_avx512: bool = false,
     has_avx2: bool = false,
+    has_arm_neon: bool = false,
     has_arm_sve: bool = false,
     has_riscv_vector: bool = false,
     has_loongarch_lasx: bool = false,
@@ -107,6 +108,7 @@ pub const SystemCompatibilityMatrix = struct {
         var caps = HardwareCapabilities{
             .has_avx512 = cpu_probe.hasFeature(.avx512f),
             .has_avx2 = cpu_probe.hasFeature(.avx2),
+            .has_arm_neon = cpu_probe.hasFeature(.neon),
             .has_arm_sve = cpu_probe.hasFeature(.sve),
             .has_riscv_vector = builtin.cpu.arch == .riscv64,
             .has_loongarch_lasx = builtin.cpu.arch == .loongarch64,

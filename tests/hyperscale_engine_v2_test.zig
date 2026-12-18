@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const zygos = @import("zygos");
 const engine = zygos.hyperscale_engine;
 
@@ -106,7 +107,33 @@ test "AutoTuningTierManager & Hardware Capabilities Probe Test" {
 
     // 2. Hardware Probing
     const caps = engine.SystemCompatibilityMatrix.probeHardware();
-    try std.testing.expect(caps.has_avx2);
+    switch (comptime builtin.cpu.arch) {
+        .x86_64 => {
+            try std.testing.expect(caps.has_avx2);
+            try std.testing.expect(!caps.has_arm_neon);
+            try std.testing.expect(!caps.has_arm_sve);
+            try std.testing.expect(!caps.has_riscv_vector);
+            try std.testing.expect(!caps.has_loongarch_lasx);
+        },
+        .aarch64 => {
+            // AdvSIMD/NEON is mandatory in ARMv8-A (including Apple Silicon, which lacks SVE).
+            try std.testing.expect(caps.has_arm_neon);
+            try std.testing.expect(!caps.has_avx2);
+            try std.testing.expect(!caps.has_avx512);
+            try std.testing.expect(!caps.has_intel_sgx);
+            try std.testing.expect(!caps.has_amd_sev);
+            try std.testing.expect(!caps.has_apx);
+            try std.testing.expect(!caps.has_avx10);
+            try std.testing.expect(!caps.has_amx);
+            try std.testing.expect(!caps.has_riscv_vector);
+            try std.testing.expect(!caps.has_loongarch_lasx);
+            try std.testing.expectEqual(builtin.os.tag == .linux, caps.has_ebpf_xdp);
+        },
+        else => {
+            try std.testing.expect(!caps.has_avx2);
+            try std.testing.expectEqual(builtin.os.tag == .linux, caps.has_ebpf_xdp);
+        },
+    }
 }
 
 test "Multi-Architecture & OS Compatibility Matrix Test" {
@@ -131,7 +158,6 @@ test "Multi-Architecture & OS Compatibility Matrix Test" {
 
 test "Hyperscale InstancePool 100,000 Concurrent Instances Scalability" {
     const allocator = std.testing.allocator;
-    const builtin = @import("builtin");
 
     // Real WASM module: 1..2 pages linear memory, mutable global i32 = 10,
     // exported func "step"() -> i32: increments mem[0] and global[0] and returns mem[0].
