@@ -141,6 +141,32 @@ test "JIT ARM64 Encoder: emits valid RET" {
     try std.testing.expectEqual(@as(u32, 0xD65F03C0), word);
 }
 
+test "JIT ARM64 Encoder: deopt_trap restores SP (+240) before jumping to epilogue" {
+    const allocator = std.testing.allocator;
+
+    var encoder = Arm64Encoder.init(allocator);
+    defer encoder.deinit();
+
+    try encoder.encode(.{
+        .kind = .deopt_trap,
+        .jump_target = 0x10,
+        .imm = 3,
+    });
+
+    const code = encoder.getCode();
+    try std.testing.expect(code.len >= 12);
+    try std.testing.expectEqual(@as(usize, 0), code.len % 4);
+    const first_word = std.mem.readInt(u32, code[0..4], .little);
+    const blr_word = std.mem.readInt(u32, code[code.len - 12 ..][0..4], .little);
+    const add_sp_word = std.mem.readInt(u32, code[code.len - 8 ..][0..4], .little);
+    const b_epilogue_word = std.mem.readInt(u32, code[code.len - 4 ..][0..4], .little);
+    // SUB SP, SP, #240 -> ... -> BLR X17 -> ADD SP, SP, #240 -> B 0xFFFFFFFE
+    try std.testing.expectEqual(@as(u32, 0xD103C3FF), first_word);
+    try std.testing.expectEqual(@as(u32, 0xD63F0220), blr_word);
+    try std.testing.expectEqual(@as(u32, 0x9103C3FF), add_sp_word);
+    try std.testing.expectEqual(@as(u32, 0x14000000), b_epilogue_word);
+}
+
 test "JIT Memory: alloc and protect W^X" {
     if (comptime builtin.cpu.arch.isWasm()) return error.SkipZigTest;
 

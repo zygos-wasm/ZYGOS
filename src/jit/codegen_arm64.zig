@@ -738,6 +738,7 @@ pub const Arm64Encoder = struct {
                 try self.emitMovk(17, @intCast((deopt_fn >> 32) & 0xFFFF), 2, true);
                 try self.emitMovk(17, @intCast((deopt_fn >> 48) & 0xFFFF), 3, true);
                 try self.emitBlr(17);
+                try self.emitWord(0x9103C3FF); // ADD SP, SP, #240
                 try self.emitB(0xFFFFFFFE);
 
                 var stack_map = jit.StackMap.init(self.allocator);
