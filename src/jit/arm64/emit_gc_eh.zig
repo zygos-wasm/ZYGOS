@@ -283,9 +283,9 @@ pub fn emitSoftwareEpochCheckArm64(encoder: anytype) !void {
     try encoder.emitLoadSignedOffset(17, 16, epoch_ptr_off, true); // LDR X17, [X16, #epoch_ptr]
     const cbz_pos = encoder.code.items.len;
     try encoder.emitWord(0xB4000011); // CBZ X17, done (patched below)
-    try encoder.emitWord(0xF9400231); // LDR X17, [X17] (*epoch_ptr)
+    try encoder.emitWord(0xF940022F); // LDR X15, [X17] (*epoch_ptr; X15, not X17: the deadline load below uses X17 as its large-offset scratch)
     try encoder.emitLoadSignedOffset(16, 16, deadline_off, true); // LDR X16, [X16, #epoch_deadline]
-    try encoder.emitWord(0xEB10023F); // CMP X17, X16
+    try encoder.emitWord(0xEB1001FF); // CMP X15, X16
     const blo_pos = encoder.code.items.len;
     try encoder.emitWord(0x54000003); // B.LO done (patched below)
     const trig_addr = @intFromPtr(&jit.triggerEpochDeadline);
@@ -307,20 +307,30 @@ test "emitSoftwareEpochCheckArm64 emits compare and triggerEpochDeadline branch"
     try emitSoftwareEpochCheckArm64(&enc);
     const code = enc.getCode();
     try std.testing.expect(code.len >= 40);
-    // Verify key instructions: LDR X17, [X17] (0xF9400231), CMP X17, X16 (0xEB10023F), BR X17 (0xD61F0220).
+    // Verify key instructions: LDR X15, [X17] (0xF940022F), CMP X15, X16 (0xEB1001FF), BR X17 (0xD61F0220).
+    // The epoch value must land in X15, not X17: the deadline load's large-offset
+    // path uses X17 as its scratch register, so a value held in X17 across that
+    // load is destroyed before the compare. The two X17 forms are the defect
+    // this test pins against: LDR X17, [X17] (0xF9400231) and CMP X17, X16 (0xEB10023F).
     var saw_ldr = false;
     var saw_cmp = false;
     var saw_br = false;
+    var saw_bad_ldr = false;
+    var saw_bad_cmp = false;
     var off: usize = 0;
     while (off + 4 <= code.len) : (off += 4) {
         const w = std.mem.readInt(u32, code[off..][0..4], .little);
-        if (w == 0xF9400231) saw_ldr = true;
-        if (w == 0xEB10023F) saw_cmp = true;
+        if (w == 0xF940022F) saw_ldr = true;
+        if (w == 0xEB1001FF) saw_cmp = true;
         if (w == 0xD61F0220) saw_br = true;
+        if (w == 0xF9400231) saw_bad_ldr = true;
+        if (w == 0xEB10023F) saw_bad_cmp = true;
     }
     try std.testing.expect(saw_ldr);
     try std.testing.expect(saw_cmp);
     try std.testing.expect(saw_br);
+    try std.testing.expect(!saw_bad_ldr);
+    try std.testing.expect(!saw_bad_cmp);
 }
 
 pub fn encodeArm64GcEh(encoder: anytype, instr: MachInstr) !bool {
