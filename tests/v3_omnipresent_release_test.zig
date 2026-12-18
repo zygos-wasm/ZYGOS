@@ -3,15 +3,38 @@ const zygos = @import("zygos");
 const v3 = zygos.v3_omnipresent;
 
 test "System Boot Sanity & Telemetry Diagnostics Test" {
+    const builtin = @import("builtin");
     const report = v3.BootSanityDiagnostics.runBootSanityCheck();
 
-    try std.testing.expect(report.hugepages_supported);
-    try std.testing.expect(report.hardware_crypto_supported);
+    // Two report fields are platform definitions, not probes of this
+    // machine: the hugepages flag is an OS allowlist in the source
+    // (Linux/Windows) and the hardware-crypto flag comes from an
+    // x86_64 CPUID check. Each field is asserted only where the source
+    // defines it as available. The boot itself does not depend on
+    // either: the huge-page allocator degrades to aligned regular
+    // pages by construction on every platform. These conditions lift
+    // when the report probes real mechanisms on the other platforms
+    // (Darwin superpages, ARM crypto extensions).
+    if (builtin.os.tag == .linux or builtin.os.tag == .windows) {
+        try std.testing.expect(report.hugepages_supported);
+    }
+    if (builtin.cpu.arch == .x86_64) {
+        try std.testing.expect(report.hardware_crypto_supported);
+    }
     try std.testing.expectEqualStrings("OK", report.formal_verification_status);
 }
 
 test "Standalone WASM to Native AOT Binary Compiler Test" {
     const allocator = std.testing.allocator;
+    const builtin = @import("builtin");
+
+    // The AOT compiler refuses non-x86_64 targets by name: its compile
+    // entry point returns error.Unsupported off x86_64
+    // (src/aot/compiler.zig), so the standalone packaging path it feeds
+    // is x86_64-only coverage. This guard lifts when the AOT compiler
+    // gains another target architecture.
+    if (comptime builtin.cpu.arch != .x86_64) return error.SkipZigTest;
+
     const wasm_bytes = "\x00asm\x01\x00\x00\x00";
 
     const bin_size = try v3.StandaloneAotCompiler.compileWasmToNativeBinary(allocator, wasm_bytes, "app.exe");
@@ -26,7 +49,6 @@ test "Standalone WASM to Native AOT Binary Compiler Test" {
         'a',  'i',  'n',  0x00, 0x00, 0x0a, 0x09, 0x01,
         0x07, 0x00, 0x41, 0x06, 0x41, 0x07, 0x6c, 0x0b,
     };
-    const builtin = @import("builtin");
     const exe_name = if (builtin.os.tag == .windows) "v3_standalone_live.exe" else "v3_standalone_live.elf";
     const exe_size = try v3.StandaloneAotCompiler.compileWasmToNativeBinary(allocator, &mul_wasm, exe_name);
     defer std.Io.Dir.cwd().deleteFile(std.Options.debug_io, exe_name) catch {};
