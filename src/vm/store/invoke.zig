@@ -227,6 +227,22 @@ pub fn createHostFunction(
     return addr;
 }
 
+/// The channel generation whose message was most recently
+/// materialized into an exception object. A host exception set
+/// inside a nested invoke is materialized at the inner boundary;
+/// when the same call chain later reaches an enclosing host
+/// boundary, the generation comparison alone would raise it a
+/// second time even if a guest clause already caught it inside.
+/// The watermark separates the cases: at or below it, delivery
+/// already happened, and the exception crosses the enclosing
+/// boundary only while it is still in flight -- still the store's
+/// active exception, carrying the host tag. A clause that takes
+/// the exception consumes the object (the propagation handler
+/// clears store.active_exception), so a caught exception stays
+/// caught; an exception nobody caught is still the active object
+/// when the enclosing boundary is reached and must not be lost.
+threadlocal var host_exception_delivered_generation: u64 = 0;
+
 /// Materialize the pending host exception as an exception object
 /// in the store, so the guest's propagation machinery can deliver
 /// it to a catch clause. The channel carries only a message string,
@@ -244,6 +260,41 @@ fn materializeHostException(store: *Store) void {
         .values = &.{},
         .stack_trace = &.{},
     };
+    host_exception_delivered_generation = store_def.ffi_exception_generation;
+}
+
+const HostExceptionAction = enum { none, materialize, propagate };
+
+/// Decide what a host boundary does about the pending host
+/// exception message, given the channel generation sampled before
+/// the host call ran. A message set during this call and not yet
+/// delivered materializes here (the U1 delivery). A message at the
+/// delivered watermark was already materialized at an inner
+/// boundary: it crosses this boundary only as .propagate, while
+/// its object is still the store's active exception, and is .none
+/// once a clause inside has consumed it.
+fn hostExceptionAction(store: *Store, sampled_gen: u64) HostExceptionAction {
+    if (store_def.ffi_exception_msg == null) return .none;
+    const gen = store_def.ffi_exception_generation;
+    if (gen == sampled_gen) return .none;
+    if (gen == host_exception_delivered_generation) {
+        if (store.active_exception) |exc| {
+            if (exc.tag_addr == vm_types.host_exception_tag_addr) return .propagate;
+        }
+        return .none;
+    }
+    return .materialize;
+}
+
+fn raiseHostException(store: *Store, sampled_gen: u64) ?WasmError {
+    switch (hostExceptionAction(store, sampled_gen)) {
+        .materialize => {
+            materializeHostException(store);
+            return error.UncaughtException;
+        },
+        .propagate => return error.UncaughtException,
+        .none => return null,
+    }
 }
 
 fn invokeInner(
@@ -322,11 +373,19 @@ fn invokeInner(
                         break :label cb(&w3c_args, &w3c_results);
                     };
 
-                    if (store_def.ffi_exception_msg != null and store_def.ffi_exception_generation != host_exc_gen) {
-                        materializeHostException(store);
-                        return error.UncaughtException;
+                    if (raiseHostException(store, host_exc_gen)) |err| {
+                        return err;
                     }
                     if (trap != null) {
+                        // A trap out of the callback while an exception
+                        // object is live in the store is that exception
+                        // crossing this boundary -- the callback received
+                        // it as a trap from its own nested invoke -- not
+                        // an unreachable instruction: the object keeps
+                        // its identity and the caller's clauses decide.
+                        if (store.active_exception != null) {
+                            return error.UncaughtException;
+                        }
                         return error.UnreachableInstruction;
                     }
 
@@ -374,9 +433,8 @@ fn invokeInner(
                 try h.func(h.userdata, allocator, store, args, results);
             }
 
-            if (store_def.ffi_exception_msg != null and store_def.ffi_exception_generation != host_exc_gen) {
-                materializeHostException(store);
-                return error.UncaughtException;
+            if (raiseHostException(store, host_exc_gen)) |err| {
+                return err;
             }
             return results;
         },
