@@ -343,6 +343,7 @@ pub fn findZ3Executable() []const u8 {
         }
     } else {
         const abs_paths = [_][]const u8{
+            "/opt/homebrew/bin/z3",
             "/usr/local/bin/z3",
             "/usr/bin/z3",
         };

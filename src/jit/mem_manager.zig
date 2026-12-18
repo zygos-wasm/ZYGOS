@@ -28,6 +28,14 @@ inline fn disableWriteAccess() void {
 
 fn protectRange(ptr: [*]u8, size: usize, writable: bool) !void {
     if (size == 0) return;
+    if (comptime use_apple_silicon_jit) {
+        if (writable) {
+            enableWriteAccess();
+        } else {
+            disableWriteAccess();
+        }
+        return;
+    }
     if (builtin.os.tag == .windows) {
         const kernel32 = struct {
             pub extern "kernel32" fn VirtualProtect(
@@ -200,13 +208,9 @@ pub const JitMemory = struct {
         flushInstructionCache(self.ptr, self.write_offset);
 
         // Transition to RX
-        if (comptime use_apple_silicon_jit) {
-            if (!self.interpreter_fallback) {
-                disableWriteAccess(); // Disable write, enable execution
-            }
-        } else if (comptime builtin.cpu.arch.isWasm()) {
+        if (comptime builtin.cpu.arch.isWasm()) {
             return error.Unsupported;
-        } else {
+        } else if (!self.interpreter_fallback) {
             protect_fn(self.ptr, self.size, false) catch |err| {
                 if (err == error.AccessDenied or err == error.PermissionDenied) {
                     self.interpreter_fallback = true;

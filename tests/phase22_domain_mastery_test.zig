@@ -52,5 +52,21 @@ test "Phase 22 - Component Model Canonical ABI JIT Stub Generator" {
     var abi_jit = zygos.canonical_abi_jit.CanonicalAbiJit.init(allocator);
     defer abi_jit.deinit();
     const stub = try abi_jit.compileTransitionStub("logger.log");
+    if (comptime builtin.cpu.arch == .aarch64) {
+        const bytes: [*]const u8 = @ptrCast(stub);
+        var off: usize = 0;
+        var saw_ldp = false;
+        while (off + 4 <= 64) : (off += 4) {
+            const w = std.mem.readInt(u32, bytes[off..][0..4], .little);
+            // 64-bit LDP signed offset (bits 31:22 == 0b1010100101 = 0x2A5)
+            if ((w >> 22) == 0x2A5) {
+                saw_ldp = true;
+                const rt = w & 0x1F;
+                const rt2 = (w >> 10) & 0x1F;
+                try std.testing.expect(rt != rt2);
+            }
+        }
+        try std.testing.expect(saw_ldp);
+    }
     stub();
 }

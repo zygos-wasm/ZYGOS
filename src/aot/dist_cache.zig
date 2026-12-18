@@ -7,14 +7,27 @@ const MAX_AOT_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_HTTP_RESPONSE_BYTES: usize = MAX_AOT_CACHE_BYTES + 16384;
 const socket_t = if (builtin.os.tag == .windows) usize else i32;
 
-const sockaddr_in = extern struct {
+const sockaddr_in = if (builtin.os.tag == .macos) extern struct {
+    sin_len: u8 = 16,
+    sin_family: u8,
+    sin_port: u16,
+    sin_addr: u32,
+    sin_zero: [8]u8 = @splat(0),
+} else extern struct {
     sin_family: u16,
     sin_port: u16,
     sin_addr: u32,
     sin_zero: [8]u8 = @splat(0),
 };
 
-const sockaddr_in6 = extern struct {
+const sockaddr_in6 = if (builtin.os.tag == .macos) extern struct {
+    sin6_len: u8 = 28,
+    sin6_family: u8,
+    sin6_port: u16,
+    sin6_flowinfo: u32 = 0,
+    sin6_addr: [16]u8,
+    sin6_scope_id: u32 = 0,
+} else extern struct {
     sin6_family: u16,
     sin6_port: u16,
     sin6_flowinfo: u32 = 0,
@@ -200,7 +213,12 @@ pub const DistributedCompileCache = struct {
     }
 
     fn connectIp6(fd: socket_t, ip_bytes: [16]u8, port: u16, flow: u32) !void {
-        const af6: u16 = if (comptime builtin.os.tag == .windows) 23 else 10;
+        const af6 = if (comptime builtin.os.tag == .windows)
+            @as(u16, 23)
+        else if (comptime builtin.os.tag == .macos)
+            @as(u8, 30)
+        else
+            @as(u16, 10);
         var addr = sockaddr_in6{
             .sin6_family = af6,
             .sin6_port = std.mem.nativeToBig(u16, port),

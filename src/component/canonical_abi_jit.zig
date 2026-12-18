@@ -358,10 +358,10 @@ pub const CanonicalAbiJit = struct {
             pos += 4;
             std.mem.writeInt(u32, p[pos..][0..4], 0x910003FD, .little); // mov x29, sp
             pos += 4;
-            std.mem.writeInt(u32, p[pos..][0..4], 0xA9014FF3, .little); // stp x19, x20, [sp, #16]
+            std.mem.writeInt(u32, p[pos..][0..4], 0xA90153F3, .little); // stp x19, x20, [sp, #16]
             pos += 4;
             if (recursive_frame) {
-                std.mem.writeInt(u32, p[pos..][0..4], 0xA90257F5, .little); // stp x21, x22, [sp, #32]
+                std.mem.writeInt(u32, p[pos..][0..4], 0xA9025BF5, .little); // stp x21, x22, [sp, #32]
                 pos += 4;
             }
             const movz_w9: u32 = 0x52800009 | ((fnv & 0xFFFF) << 5);
@@ -371,10 +371,10 @@ pub const CanonicalAbiJit = struct {
             std.mem.writeInt(u32, p[pos..][0..4], movk_w9, .little);
             pos += 4;
             if (recursive_frame) {
-                std.mem.writeInt(u32, p[pos..][0..4], 0xA94257F5, .little); // ldp x21, x22, [sp, #32]
+                std.mem.writeInt(u32, p[pos..][0..4], 0xA9425BF5, .little); // ldp x21, x22, [sp, #32]
                 pos += 4;
             }
-            std.mem.writeInt(u32, p[pos..][0..4], 0xA9414FF3, .little); // ldp x19, x20, [sp, #16]
+            std.mem.writeInt(u32, p[pos..][0..4], 0xA94153F3, .little); // ldp x19, x20, [sp, #16]
             pos += 4;
             const ldp_post_imm: u32 = if (recursive_frame) 0xA8C37BFD else 0xA8C27BFD; // ldp x29, x30, [sp], #frame
             std.mem.writeInt(u32, p[pos..][0..4], ldp_post_imm, .little);

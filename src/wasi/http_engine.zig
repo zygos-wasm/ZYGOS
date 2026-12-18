@@ -79,19 +79,17 @@ pub const Http2LoopbackServer = struct {
             if (s < 0) return error.SocketCreationFailed;
             errdefer _ = std.c.close(s);
 
-            const sockaddr_in = extern struct {
-                sin_family: u16,
-                sin_port: u16,
-                sin_addr: u32,
-                sin_zero: [8]u8 = @splat(0),
+            var addr: std.posix.sockaddr.in = .{
+                .family = std.posix.AF.INET,
+                .port = 0,
+                .addr = 0x0100007F,
             };
-            var addr = sockaddr_in{ .sin_family = 2, .sin_port = 0, .sin_addr = 0x0100007F };
-            if (std.c.bind(s, @ptrCast(&addr), @sizeOf(sockaddr_in)) != 0) return error.BindFailed;
+            if (std.c.bind(s, @ptrCast(&addr), @sizeOf(std.posix.sockaddr.in)) != 0) return error.BindFailed;
             if (std.c.listen(s, 128) != 0) return error.ListenFailed;
 
-            var namelen: u32 = @sizeOf(sockaddr_in);
+            var namelen: u32 = @sizeOf(std.posix.sockaddr.in);
             if (std.c.getsockname(s, @ptrCast(&addr), &namelen) != 0) return error.GetNameFailed;
-            return .{ .listener_fd = s, .port = std.mem.bigToNative(u16, addr.sin_port), .allocator = allocator };
+            return .{ .listener_fd = s, .port = std.mem.bigToNative(u16, addr.port), .allocator = allocator };
         }
     }
 

@@ -3,7 +3,13 @@ const builtin = @import("builtin");
 const zygos = @import("zygos");
 const gdb = zygos.gdb;
 
-const WinSockAddr = extern struct {
+const WinSockAddr = if (builtin.os.tag == .macos) extern struct {
+    len: u8 = 16,
+    family: u8,
+    port: u16,
+    addr: u32,
+    zero: [8]u8,
+} else extern struct {
     family: u16,
     port: u16,
     addr: u32,

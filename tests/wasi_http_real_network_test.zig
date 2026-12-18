@@ -65,23 +65,17 @@ const MockHttpServer = struct {
             if (s < 0) return error.SocketCreationFailed;
             errdefer _ = std.c.close(s);
 
-            const sockaddr_in = extern struct {
-                sin_family: u16,
-                sin_port: u16,
-                sin_addr: u32,
-                sin_zero: [8]u8 = @splat(0),
+            var addr: std.posix.sockaddr.in = .{
+                .family = std.posix.AF.INET,
+                .port = 0,
+                .addr = 0x0100007F,
             };
-            var addr = sockaddr_in{
-                .sin_family = 2,
-                .sin_port = 0,
-                .sin_addr = 0x0100007F,
-            };
-            if (std.c.bind(s, @ptrCast(&addr), @sizeOf(sockaddr_in)) != 0) return error.BindFailed;
+            if (std.c.bind(s, @ptrCast(&addr), @sizeOf(std.posix.sockaddr.in)) != 0) return error.BindFailed;
             if (std.c.listen(s, 5) != 0) return error.ListenFailed;
 
-            var addr_len: u32 = @sizeOf(sockaddr_in);
+            var addr_len: u32 = @sizeOf(std.posix.sockaddr.in);
             if (std.c.getsockname(s, @ptrCast(&addr), &addr_len) != 0) return error.GetNameFailed;
-            const bound_port = std.mem.bigToNative(u16, addr.sin_port);
+            const bound_port = std.mem.bigToNative(u16, addr.port);
 
             return .{ .listener = s, .port = bound_port };
         }

@@ -642,7 +642,7 @@ pub fn populateJitContextCardTable(jit_ctx: *disp.JitContext, store: *const vm.S
 }
 
 pub fn applyJitSprayingMitigation(allocator: std.mem.Allocator, code_buffer: anytype, original_constant: u32) !void {
-    if (comptime builtin.cpu.arch != .x86_64) {
+    if (comptime builtin.cpu.arch != .x86_64 and builtin.cpu.arch != .aarch64) {
         return error.UnsupportedArchitecture;
     }
     var prng_state = nextJitSprayRand(@as(u64, original_constant) ^ @intFromPtr(&original_constant));
@@ -651,6 +651,31 @@ pub fn applyJitSprayingMitigation(allocator: std.mem.Allocator, code_buffer: any
     const BufferType = @TypeOf(code_buffer.*);
     const is_managed = @hasField(BufferType, "allocator");
 
+    const mask = rand.int(u32);
+    const part1 = original_constant ^ mask;
+    const part2 = mask;
+
+    if (comptime builtin.cpu.arch == .aarch64) {
+        const emitWord = struct {
+            fn put(alloc: std.mem.Allocator, buf: anytype, w: u32) !void {
+                var b: [4]u8 = undefined;
+                std.mem.writeInt(u32, &b, w, .little);
+                if (is_managed) {
+                    try buf.appendSlice(&b);
+                } else {
+                    try buf.appendSlice(alloc, &b);
+                }
+            }
+        }.put;
+        for (0..num_nops) |_| try emitWord(allocator, code_buffer, 0xD503201F); // NOP
+        try emitWord(allocator, code_buffer, 0x52800000 | ((part1 & 0xFFFF) << 5)); // MOVZ W0, #lo16
+        try emitWord(allocator, code_buffer, 0x72A00000 | (((part1 >> 16) & 0xFFFF) << 5)); // MOVK W0, #hi16, LSL #16
+        try emitWord(allocator, code_buffer, 0x52800010 | ((part2 & 0xFFFF) << 5)); // MOVZ W16, #lo16
+        try emitWord(allocator, code_buffer, 0x72A00010 | (((part2 >> 16) & 0xFFFF) << 5)); // MOVK W16, #hi16, LSL #16
+        try emitWord(allocator, code_buffer, 0x4A100000); // EOR W0, W0, W16
+        return;
+    }
+
     for (0..num_nops) |_| {
         if (is_managed) {
             try code_buffer.append(0x90);
@@ -658,10 +683,6 @@ pub fn applyJitSprayingMitigation(allocator: std.mem.Allocator, code_buffer: any
             try code_buffer.append(allocator, 0x90);
         }
     }
-
-    const mask = rand.int(u32);
-    const part1 = original_constant ^ mask;
-    const part2 = mask;
 
     var bytes1: [4]u8 = undefined;
     std.mem.writeInt(u32, &bytes1, part1, .little);

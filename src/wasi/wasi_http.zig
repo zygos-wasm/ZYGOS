@@ -204,26 +204,16 @@ pub const TcpSocket = struct {
             if (sock < 0) return error.SocketCreationFailed;
             errdefer _ = std.c.close(sock);
 
-            const timeval = extern struct {
-                tv_sec: isize,
-                tv_usec: isize,
-            };
-            const tv = timeval{ .tv_sec = 2, .tv_usec = 0 };
-            _ = std.c.setsockopt(sock, 1, 20, @ptrCast(&tv), @sizeOf(timeval));
-            _ = std.c.setsockopt(sock, 1, 21, @ptrCast(&tv), @sizeOf(timeval));
+            const tv = std.c.timeval{ .sec = 2, .usec = 0 };
+            _ = std.c.setsockopt(sock, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, @ptrCast(&tv), @sizeOf(std.c.timeval));
+            _ = std.c.setsockopt(sock, std.posix.SOL.SOCKET, std.posix.SO.SNDTIMEO, @ptrCast(&tv), @sizeOf(std.c.timeval));
 
-            const sockaddr_in = extern struct {
-                sin_family: u16,
-                sin_port: u16,
-                sin_addr: u32,
-                sin_zero: [8]u8 = @splat(0),
+            const addr: std.posix.sockaddr.in = .{
+                .family = std.posix.AF.INET,
+                .port = std.mem.nativeToBig(u16, port),
+                .addr = ip_u32,
             };
-            const addr = sockaddr_in{
-                .sin_family = 2,
-                .sin_port = std.mem.nativeToBig(u16, port),
-                .sin_addr = ip_u32,
-            };
-            if (std.c.connect(sock, @ptrCast(&addr), @sizeOf(sockaddr_in)) != 0) {
+            if (std.c.connect(sock, @ptrCast(&addr), @sizeOf(std.posix.sockaddr.in)) != 0) {
                 return error.ConnectionRefused;
             }
             return .{ .fd = sock };

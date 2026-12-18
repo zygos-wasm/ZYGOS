@@ -216,16 +216,29 @@ test "JIT OSR: internal ASLR and constant obfuscation" {
 
     try zygos.jit.applyJitSprayingMitigation(allocator, &code_buf, 0x12345678);
 
-    // Should contain at least ASLR (NOPs), MOV (0xB8) and XOR (0x35) instructions
-    var has_mov = false;
-    var has_xor = false;
-    for (code_buf.items) |b| {
-        if (b == 0xB8) has_mov = true;
-        if (b == 0x35) has_xor = true;
+    if (comptime builtin.cpu.arch == .aarch64) {
+        try std.testing.expect(code_buf.items.len >= 24 and code_buf.items.len % 4 == 0);
+        var has_nop = false;
+        var has_eor = false;
+        var off: usize = 0;
+        while (off + 4 <= code_buf.items.len) : (off += 4) {
+            const w = std.mem.readInt(u32, code_buf.items[off..][0..4], .little);
+            if (w == 0xD503201F) has_nop = true;
+            if (w == 0x4A100000) has_eor = true;
+        }
+        try std.testing.expect(has_nop);
+        try std.testing.expect(has_eor);
+    } else {
+        // Should contain at least ASLR (NOPs), MOV (0xB8) and XOR (0x35) instructions
+        var has_mov = false;
+        var has_xor = false;
+        for (code_buf.items) |b| {
+            if (b == 0xB8) has_mov = true;
+            if (b == 0x35) has_xor = true;
+        }
+        try std.testing.expect(has_mov);
+        try std.testing.expect(has_xor);
     }
-
-    try std.testing.expect(has_mov);
-    try std.testing.expect(has_xor);
 }
 
 test "JIT GDB: breakpoints trigger fallback to interpreter" {

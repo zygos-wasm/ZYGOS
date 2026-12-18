@@ -106,13 +106,15 @@ test "ZYGOS - WasiIoUringReactor IORING_OP_POLL_ADD and wasi:io/poll Integration
 
     // 2. Full Preview2 wasi:io/poll + wasi:sockets/tcp subscribe + subscribe-duration via Linker
     var server = try zygos.wasi.Http2LoopbackServer.start(allocator);
-    defer server.deinit();
     const srv_thread = try std.Thread.spawn(.{}, struct {
         fn run(srv: *zygos.wasi.Http2LoopbackServer) void {
             srv.serveHttp11Once("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPONG") catch {};
         }
     }.run, .{&server});
-    defer srv_thread.join();
+    defer {
+        server.deinit();
+        srv_thread.join();
+    }
 
     var el = zygos.async_net.EventLoop.init(allocator);
     defer el.deinit();
@@ -235,8 +237,6 @@ test "ZYGOS - Concurrent std.Thread non-blocking wasi:io/poll and WasiSocketCapa
 
     // Concurrent server serving 3 connections while max_sockets=2 is enforced
     var srv = try zygos.wasi.Http2LoopbackServer.start(allocator);
-    defer srv.deinit();
-
     const srv_thread = try std.Thread.spawn(.{}, struct {
         fn run(s: *zygos.wasi.Http2LoopbackServer) void {
             var k: usize = 0;
@@ -245,7 +245,10 @@ test "ZYGOS - Concurrent std.Thread non-blocking wasi:io/poll and WasiSocketCapa
             }
         }
     }.run, .{&srv});
-    defer srv_thread.join();
+    defer {
+        srv.deinit();
+        srv_thread.join();
+    }
 
     const tcp_connect_fn = linker.resolve("wasi:sockets/tcp", "connect").?.func;
     const tcp_close_fn = linker.resolve("wasi:sockets/tcp", "close").?.func;

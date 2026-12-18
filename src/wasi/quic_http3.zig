@@ -236,21 +236,19 @@ pub const QuicHttp3Engine = struct {
             if (fd < 0) return error.SocketCreationFailed;
             errdefer _ = std.c.close(fd);
 
-            const sockaddr_in = extern struct {
-                sin_family: u16,
-                sin_port: u16,
-                sin_addr: u32,
-                sin_zero: [8]u8 = @splat(0),
+            var addr: std.posix.sockaddr.in = .{
+                .family = std.posix.AF.INET,
+                .port = 0,
+                .addr = 0x0100007F,
             };
-            var addr = sockaddr_in{ .sin_family = 2, .sin_port = 0, .sin_addr = 0x0100007F };
-            if (std.c.bind(fd, @ptrCast(&addr), @sizeOf(sockaddr_in)) != 0) return error.BindFailed;
-            var namelen: u32 = @sizeOf(sockaddr_in);
+            if (std.c.bind(fd, @ptrCast(&addr), @sizeOf(std.posix.sockaddr.in)) != 0) return error.BindFailed;
+            var namelen: u32 = @sizeOf(std.posix.sockaddr.in);
             if (std.c.getsockname(fd, @ptrCast(&addr), &namelen) != 0) return error.GetNameFailed;
 
             return .{
                 .allocator = allocator,
                 .udp_fd = fd,
-                .port = std.mem.bigToNative(u16, addr.sin_port),
+                .port = std.mem.bigToNative(u16, addr.port),
                 .cid = cid,
                 .private_key = kp.secret_key,
                 .public_key = kp.public_key,
@@ -298,9 +296,12 @@ pub const QuicHttp3Engine = struct {
             const addr = udp_ws2.sockaddr_in{ .sin_family = 2, .sin_port = std.mem.nativeToBig(u16, dest_port), .sin_addr = 0x0100007F };
             if (udp_ws2.sendto(self.udp_fd, packet.ptr, @intCast(packet.len), 0, &addr, @sizeOf(udp_ws2.sockaddr_in)) < 0) return error.SocketWriteFailed;
         } else {
-            const sockaddr_in = extern struct { sin_family: u16, sin_port: u16, sin_addr: u32, sin_zero: [8]u8 = @splat(0) };
-            const addr = sockaddr_in{ .sin_family = 2, .sin_port = std.mem.nativeToBig(u16, dest_port), .sin_addr = 0x0100007F };
-            if (std.c.sendto(self.udp_fd, packet.ptr, packet.len, 0, @ptrCast(&addr), @sizeOf(sockaddr_in)) < 0) return error.SocketWriteFailed;
+            const addr: std.posix.sockaddr.in = .{
+                .family = std.posix.AF.INET,
+                .port = std.mem.nativeToBig(u16, dest_port),
+                .addr = 0x0100007F,
+            };
+            if (std.c.sendto(self.udp_fd, packet.ptr, packet.len, 0, @ptrCast(&addr), @sizeOf(std.posix.sockaddr.in)) < 0) return error.SocketWriteFailed;
         }
     }
 

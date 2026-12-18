@@ -231,14 +231,15 @@ test "WASI Preview 2 - Preview2Context tcp host function firewall allowed" {
     const allocator = std.testing.allocator;
 
     var server = try zygos.wasi.Http2LoopbackServer.start(allocator);
-    defer server.deinit();
-
     const srv_thread = try std.Thread.spawn(.{}, struct {
         fn run(srv: *zygos.wasi.Http2LoopbackServer) void {
             srv.serveHttp11Once("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n") catch {};
         }
     }.run, .{&server});
-    defer srv_thread.join();
+    defer {
+        server.deinit();
+        srv_thread.join();
+    }
 
     var el = async_net.EventLoop.init(allocator);
     defer el.deinit();
@@ -482,14 +483,15 @@ test "WASI Preview 2 - Socket options (get/set) and emergency cleanup on traps" 
     const allocator = std.testing.allocator;
 
     var server = try zygos.wasi.Http2LoopbackServer.start(allocator);
-    defer server.deinit();
-
     const srv_thread = try std.Thread.spawn(.{}, struct {
         fn run(srv: *zygos.wasi.Http2LoopbackServer) void {
             srv.serveHttp11Once("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n") catch {};
         }
     }.run, .{&server});
-    defer srv_thread.join();
+    defer {
+        server.deinit();
+        srv_thread.join();
+    }
 
     var el = async_net.EventLoop.init(allocator);
     defer el.deinit();
@@ -530,8 +532,8 @@ test "WASI Preview 2 - Socket options (get/set) and emergency cleanup on traps" 
     const opt_val_bytes = [_]u8{ 1, 0, 0, 0 }; // i32(1)
     @memcpy(store.mems.items[0].data[100..104], &opt_val_bytes);
 
-    const SOL_SOCKET_VAL = if (comptime @import("builtin").os.tag == .windows) @as(i32, 0xFFFF) else @as(i32, 1);
-    const SO_KEEPALIVE_VAL = if (comptime @import("builtin").os.tag == .windows) @as(i32, 0x0008) else @as(i32, 9);
+    const SOL_SOCKET_VAL: i32 = if (comptime @import("builtin").os.tag == .windows or @import("builtin").os.tag == .macos) 0xFFFF else 1;
+    const SO_KEEPALIVE_VAL: i32 = if (comptime @import("builtin").os.tag == .windows or @import("builtin").os.tag == .macos) 0x0008 else 9;
 
     const res_set_opt = linker.resolve("wasi:sockets/tcp", "set_sock_opt").?;
     var set_args = [_]zygos.Value{

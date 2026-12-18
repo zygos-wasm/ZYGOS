@@ -442,6 +442,16 @@ fn evalConcreteCfg(
                         .i32_add => @as(u32, @truncate(s1)) +% @as(u32, @truncate(s2)),
                         .i32_sub => @as(u32, @truncate(s1)) -% @as(u32, @truncate(s2)),
                         .i32_mul => @as(u32, @truncate(s1)) *% @as(u32, @truncate(s2)),
+                        .i32_div_u => blk: {
+                            const d = @as(u32, @truncate(s2));
+                            if (d == 0) return false;
+                            break :blk @as(u32, @truncate(s1)) / d;
+                        },
+                        .i32_rem_u => blk: {
+                            const d = @as(u32, @truncate(s2));
+                            if (d == 0) return false;
+                            break :blk @as(u32, @truncate(s1)) % d;
+                        },
                         .i32_and => @as(u32, @truncate(s1)) & @as(u32, @truncate(s2)),
                         .i32_or => @as(u32, @truncate(s1)) | @as(u32, @truncate(s2)),
                         .i32_xor => @as(u32, @truncate(s1)) ^ @as(u32, @truncate(s2)),
@@ -451,6 +461,14 @@ fn evalConcreteCfg(
                         .i64_add => s1 +% s2,
                         .i64_sub => s1 -% s2,
                         .i64_mul => s1 *% s2,
+                        .i64_div_u => blk: {
+                            if (s2 == 0) return false;
+                            break :blk s1 / s2;
+                        },
+                        .i64_rem_u => blk: {
+                            if (s2 == 0) return false;
+                            break :blk s1 % s2;
+                        },
                         .i64_and => s1 & s2,
                         .i64_or => s1 | s2,
                         .i64_xor => s1 ^ s2,
@@ -517,7 +535,7 @@ fn buildSingleBlockCanonical(
                 const key = (@as(u64, s1) << 32) | @as(u32, @truncate(ins.extra));
                 break :blk mem_map.get(key) orelse return false;
             },
-            .i32_add, .i32_sub, .i32_mul, .i32_and, .i32_or, .i32_xor, .i32_shl => blk: {
+            .i32_add, .i32_sub, .i32_mul, .i32_div_u, .i32_rem_u, .i32_and, .i32_or, .i32_xor, .i32_shl, .i32_shr_u, .i32_shr_s => blk: {
                 var s2 = (try internSym.operand(allocator, nodes, vreg_map, ins.src2)) orelse return false;
                 var a = s1;
                 const n1 = nodes.items[a];
@@ -536,9 +554,24 @@ fn buildSingleBlockCanonical(
                     if ((n2 == .imm and n2.imm == 0) or (n1 == .imm and n1.imm == 0)) {
                         break :blk try internSym.getOrAdd(allocator, nodes, .{ .imm = 0 });
                     }
-                    if (n2 == .imm and n2.imm == 2) {
-                        const one = try internSym.getOrAdd(allocator, nodes, .{ .imm = 1 });
-                        break :blk try internSym.getOrAdd(allocator, nodes, .{ .bin = .{ .op = .i32_shl, .lhs = a, .rhs = one } });
+                    if (n2 == .imm and n2.imm > 0 and (n2.imm & (n2.imm - 1)) == 0) {
+                        const sh = try internSym.getOrAdd(allocator, nodes, .{ .imm = @ctz(@as(u32, @truncate(n2.imm))) });
+                        break :blk try internSym.getOrAdd(allocator, nodes, .{ .bin = .{ .op = .i32_shl, .lhs = a, .rhs = sh } });
+                    }
+                    if (n1 == .imm and n1.imm > 0 and (n1.imm & (n1.imm - 1)) == 0) {
+                        const sh = try internSym.getOrAdd(allocator, nodes, .{ .imm = @ctz(@as(u32, @truncate(n1.imm))) });
+                        break :blk try internSym.getOrAdd(allocator, nodes, .{ .bin = .{ .op = .i32_shl, .lhs = s2, .rhs = sh } });
+                    }
+                } else if (ins.op == .i32_div_u) {
+                    if (n2 == .imm and n2.imm == 1) break :blk a;
+                    if (n2 == .imm and n2.imm > 0 and (n2.imm & (n2.imm - 1)) == 0) {
+                        const sh = try internSym.getOrAdd(allocator, nodes, .{ .imm = @ctz(@as(u32, @truncate(n2.imm))) });
+                        break :blk try internSym.getOrAdd(allocator, nodes, .{ .bin = .{ .op = .i32_shr_u, .lhs = a, .rhs = sh } });
+                    }
+                } else if (ins.op == .i32_rem_u) {
+                    if (n2 == .imm and n2.imm > 0 and (n2.imm & (n2.imm - 1)) == 0) {
+                        const mask = try internSym.getOrAdd(allocator, nodes, .{ .imm = n2.imm - 1 });
+                        break :blk try internSym.getOrAdd(allocator, nodes, .{ .bin = .{ .op = .i32_and, .lhs = a, .rhs = mask } });
                     }
                 } else if (ins.op == .i32_xor and a == s2) {
                     break :blk try internSym.getOrAdd(allocator, nodes, .{ .imm = 0 });
@@ -627,4 +660,27 @@ pub fn proveEquivalenceInternalFallback(
         if (b_id != e.value_ptr.*) return false;
     }
     return true;
+}
+
+test "FormalVerifierZ3 internal fallback proves power-of-two mul/div_u/rem_u strength reductions" {
+    const alloc = std.testing.allocator;
+    var cfg_b = ControlFlowGraph.init(alloc);
+    defer cfg_b.deinit();
+    const b0 = try cfg_b.newBlock();
+    try cfg_b.blocks.items[b0].addInstr(.{ .op = .i32_mul, .dst = .{ .vreg = 1 }, .src1 = .{ .vreg = 0 }, .src2 = .{ .imm_i32 = 16 } });
+    try cfg_b.blocks.items[b0].addInstr(.{ .op = .i32_div_u, .dst = .{ .vreg = 2 }, .src1 = .{ .vreg = 0 }, .src2 = .{ .imm_i32 = 8 } });
+    try cfg_b.blocks.items[b0].addInstr(.{ .op = .i32_rem_u, .dst = .{ .vreg = 3 }, .src1 = .{ .vreg = 0 }, .src2 = .{ .imm_i32 = 32 } });
+
+    var cfg_a = ControlFlowGraph.init(alloc);
+    defer cfg_a.deinit();
+    const a0 = try cfg_a.newBlock();
+    try cfg_a.blocks.items[a0].addInstr(.{ .op = .i32_shl, .dst = .{ .vreg = 1 }, .src1 = .{ .vreg = 0 }, .src2 = .{ .imm_i32 = 4 } });
+    try cfg_a.blocks.items[a0].addInstr(.{ .op = .i32_shr_u, .dst = .{ .vreg = 2 }, .src1 = .{ .vreg = 0 }, .src2 = .{ .imm_i32 = 3 } });
+    try cfg_a.blocks.items[a0].addInstr(.{ .op = .i32_and, .dst = .{ .vreg = 3 }, .src1 = .{ .vreg = 0 }, .src2 = .{ .imm_i32 = 31 } });
+
+    try std.testing.expect(proveEquivalenceInternalFallback(alloc, &cfg_b, &cfg_a));
+
+    // Non-equivalent mutation must be rejected.
+    cfg_a.blocks.items[a0].instructions.items[2].src2 = .{ .imm_i32 = 15 };
+    try std.testing.expect(!proveEquivalenceInternalFallback(alloc, &cfg_b, &cfg_a));
 }

@@ -74,13 +74,15 @@ test "WASI-Sockets: Socket and FD quotas enforced in Preview2Context and WasiCon
 
     // Loopback server to test real connect + max_connections=1 enforcement via host functions
     var server = try zygos.wasi.Http2LoopbackServer.start(allocator);
-    defer server.deinit();
     const srv_thread = try std.Thread.spawn(.{}, struct {
         fn run(srv: *zygos.wasi.Http2LoopbackServer) void {
             srv.serveHttp11Once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK") catch {};
         }
     }.run, .{&server});
-    defer srv_thread.join();
+    defer {
+        server.deinit();
+        srv_thread.join();
+    }
 
     var store = vm.Store.init(allocator);
     defer store.deinit();
@@ -124,13 +126,15 @@ test "WASI-Sockets: Automatic trap cleanup closes pending sockets and releases F
 
     // Part A: Preview2Context owned by Store cleaned via emergencyCleanupWasi on guest trap
     var server = try zygos.wasi.Http2LoopbackServer.start(allocator);
-    defer server.deinit();
     const srv_thread = try std.Thread.spawn(.{}, struct {
         fn run(srv: *zygos.wasi.Http2LoopbackServer) void {
             srv.serveHttp11Once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK") catch {};
         }
     }.run, .{&server});
-    defer srv_thread.join();
+    defer {
+        server.deinit();
+        srv_thread.join();
+    }
 
     var el = async_net.EventLoop.init(allocator);
     defer el.deinit();
@@ -375,7 +379,8 @@ test "WASI-Net: .wasm Guest Module HTTP Request Against Real Loopback Server" {
 
     const allocator = std.testing.allocator;
     var srv = try zygos.wasi.Http2LoopbackServer.start(allocator);
-    defer srv.deinit();
+    var srv_closed = false;
+    defer if (!srv_closed) srv.deinit();
 
     // Wasm guest imports env.http_get(port: i32, dst_ptr: i32) -> i32 status code and returns status
     const wasm_guest = [_]u8{
@@ -441,7 +446,13 @@ test "WASI-Net: .wasm Guest Module HTTP Request Against Real Loopback Server" {
             s.serveHttp11Once("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPONG") catch {};
         }
     }.run, .{&srv});
-    defer srv_thread.join();
+    defer {
+        if (!srv_closed) {
+            srv.deinit();
+            srv_closed = true;
+        }
+        srv_thread.join();
+    }
 
     const res = try inst.invokeFunctionName(allocator, &store, "test", &.{.{ .i32 = @intCast(srv.port) }});
     defer allocator.free(res);
