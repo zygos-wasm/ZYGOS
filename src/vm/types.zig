@@ -35,6 +35,15 @@ pub const FrameStack = struct {
     }
 };
 
+/// Tag address carried by an exception object materialized from the
+/// host exception channel (zygos_set_host_exception). Tag addresses
+/// are dense indices into Store.tags, assigned at instantiation, so
+/// the largest u32 never names a module tag: no named catch clause
+/// can match it, no guest throw can forge it, and only catch_all /
+/// catch_all_ref (and the legacy try) receive it -- the treatment the
+/// spec gives an exception whose tag the guest cannot name.
+pub const host_exception_tag_addr: u32 = std.math.maxInt(u32);
+
 pub const ExceptionInstance = struct {
     tag_addr: u32,
     values: []Value,

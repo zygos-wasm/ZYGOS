@@ -215,6 +215,7 @@ pub const SafepointManager = struct {
 };
 
 pub threadlocal var ffi_exception_msg: ?[]const u8 = null;
+pub threadlocal var ffi_exception_generation: u64 = 0;
 pub threadlocal var threadlocal_active_store: ?*Store = null;
 
 pub const Store = struct {

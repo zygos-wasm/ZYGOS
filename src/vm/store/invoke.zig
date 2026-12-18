@@ -8,6 +8,7 @@ const module = @import("../../module.zig");
 const wasm_c_api = @import("../../ffi/wasm_c_api.zig");
 const helpers = @import("../helpers.zig");
 const store_def = @import("store_def.zig");
+const vm_types = @import("../types.zig");
 const instance_store = @import("instance_store.zig");
 const memory_store = @import("memory_store.zig");
 const table_store = @import("table_store.zig");
@@ -226,6 +227,25 @@ pub fn createHostFunction(
     return addr;
 }
 
+/// Materialize the pending host exception as an exception object
+/// in the store, so the guest's propagation machinery can deliver
+/// it to a catch clause. The channel carries only a message string,
+/// which becomes no payload: values stays empty. The message is
+/// NOT consumed: it stays readable through zygos_get_host_exception
+/// after the invoke, which is the embedder's error channel. The
+/// delivery is exactly-once because the detection sites compare
+/// the channel generation against the value sampled before the
+/// host call -- a message only raises in the invoke whose call
+/// set it. The object needs no allocation and cannot fail.
+fn materializeHostException(store: *Store) void {
+    if (store.active_exception) |*old| old.deinit(store.allocator);
+    store.active_exception = .{
+        .tag_addr = vm_types.host_exception_tag_addr,
+        .values = &.{},
+        .stack_trace = &.{},
+    };
+}
+
 fn invokeInner(
     allocator: std.mem.Allocator,
     store: *Store,
@@ -268,6 +288,7 @@ fn invokeInner(
 
     switch (func) {
         .host => |h| {
+            const host_exc_gen = store_def.ffi_exception_generation;
             const results = try allocator.alloc(Value, func_type.results.len);
             errdefer allocator.free(results);
 
@@ -301,7 +322,8 @@ fn invokeInner(
                         break :label cb(&w3c_args, &w3c_results);
                     };
 
-                    if (store_def.ffi_exception_msg != null) {
+                    if (store_def.ffi_exception_msg != null and store_def.ffi_exception_generation != host_exc_gen) {
+                        materializeHostException(store);
                         return error.UncaughtException;
                     }
                     if (trap != null) {
@@ -352,7 +374,8 @@ fn invokeInner(
                 try h.func(h.userdata, allocator, store, args, results);
             }
 
-            if (store_def.ffi_exception_msg != null) {
+            if (store_def.ffi_exception_msg != null and store_def.ffi_exception_generation != host_exc_gen) {
+                materializeHostException(store);
                 return error.UncaughtException;
             }
             return results;

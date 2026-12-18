@@ -491,6 +491,7 @@ const ffi_fallback_exception_msg: [:0]const u8 = "OutOfMemory: Failed to allocat
 pub export fn zygos_set_host_exception(store: ?*vm.Store, message: ?[*:0]const u8) void {
     const store_def = @import("vm/store/store_def.zig");
     zygos_clear_host_exception(store);
+    store_def.ffi_exception_generation +%= 1;
 
     const msg_ptr = message orelse {
         store_def.ffi_exception_msg = ffi_fallback_exception_msg;
