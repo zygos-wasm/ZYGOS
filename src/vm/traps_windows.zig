@@ -148,6 +148,17 @@ pub const WindowsTrapHandler = struct {
         gdb_mod.native_snapshot.captureWindowsContext(gdb, ExceptionInfo.ContextRecord);
         gdb.handleHardwareException(interp, pc, record.ExceptionCode, false, fault_addr) catch {};
 
+        // The stop is served and the client resumed the thread: write
+        // the server's current hardware point state into the exception
+        // context, which is the context the thread resumes with
+        // (hw_arming.zig). Without this, a point removed during the
+        // stop would still be armed in the resumed context and trap
+        // again at once.
+        if (comptime builtin.cpu.arch == .x86_64) {
+            const hw_ctx: *gdb_mod.registers.HardwareDebugRegisters.WinContextX64 = @ptrCast(@alignCast(ExceptionInfo.ContextRecord));
+            gdb_mod.hw_arming.syncExceptionContext(gdb, hw_ctx);
+        }
+
         // Consume the planted-breakpoint stop marker. The original bytes are
         // already restored, so the breakpoint byte check below must not skip
         // the instruction; while the thread was parked the marker stayed set

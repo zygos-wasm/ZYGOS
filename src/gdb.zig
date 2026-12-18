@@ -5,6 +5,7 @@ pub const transport = @import("gdb/transport.zig");
 pub const registers = @import("gdb/registers.zig");
 pub const server = @import("gdb/server.zig");
 pub const native_snapshot = @import("gdb/native_snapshot.zig");
+pub const hw_arming = @import("gdb/hw_arming.zig");
 
 // Re-exports preserving 100% public API compatibility
 pub const SocketHandle = transport.SocketHandle;

@@ -7,6 +7,8 @@ const registers = @import("registers.zig");
 const native_breakpoints = @import("native_breakpoints.zig");
 const native_snapshot = @import("native_snapshot.zig");
 const thread_info = @import("thread_info.zig");
+const hw_arming = @import("hw_arming.zig");
+const register_access = @import("register_access.zig");
 const module_pkg = @import("../module.zig");
 const atomic64 = @import("../sync/atomic64.zig");
 const AtomicU64 = atomic64.AtomicU64;
@@ -47,6 +49,10 @@ pub const GdbState = struct {
     patched_func_codes: std.AutoHashMap(u32, []u8),
     has_hw_watchpoint_traps: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     hw_watchpoints_armed_in_cpu: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// Generation of the hardware point state (hw_regs + watchpoints);
+    /// bumped on every committed Z1/Z2/Z3/Z4 change so executing
+    /// threads know when to re-arm (hw_arming.zig).
+    hw_state_gen: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
 
     hw_regs: HardwareDebugRegisters = .{},
     regs_cache: [20]u64 = @splat(0),
@@ -219,7 +225,10 @@ pub const GdbState = struct {
 
     pub inline fn needsSoftwareWatchpointCheck(self: *const GdbState) bool {
         if (self.has_hw_watchpoint_traps.load(.acquire) and self.hw_watchpoints_armed_in_cpu.load(.acquire)) {
-            return false;
+            // The armed flags are global, but arming is per thread: an
+            // executing thread that has not synced the current hardware
+            // state keeps the software check (hw_arming.zig).
+            if (hw_arming.selfSyncCurrent(self)) return false;
         }
         return self.wp_count.load(.acquire) > 0 or self.hw_regs.hasActivePointsAtomic();
     }
@@ -304,6 +313,9 @@ pub const GdbState = struct {
             if (!self.interp_paused.load(.acquire) or !self.running.load(.acquire)) break;
             futexWait(&self.pause_epoch, epoch);
         }
+        // Points planted or removed while this thread was parked take
+        // effect before guest code resumes (hw_arming.zig).
+        hw_arming.syncSelfIfStale(self);
     }
 
     fn matchWatchpointKindLocked(self: *const GdbState, addr: u64) ?registers.TrapKind {
@@ -392,7 +404,7 @@ pub const GdbState = struct {
         self.listener_thread = try std.Thread.spawn(.{}, listenerLoop, .{self});
     }
 
-    fn sendErr(self: *GdbState, fd: SocketHandle) void {
+    pub fn sendErr(self: *GdbState, fd: SocketHandle) void {
         self.sendPacketRaw(fd, "E01");
     }
 
@@ -433,11 +445,6 @@ pub const GdbState = struct {
             'A'...'F' => ch - 'A' + 10,
             else => null,
         };
-    }
-
-    fn parseHexByte(s: []const u8) ?u8 {
-        if (s.len < 2) return null;
-        return ((parseHexNibble(s[0]) orelse return null) << 4) | (parseHexNibble(s[1]) orelse return null);
     }
 
     fn isCommandWithinLimit(cmd: []const u8) bool {
@@ -520,10 +527,10 @@ pub const GdbState = struct {
         if (cmd.len == 0) return self.sendPacketRaw(fd, "");
         switch (cmd[0]) {
             '?' => self.sendPacketRaw(fd, if (self.interp_paused.load(.acquire)) "T05" else "S05"),
-            'g' => if (cmd.len != 1) self.sendErr(fd) else self.handleReadRegisters(fd),
-            'G' => self.handleWriteRegisters(fd, cmd[1..]),
-            'm' => self.handleReadMemory(fd, cmd[1..]),
-            'M' => self.handleWriteMemory(fd, cmd[1..]),
+            'g' => if (cmd.len != 1) self.sendErr(fd) else register_access.handleReadRegisters(self, fd),
+            'G' => register_access.handleWriteRegisters(self, fd, cmd[1..]),
+            'm' => register_access.handleReadMemory(self, fd, cmd[1..]),
+            'M' => register_access.handleWriteMemory(self, fd, cmd[1..]),
             'c', 's' => self.handleContinueOrStep(fd, cmd[1..], cmd[0] == 's'),
             'v' => self.handleVCommand(fd, cmd),
             'Z', 'z' => try self.handlePointOp(fd, cmd, cmd[0] == 'Z'),
@@ -558,7 +565,7 @@ pub const GdbState = struct {
         self.sendPacketRaw(fd, "");
     }
 
-    fn parsePointArgs(rest: []const u8) ?struct { addr: u64, len: usize } {
+    pub fn parsePointArgs(rest: []const u8) ?struct { addr: u64, len: usize } {
         var it = std.mem.splitScalar(u8, rest, ',');
         const addr_str = it.next() orelse return null;
         const len_str = it.next() orelse return null;
@@ -602,7 +609,11 @@ pub const GdbState = struct {
             },
             '1' => if (insert) {
                 _ = self.hw_regs.setHardwareBreakpoint(parsed.addr) catch return self.sendErr(fd);
-            } else self.hw_regs.clearHardwarePoint(parsed.addr),
+                _ = self.hw_state_gen.fetchAdd(1, .acq_rel);
+            } else {
+                self.hw_regs.clearHardwarePoint(parsed.addr);
+                _ = self.hw_state_gen.fetchAdd(1, .acq_rel);
+            },
             '2', '3', '4' => if (insert) {
                 if (parsed.len == 0) return self.sendErr(fd);
                 const kind: WatchpointKind = switch (cmd[1]) {
@@ -611,11 +622,13 @@ pub const GdbState = struct {
                     else => .access,
                 };
                 _ = self.hw_regs.setHardwareWatchpoint(parsed.addr, parsed.len, kind == .write) catch return self.sendErr(fd);
+                _ = self.hw_state_gen.fetchAdd(1, .acq_rel);
                 try self.watchpoints.append(self.allocator, .{ .address = parsed.addr, .size = parsed.len, .kind = kind });
                 self.wp_count.store(self.watchpoints.items.len, .release);
                 self.hw_watchpoints_armed_in_cpu.store(false, .release);
             } else {
                 self.hw_regs.clearHardwarePoint(parsed.addr);
+                _ = self.hw_state_gen.fetchAdd(1, .acq_rel);
                 var idx: usize = self.watchpoints.items.len;
                 while (idx > 0) {
                     idx -= 1;
@@ -636,157 +649,6 @@ pub const GdbState = struct {
         if (std.mem.eql(u8, cmd, "qfThreadInfo")) return thread_info.handleThreadInfoQuery(self, fd);
         if (std.mem.eql(u8, cmd, "qsThreadInfo")) return self.sendPacketRaw(fd, "l");
         self.sendPacketRaw(fd, "");
-    }
-
-    fn valueToU64(loc: types.Value) u64 {
-        return switch (loc) {
-            .i32 => |v| @intCast(@as(u32, @bitCast(v))),
-            .i64 => |v| @bitCast(v),
-            .f32 => |v| @intCast(@as(u32, @bitCast(v))),
-            .f64 => |v| @bitCast(v),
-            .v128 => |v| @intCast(v & 0xFFFFFFFFFFFFFFFF),
-            .funcref, .externref => |v| v orelse 0,
-            .anyref, .eqref, .structref, .arrayref => |v| if (v) |p| @intFromPtr(p) else 0,
-            .contref => |v| if (v) |p| @intFromPtr(p) else 0,
-            .i31ref => |v| v,
-        };
-    }
-
-    fn writeU64ToValue(loc: *types.Value, raw: u64) void {
-        switch (loc.*) {
-            .i32 => loc.* = .{ .i32 = @bitCast(@as(u32, @truncate(raw))) },
-            .i64 => loc.* = .{ .i64 = @bitCast(raw) },
-            .f32 => loc.* = .{ .f32 = @bitCast(@as(u32, @truncate(raw))) },
-            .f64 => loc.* = .{ .f64 = @bitCast(raw) },
-            .i31ref => loc.* = .{ .i31ref = @truncate(raw) },
-            else => {},
-        }
-    }
-
-    fn decodeHexBytes(hex: []const u8, out: []u8) bool {
-        if (hex.len != out.len * 2) return false;
-        for (out, 0..) |*dst, i| dst.* = parseHexByte(hex[i * 2 .. i * 2 + 2]) orelse return false;
-        return true;
-    }
-
-    fn handleReadRegisters(self: *GdbState, fd: SocketHandle) void {
-        var reg_data: [1024]u8 = undefined;
-        var h_pos: usize = 0;
-        self.mutex.lock();
-        var regs: [20]u64 = self.regs_cache;
-        const has_jit_snap = self.jit_reg_snapshot != null;
-        if (self.jit_reg_snapshot) |snap| @memcpy(regs[0..@min(snap.len, regs.len)], snap[0..@min(snap.len, regs.len)]);
-        self.mutex.unlock();
-
-        const pc = self.current_pc.load(.acquire);
-        if (!has_jit_snap) {
-            regs[0] = pc;
-            regs[16] = pc;
-        } else if (pc != 0) regs[16] = pc;
-        if (self.acquireActiveInterp()) |interp| {
-            defer self.releaseActiveInterp();
-            regs[0] = pc;
-            regs[16] = pc;
-            regs[1] = interp.stack.values.items.len;
-            regs[2] = interp.frame_stack.frames.items.len;
-            if (interp.frame_stack.frames.items.len > 0) {
-                const fr = interp.frame_stack.frames.items[interp.frame_stack.frames.items.len - 1];
-                for (fr.locals, 0..) |loc, idx| {
-                    if (idx + 3 >= 16) break;
-                    regs[idx + 3] = valueToU64(loc);
-                }
-            }
-        }
-        for (regs) |r| {
-            for (std.mem.asBytes(&r)) |b| {
-                const bh = std.fmt.bufPrint(reg_data[h_pos..], "{x:0>2}", .{b}) catch break;
-                h_pos += bh.len;
-            }
-        }
-        self.sendPacketRaw(fd, reg_data[0..h_pos]);
-    }
-
-    fn handleWriteRegisters(self: *GdbState, fd: SocketHandle, hex_data: []const u8) void {
-        if (hex_data.len == 0 or hex_data.len % 16 != 0 or hex_data.len > 20 * 16) return self.sendErr(fd);
-        const reg_count = hex_data.len / 16;
-        var decoded: [20]u64 = @splat(0);
-        for (0..reg_count) |r_idx| {
-            var bytes: [8]u8 = undefined;
-            if (!decodeHexBytes(hex_data[r_idx * 16 .. (r_idx + 1) * 16], &bytes)) return self.sendErr(fd);
-            decoded[r_idx] = std.mem.readInt(u64, &bytes, .little);
-        }
-        const old_pc = self.current_pc.load(.acquire);
-        const new_pc = if (reg_count > 16 and decoded[16] != old_pc) decoded[16] else decoded[0];
-        self.mutex.lock();
-        for (0..reg_count) |i| self.regs_cache[i] = decoded[i];
-        self.regs_cache[0] = new_pc;
-        self.regs_cache[16] = new_pc;
-        if (self.jit_reg_snapshot) |snap| {
-            const n = @min(reg_count, snap.len);
-            @memcpy(snap[0..n], decoded[0..n]);
-            if (snap.len > 16) snap[16] = new_pc;
-        }
-        self.mutex.unlock();
-        self.current_pc.store(new_pc, .release);
-        if (self.acquireActiveInterp()) |interp| {
-            defer self.releaseActiveInterp();
-            if (std.math.cast(usize, new_pc)) |pc_usize| interp.current_pc = pc_usize;
-            if (interp.frame_stack.frames.items.len > 0) {
-                const fr = interp.frame_stack.frames.items[interp.frame_stack.frames.items.len - 1];
-                for (fr.locals, 0..) |*loc, idx| {
-                    if (idx + 3 >= reg_count or idx + 3 >= 16) break;
-                    writeU64ToValue(loc, decoded[idx + 3]);
-                }
-            }
-        }
-        self.sendPacketRaw(fd, "OK");
-    }
-
-    fn getGuestMemSlice(interp: *vm.Interpreter, addr: u64, len: usize) ?[]u8 {
-        const mem = interp.getMemory(0) catch return null;
-        const a = std.math.cast(usize, addr) orelse return null;
-        const end_a = std.math.add(usize, a, len) catch return null;
-        return if (end_a <= mem.data.len) mem.data[a..end_a] else null;
-    }
-
-    fn handleReadMemory(self: *GdbState, fd: SocketHandle, args: []const u8) void {
-        const parsed = parsePointArgs(args) orelse return self.sendErr(fd);
-        var hex_buf: [4096]u8 = undefined;
-        if (parsed.len > hex_buf.len / 2) return self.sendErr(fd);
-        var tmp: [2048]u8 = undefined;
-        const bytes: []const u8 = blk: {
-            if (native_breakpoints.readCodeBytes(self, parsed.addr, tmp[0..parsed.len])) break :blk tmp[0..parsed.len];
-            const interp = self.acquireActiveInterp() orelse return self.sendErr(fd);
-            defer self.releaseActiveInterp();
-            const slice = getGuestMemSlice(interp, parsed.addr, parsed.len) orelse return self.sendErr(fd);
-            @memcpy(tmp[0..parsed.len], slice);
-            break :blk tmp[0..parsed.len];
-        };
-        var hp: usize = 0;
-        for (bytes) |b| {
-            const bh = std.fmt.bufPrint(hex_buf[hp..], "{x:0>2}", .{b}) catch return self.sendErr(fd);
-            hp += bh.len;
-        }
-        self.sendPacketRaw(fd, hex_buf[0..hp]);
-    }
-
-    fn handleWriteMemory(self: *GdbState, fd: SocketHandle, args: []const u8) void {
-        var it = std.mem.splitScalar(u8, args, ':');
-        const header = it.next() orelse return self.sendErr(fd);
-        const hex_bytes = it.next() orelse return self.sendErr(fd);
-        if (it.next() != null) return self.sendErr(fd);
-        const parsed = parsePointArgs(header) orelse return self.sendErr(fd);
-        if (parsed.len > 2048 or hex_bytes.len != parsed.len * 2) return self.sendErr(fd);
-        var tmp: [2048]u8 = undefined;
-        if (!decodeHexBytes(hex_bytes, tmp[0..parsed.len])) return self.sendErr(fd);
-        if (native_breakpoints.writeCodeBytes(self, parsed.addr, tmp[0..parsed.len])) return self.sendPacketRaw(fd, "OK");
-        {
-            const interp = self.acquireActiveInterp() orelse return self.sendErr(fd);
-            defer self.releaseActiveInterp();
-            const slice = getGuestMemSlice(interp, parsed.addr, parsed.len) orelse return self.sendErr(fd);
-            @memcpy(slice, tmp[0..parsed.len]);
-        }
-        self.sendPacketRaw(fd, "OK");
     }
 };
 

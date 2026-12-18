@@ -174,6 +174,16 @@ pub fn invokeWithTraps(self: *JitDispatcher, store: *Store, func_idx: u32, args:
     defer store_def.threadlocal_active_store = prev_active_store;
     const prev_thread_id = store.setActiveThreadId(std.Thread.getCurrentId());
     defer _ = store.setActiveThreadId(prev_thread_id);
+    // Hardware debug state arming for this thread (hw_arming.zig).
+    // The exit defer is registered at function scope on purpose: a
+    // defer inside the if block would run at the end of the block,
+    // disarming the thread again before any guest code executes.
+    const hw_gdb: ?*gdb_pkg.GdbState = if (store.gdb_state) |gdb_ptr|
+        @as(*gdb_pkg.GdbState, @ptrCast(@alignCast(gdb_ptr)))
+    else
+        null;
+    if (hw_gdb) |gdb| gdb_pkg.hw_arming.enterExecution(gdb);
+    defer if (hw_gdb) |gdb| gdb_pkg.hw_arming.exitExecution(gdb);
     self.lockShared();
     var has_breakpoints = false;
     var func_addr: u32 = 0;

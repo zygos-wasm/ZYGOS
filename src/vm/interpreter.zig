@@ -566,6 +566,22 @@ pub const Interpreter = struct {
         self.store.safepoint_mgr.registerThread();
         defer self.store.safepoint_mgr.unregisterThread();
 
+        // Hardware debug state arming for this thread (hw_arming.zig):
+        // the interpreter entry pairs with the dispatcher entry so a
+        // thread that only ever interprets still arms itself. The exit
+        // defer is registered at function scope on purpose: a defer
+        // inside a nested block would run at the end of that block,
+        // disarming the thread again before any guest code executes.
+        const gdb_root = @import("../gdb.zig");
+        var hw_gdb: ?*gdb_root.GdbState = null;
+        if (comptime !@import("build_options").wasm_freestanding_minimal) {
+            if (self.store.gdb_state) |opaque_gdb| {
+                hw_gdb = @as(*gdb_root.GdbState, @ptrCast(@alignCast(opaque_gdb)));
+            }
+        }
+        if (hw_gdb) |gdb| gdb_root.hw_arming.enterExecution(gdb);
+        defer if (hw_gdb) |gdb| gdb_root.hw_arming.exitExecution(gdb);
+
         // Protection-key access (Linux MPK / POR_EL0) for this host thread:
         // registering grants access to every store memory's key, and the
         // window restores each key's previous access state when the execute
