@@ -39,6 +39,16 @@ const futex_helpers = struct {
             var exp = expected;
             var neg_100ns: std.os.windows.LARGE_INTEGER = -@as(std.os.windows.LARGE_INTEGER, @intCast(timeout_ms * 10_000));
             _ = std.os.windows.ntdll.RtlWaitOnAddress(&ptr.raw, &exp, @sizeOf(u32), &neg_100ns);
+        } else if (comptime builtin.os.tag != .freestanding and builtin.link_libc) {
+            const c_sleep = struct {
+                extern "c" fn nanosleep(req: *const std.c.timespec, rem: ?*std.c.timespec) c_int;
+            };
+            const slice_ms: u64 = @min(timeout_ms, 5);
+            const req: std.c.timespec = .{
+                .sec = 0,
+                .nsec = @intCast(slice_ms * std.time.ns_per_ms),
+            };
+            _ = c_sleep.nanosleep(&req, null);
         } else {
             std.atomic.spinLoopHint();
         }
@@ -54,8 +64,33 @@ const PosixPthread = if (builtin.os.tag != .windows and builtin.os.tag != .frees
     extern "c" fn pthread_cancel(thread: std.Thread.Handle) c_int;
     extern "c" fn pthread_setcancelstate(state: c_int, oldstate: ?*c_int) c_int;
     extern "c" fn pthread_setcanceltype(cancel_type: c_int, oldtype: ?*c_int) c_int;
-    extern "c" fn pthread_kill(thread: std.Thread.Handle, sig: c_int) c_int;
+    extern "c" fn nanosleep(req: *const std.c.timespec, rem: ?*std.c.timespec) c_int;
 } else struct {};
+
+/// Repeatedly delivers SIGUSR1 to a sandbox worker thread until it unwinds
+/// via traps.sigusr1Handler -> zygosLongJmp(&active_jmp_buf, 7) and marks
+/// completed_futex, or until max_wait_ms elapses.
+pub fn interruptPosixWorkerByUsr1(
+    handle: std.Thread.Handle,
+    completed_futex: *const std.atomic.Value(u32),
+    sandbox_armed: *const std.atomic.Value(bool),
+    max_wait_ms: u64,
+) bool {
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .freestanding or !builtin.link_libc) {
+        return completed_futex.load(.acquire) != 0;
+    }
+    const start_ms = time_helpers.getMilliTimestamp();
+    const sleep_req: std.c.timespec = .{ .sec = 0, .nsec = 10 * std.time.ns_per_ms };
+    while (completed_futex.load(.acquire) == 0) {
+        if (sandbox_armed.load(.acquire)) {
+            _ = std.c.pthread_kill(handle, std.posix.SIG.USR1);
+        }
+        if (completed_futex.load(.acquire) != 0) return true;
+        if (time_helpers.getMilliTimestamp() -| start_ms >= max_wait_ms) break;
+        _ = PosixPthread.nanosleep(&sleep_req, null);
+    }
+    return completed_futex.load(.acquire) != 0;
+}
 
 /// Executes a function in a restricted environment with quota allocation and native panic isolation.
 /// Guarantees that threads are safely joined, eliminating Use-After-Free vulnerabilities.
@@ -73,6 +108,7 @@ pub fn runSandboxed(
         quota_alloc: vm.QuotaAllocator,
         a: ArgsType,
         completed_futex: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+        sandbox_armed: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
         cancelled_flag: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
         in_allocator: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
         result: ?T = null,
@@ -145,8 +181,9 @@ pub fn runSandboxed(
             if (comptime vm.traps.has_native_jmp or vm.traps.has_posix_signals) {
                 if (comptime vm.traps.has_posix_signals) {
                     vm.traps.initTraps();
+                    vm.traps.unblockSignals();
                 }
-                vm.traps.is_in_sandbox = true;
+                @atomicStore(bool, &vm.traps.is_in_sandbox, true, .seq_cst);
                 vm.traps.sandbox_panic_msg = null;
                 const setjmp_res = vm.traps.zygosSetJmp(&vm.traps.active_jmp_buf);
                 if (setjmp_res == 2) {
@@ -156,9 +193,10 @@ pub fn runSandboxed(
                     ctx.err = error.SandboxTimeout;
                     return;
                 }
+                ctx.sandbox_armed.store(true, .release);
             }
             defer if (comptime vm.traps.has_native_jmp or vm.traps.has_posix_signals) {
-                vm.traps.is_in_sandbox = false;
+                @atomicStore(bool, &vm.traps.is_in_sandbox, false, .seq_cst);
             };
 
             const sandboxed_alloc = ctx.cancellableAllocator();
@@ -214,16 +252,21 @@ pub fn runSandboxed(
                 }
             } else if (comptime builtin.os.tag != .freestanding and builtin.link_libc) {
                 if (!ctx.in_allocator.load(.acquire) and ctx.completed_futex.load(.acquire) == 0) {
-                    _ = PosixPthread.pthread_cancel(thread.getHandle());
                     if (comptime builtin.os.tag == .macos) {
-                        // Darwin libsystem_pthread does not deliver an async signal to break out of
-                        // a pure user-space spinloop on pthread_cancel; deliver SIGUSR1 so
-                        // traps.sigusr1Handler unwinds via zygosLongJmp(&active_jmp_buf, 7).
-                        _ = PosixPthread.pthread_kill(thread.getHandle(), @intCast(@backingInt(std.posix.SIG.USR1)));
-                    }
-                    thread.join();
-                    if (ctx.completed_futex.load(.acquire) == 0) {
-                        ctx.release();
+                        // Darwin libsystem_pthread does not break a pure user-space spinloop
+                        // on pthread_cancel; deliver SIGUSR1 until the armed worker unwinds
+                        // via traps.sigusr1Handler -> zygosLongJmp(&active_jmp_buf, 7).
+                        if (interruptPosixWorkerByUsr1(thread.getHandle(), &ctx.completed_futex, &ctx.sandbox_armed, 3000)) {
+                            thread.join();
+                        } else {
+                            thread.detach();
+                        }
+                    } else {
+                        _ = PosixPthread.pthread_cancel(thread.getHandle());
+                        thread.join();
+                        if (ctx.completed_futex.load(.acquire) == 0) {
+                            ctx.release();
+                        }
                     }
                 } else {
                     thread.detach();

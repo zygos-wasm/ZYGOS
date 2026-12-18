@@ -173,3 +173,35 @@ test "ZYGOS - Trap CPU PC Recovery inside Registered JIT Code Region (VEH/POSIX)
         try std.testing.expect(info.in_jit_code);
     }
 }
+
+test "Hardware Traps - nested posixSignalHandler outside sandbox terminates without recursion" {
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .freestanding or !builtin.link_libc) return;
+
+    const c_proc = struct {
+        extern "c" fn fork() std.c.pid_t;
+        extern "c" fn waitpid(pid: std.c.pid_t, status: *c_int, options: c_int) std.c.pid_t;
+    };
+
+    const pid = c_proc.fork();
+    try std.testing.expect(pid >= 0);
+    if (pid == 0) {
+        const traps = zygos.vm.traps;
+        traps.initTraps();
+        @atomicStore(bool, &traps.is_in_sandbox, false, .seq_cst);
+        @atomicStore(bool, &traps.is_in_jit, false, .seq_cst);
+        @atomicStore(bool, &traps.is_in_interpreter, false, .seq_cst);
+        traps.in_trap_handler = true;
+        var dummy_info = std.mem.zeroes(std.posix.siginfo_t);
+        traps.posixSignalHandler(std.posix.SIG.ILL, &dummy_info, null);
+        // Must never return.
+        std.process.exit(99);
+    }
+
+    var status: c_int = 0;
+    const waited = c_proc.waitpid(pid, &status, 0);
+    try std.testing.expectEqual(pid, waited);
+    // WIFEXITED: (status & 0x7f) == 0; WEXITSTATUS: (status >> 8) & 0xff.
+    try std.testing.expectEqual(@as(c_int, 0), status & 0x7f);
+    const expected_exit: c_int = 128 + @as(c_int, @intCast(@backingInt(std.posix.SIG.ILL)));
+    try std.testing.expectEqual(expected_exit, (status >> 8) & 0xff);
+}

@@ -90,8 +90,19 @@ fn performTailCall(
     func_addr: u32,
     func_type: FuncType,
 ) WasmError!void {
-    const args = try self.allocator.alloc(Value, func_type.params.len);
-    defer self.allocator.free(args);
+    // Keep common tail-call argument staging on the stack so tight return_call
+    // loops perform zero heap alloc/free cycles per hop (avoiding millions of
+    // SafeAllocator.captureStackTrace DWARF unwinds on macOS debug builds).
+    var stack_args: [32]Value = undefined;
+    var heap_args: ?[]Value = null;
+    defer if (heap_args) |h| self.allocator.free(h);
+    const args: []Value = if (func_type.params.len <= stack_args.len)
+        stack_args[0..func_type.params.len]
+    else blk: {
+        const h = try self.allocator.alloc(Value, func_type.params.len);
+        heap_args = h;
+        break :blk h;
+    };
     var i: usize = func_type.params.len;
     while (i > 0) {
         i -= 1;
@@ -122,12 +133,14 @@ fn performTailCall(
             if (num_locals > 65536) return error.IntegerOverflow;
 
             const top_frame = &self.frame_stack.frames.items[frame_depth - 1];
-            if (self.allocator.resize(top_frame.locals, num_locals)) {
-                top_frame.locals.len = num_locals;
-            } else {
-                const new_locals = try self.allocator.alloc(Value, num_locals);
-                self.allocator.free(top_frame.locals);
-                top_frame.locals = new_locals;
+            if (num_locals != top_frame.locals.len) {
+                if (self.allocator.resize(top_frame.locals, num_locals)) {
+                    top_frame.locals.len = num_locals;
+                } else {
+                    const new_locals = try self.allocator.alloc(Value, num_locals);
+                    self.allocator.free(top_frame.locals);
+                    top_frame.locals = new_locals;
+                }
             }
 
             self.cleanLocalAllocations(frame_depth);

@@ -282,3 +282,134 @@ test "Security & Determinism - Multi-CPU Float Divergence Stress Test" {
         try std.testing.expectEqual(ref_context.result_bits_64, contexts[i].result_bits_64);
     }
 }
+
+test "Parser Sandbox - SIGUSR1 unwind interrupts spinloop even when parent masks SIGUSR1" {
+    const builtin = @import("builtin");
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .freestanding or !builtin.link_libc) return;
+
+    const c_sig = struct {
+        extern "c" fn pthread_sigmask(how: c_int, set: ?*const std.posix.sigset_t, oldset: ?*std.posix.sigset_t) c_int;
+    };
+    var block_set = std.posix.sigemptyset();
+    std.posix.sigaddset(&block_set, std.posix.SIG.USR1);
+    var old_mask = std.posix.sigemptyset();
+    try std.testing.expectEqual(@as(c_int, 0), c_sig.pthread_sigmask(std.posix.SIG.BLOCK, &block_set, &old_mask));
+    defer _ = c_sig.pthread_sigmask(std.posix.SIG.SETMASK, &old_mask, null);
+
+    const State = struct {
+        completed: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+        armed: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+        unwound_code: std.atomic.Value(i32) = std.atomic.Value(i32).init(0),
+        fn run(st: *@This()) void {
+            defer st.completed.store(1, .release);
+            zygos.traps.initTraps();
+            zygos.traps.unblockSignals();
+            @atomicStore(bool, &zygos.traps.is_in_sandbox, true, .seq_cst);
+            defer @atomicStore(bool, &zygos.traps.is_in_sandbox, false, .seq_cst);
+            const res = zygos.traps.zygosSetJmp(&zygos.traps.active_jmp_buf);
+            if (res != 0) {
+                st.unwound_code.store(res, .release);
+                return;
+            }
+            st.armed.store(true, .release);
+            while (true) {}
+        }
+    };
+
+    var st: State = .{};
+    const t = try std.Thread.spawn(.{}, State.run, .{&st});
+    const ok = zygos.parser_sandbox.interruptPosixWorkerByUsr1(t.getHandle(), &st.completed, &st.armed, 2000);
+    try std.testing.expect(ok);
+    t.join();
+    try std.testing.expectEqual(@as(i32, 7), st.unwound_code.load(.acquire));
+}
+
+test "Interpreter Tail Call - return_call loop performs zero heap allocations per hop" {
+    const allocator = std.testing.allocator;
+
+    const CountingAllocator = struct {
+        child: std.mem.Allocator,
+        ops: usize = 0,
+        fn alloc(ptr: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.ops += 1;
+            return self.child.rawAlloc(len, alignment, ret_addr);
+        }
+        fn resize(ptr: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.ops += 1;
+            return self.child.rawResize(memory, alignment, new_len, ret_addr);
+        }
+        fn remap(ptr: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.ops += 1;
+            return self.child.rawRemap(memory, alignment, new_len, ret_addr);
+        }
+        fn free(ptr: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.ops += 1;
+            self.child.rawFree(memory, alignment, ret_addr);
+        }
+        fn getAllocator(self: *@This()) std.mem.Allocator {
+            return .{
+                .ptr = self,
+                .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free },
+            };
+        }
+    };
+
+    // (func (param i64) (result i64)
+    //   local.get 0; i64.eqz; if (result i64) i64.const 0 else local.get 0; i64.const 1; i64.sub; return_call 0 end)
+    var store = zygos.vm.Store.init(allocator);
+    defer store.deinit();
+    var mod = zygos.module.Module{ .allocator = allocator };
+    defer mod.deinit();
+
+    mod.types = try allocator.alloc(zygos.types.CompositeType, 1);
+    mod.types[0] = .{
+        .def = .{ .func = .{
+            .params = try allocator.dupe(zygos.types.ValType, &.{.i64}),
+            .results = try allocator.dupe(zygos.types.ValType, &.{.i64}),
+        } },
+        .super_types = &.{},
+        .is_final = true,
+        .rec_group_id = 0,
+    };
+    mod.codes = try allocator.alloc(zygos.module.FuncBody, 1);
+    mod.codes[0] = .{
+        .locals = try allocator.dupe(zygos.module.Locals, &.{}),
+        .code = try allocator.dupe(u8, &.{
+            0x20, 0x00, // local.get 0
+            0x50, // i64.eqz
+            0x04, 0x7E, // if (result i64)
+            0x42, 0x00, // i64.const 0
+            0x05, // else
+            0x20, 0x00, // local.get 0
+            0x42, 0x01, // i64.const 1
+            0x7D, // i64.sub
+            0x12, 0x00, // return_call 0
+            0x0B, // end if
+            0x0B, // end func
+        }),
+    };
+    mod.functions = try allocator.dupe(u32, &.{0});
+
+    var linker = zygos.vm.Linker.init(allocator);
+    defer linker.deinit();
+    var instance = try zygos.vm.instantiate(allocator, &store, &mod, &linker);
+    defer instance.deinit();
+
+    var counting = CountingAllocator{ .child = allocator };
+    const c_alloc = counting.getAllocator();
+
+    // Execute 2000 tail-call hops through the interpreter; only outer invokeFunction
+    // setup/teardown may allocate, never the 2000 return_call hops in performTailCall.
+    const ops_before = counting.ops;
+    const res = try zygos.vm.invokeFunction(c_alloc, &store, 0, &.{.{ .i64 = 2000 }});
+    const ops_during = counting.ops - ops_before;
+    defer c_alloc.free(res);
+
+    try std.testing.expectEqual(@as(usize, 1), res.len);
+    try std.testing.expectEqual(@as(i64, 0), res[0].i64);
+    try std.testing.expect(ops_during < 32);
+}

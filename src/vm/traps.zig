@@ -369,21 +369,44 @@ pub fn sigusr1Handler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, ctx_
         @atomicStore(bool, &is_in_jit, false, .seq_cst);
         @atomicStore(bool, &is_in_interpreter, false, .seq_cst);
         zygosLongJmp(&active_jmp_buf, 3);
-    } else if (is_in_sandbox) {
-        is_in_sandbox = false;
+    } else if (@atomicLoad(bool, &is_in_sandbox, .acquire)) {
+        @atomicStore(bool, &is_in_sandbox, false, .seq_cst);
         zygosLongJmp(&active_jmp_buf, 7);
     }
+}
+
+/// Restores default dispositions for all trapped synchronous signals and
+/// terminates via async-signal-safe _exit so nested faults never re-enter
+/// posixSignalHandler (on Darwin arm64, std.process.abort() raises SIGILL/SIGTRAP
+/// which otherwise recurses infinitely under SA_NODEFER).
+pub fn terminateFatalSignal(sig: i32) noreturn {
+    if (comptime has_posix_signals) {
+        const dfl_act: std.posix.Sigaction = .{
+            .handler = .{ .handler = std.posix.SIG.DFL },
+            .mask = std.mem.zeroes(std.posix.sigset_t),
+            .flags = 0,
+        };
+        const trap_sigs = [_]std.posix.SIG{ .SEGV, .BUS, .FPE, .ILL, .TRAP };
+        for (trap_sigs) |s| std.posix.sigaction(s, &dfl_act, null);
+        if (comptime builtin.link_libc) {
+            const c_exit = struct {
+                extern "c" fn _exit(status: c_int) noreturn;
+            };
+            c_exit._exit(128 + @as(c_int, @intCast(sig & 0x7f)));
+        }
+    }
+    std.process.exit(128 + @as(u8, @intCast(sig & 0x7f)));
 }
 
 pub fn posixSignalHandler(sig_enum: std.posix.SIG, info: *const std.posix.siginfo_t, ctx_ptr: ?*const anyopaque) callconv(.c) void {
     const sig: i32 = @intCast(@backingInt(sig_enum));
     if (in_trap_handler) {
-        if (is_in_sandbox or @atomicLoad(bool, &is_in_jit, .acquire) or @atomicLoad(bool, &is_in_interpreter, .acquire)) {
+        if (@atomicLoad(bool, &is_in_sandbox, .acquire) or @atomicLoad(bool, &is_in_jit, .acquire) or @atomicLoad(bool, &is_in_interpreter, .acquire)) {
             in_trap_handler = false;
             sandbox_panic_msg = "Nested hardware trap inside signal handler";
             zygosLongJmp(&active_jmp_buf, 2);
         }
-        std.process.abort();
+        terminateFatalSignal(sig);
     }
     in_trap_handler = true;
     defer in_trap_handler = false;
@@ -652,7 +675,7 @@ pub fn posixSignalHandler(sig_enum: std.posix.SIG, info: *const std.posix.siginf
         }
     }
 
-    std.process.exit(128 + @as(u8, @intCast(sig)));
+    terminateFatalSignal(sig);
 }
 
 pub noinline fn initTraps() void {
