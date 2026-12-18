@@ -190,13 +190,13 @@ jobs:
             exit 1
           fi
 
-          # Direct run with exact failing seed so macOS ReportCrash can emit an .ips crash report.
-          echo "[u12.1] Direct run with --seed=0x30d9dcc1..."
-          for attempt in 1 2 3; do
-            echo "[u12.1] direct attempt=$attempt"
-            "$TEST_BIN" --cache-dir=.zig-cache --seed=0x30d9dcc1 2>&1 | tee "$CAP_DIR/direct_attempt_${attempt}.log"
+          # Direct runs with the three known failing seeds (cycles 48/49/54) so macOS
+          # ReportCrash can emit an .ips crash report.
+          for seed in 0x30d9dcc1 0x1e425681 0x2af6997; do
+            echo "[u12.1] Direct run with --seed=$seed..."
+            "$TEST_BIN" --cache-dir=.zig-cache --seed=$seed 2>&1 | tee "$CAP_DIR/direct_seed_${seed}.log"
             DRC=${PIPESTATUS[0]}
-            echo "[u12.1] direct attempt=$attempt RC=$DRC"
+            echo "[u12.1] direct seed=$seed RC=$DRC"
             if [ "$DRC" -ne 0 ]; then
               break
             fi
@@ -206,8 +206,8 @@ jobs:
           # so legitimate Wasm OOB/arithmetic traps are not intercepted, and stop on fatal SIGTRAP/SIGABRT
           # (including Zig's recursive-panic @trap(), exit 133).
           if command -v lldb >/dev/null 2>&1; then
-            for attempt in 1 2 3; do
-              echo "[u12.1] lldb attempt=$attempt (--seed=0x30d9dcc1)"
+            for seed in 0x30d9dcc1 0x1e425681 0x2af6997; do
+              echo "[u12.1] lldb run (--seed=$seed)"
               lldb -b \
                 -o "process handle SIGSEGV -s false -p true -n false" \
                 -o "process handle SIGBUS -s false -p true -n false" \
@@ -215,15 +215,16 @@ jobs:
                 -o "process handle SIGFPE -s false -p true -n false" \
                 -o "process handle SIGTRAP -s true -p true -n true" \
                 -o "process handle SIGABRT -s true -p true -n true" \
-                -o "run --cache-dir=.zig-cache --seed=0x30d9dcc1" \
+                -o "settings set -- target.run-args --cache-dir=.zig-cache --seed=$seed" \
+                -o "run" \
                 -o "thread list" \
                 -o "thread backtrace all" \
                 -o "register read" \
                 -o "image lookup -v -a \$pc" \
                 -o "quit" \
-                -- "$TEST_BIN" 2>&1 | tee "$CAP_DIR/lldb_attempt_${attempt}.log"
-              if grep -qE "(stop reason = signal SIG(TRAP|ABRT|SEGV|BUS)|recursive panic|Segmentation fault)" "$CAP_DIR/lldb_attempt_${attempt}.log"; then
-                echo "[u12.1] Captured crash in lldb attempt=$attempt"
+                -- "$TEST_BIN" 2>&1 | tee "$CAP_DIR/lldb_seed_${seed}.log"
+              if grep -qE "(stop reason = signal SIG(TRAP|ABRT|SEGV|BUS)|recursive panic|Segmentation fault)" "$CAP_DIR/lldb_seed_${seed}.log"; then
+                echo "[u12.1] Captured crash in lldb seed=$seed"
                 break
               fi
             done
