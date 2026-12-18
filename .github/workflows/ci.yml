@@ -142,15 +142,17 @@ jobs:
           echo "$(cygpath -w "$HOME/.elan/bin")" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
 
+      # Keep in sync with "Run Full ZYGOS Test Suite (macOS instrumented)" below; update both steps together.
       - name: Run Full ZYGOS Test Suite
         if: runner.os != 'macOS'
         run: zig build test --summary all
 
+      # Keep in sync with "Run Full ZYGOS Test Suite" above; update both steps together.
       - name: Run Full ZYGOS Test Suite (macOS instrumented)
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          LOG="$(mktemp /tmp/zygos-macos-suite.XXXXXX.log)"
+          LOG="$(mktemp /tmp/zygos-macos-suite.XXXXXX)"
           SILENCE_SECS="${MACOS_WATCH_SILENCE_SECS:-300}"
           POLL_SECS="${MACOS_WATCH_POLL_SECS:-15}"
           WATCHER_PID=""
