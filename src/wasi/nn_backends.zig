@@ -338,6 +338,20 @@ pub fn tryAppleAccelerateSgemm(
     return true;
 }
 
+/// Applies the SiLU activation to GEMM results in place: each value is
+/// clamped to [-80, 80] for the exponential and mapped through
+/// x / (1 + exp(-x)). Every GEMM+SiLU dispatch path in this module
+/// applies this epilogue to its output; the Vulkan and CUDA paths run
+/// the same loop after copying results back to host memory, and the
+/// Apple Accelerate path runs it on the sgemm output, which carries no
+/// activation of its own.
+pub fn applySiluEpilogue(out_c: []f32) void {
+    for (out_c) |*val| {
+        const clamped = std.math.clamp(val.*, -80.0, 80.0);
+        val.* = val.* / (1.0 + std.math.exp(-clamped));
+    }
+}
+
 /// Dispatches native NN graph runtime (ONNX Runtime / OpenVINO) first when applicable.
 pub fn tryRunSerializedGraph(
     allocator: std.mem.Allocator,
@@ -376,7 +390,10 @@ pub fn tryRunGemmSiluAccelerated(
         } else |_| {}
     }
     if (target_int == 5) {
-        if (tryAppleAccelerateSgemm(m, n, k, a, b, out_c, null)) return .coreml_metal;
+        if (tryAppleAccelerateSgemm(m, n, k, a, b, out_c, null)) {
+            applySiluEpilogue(out_c);
+            return .coreml_metal;
+        }
     }
     return null;
 }
@@ -549,7 +566,10 @@ pub const NnBackendCache = struct {
             if (vk_ok) return .vulkan_gpu;
         }
         if (target_int == 5) {
-            if (tryAppleAccelerateSgemm(m, n, k, a, b, out_c, null)) return .coreml_metal;
+            if (tryAppleAccelerateSgemm(m, n, k, a, b, out_c, null)) {
+                applySiluEpilogue(out_c);
+                return .coreml_metal;
+            }
         }
         return null;
     }

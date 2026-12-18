@@ -175,3 +175,26 @@ test "WASI-NN Runtime Parity: OpenVINO, TensorRT, CoreML & Multi-Accelerator Dis
     var dummy_out: [4]f32 = undefined;
     try std.testing.expectEqual(@as(?zygos.nn_backends.AcceleratorUsed, null), zygos.nn_backends.tryRunSerializedGraph(allocator, 0, false, &weights_bytes, &dims, &input_floats, &dummy_out));
 }
+
+test "WASI-NN SiLU epilogue: shared activation of the GEMM dispatch paths" {
+    // Every GEMM+SiLU dispatch path promises SiLU(A * B). The Vulkan and
+    // CUDA paths apply the activation after copying results back; the
+    // Apple Accelerate path applies this shared epilogue to the raw
+    // sgemm output. Feeding the epilogue the pre-activation values of an
+    // identity GEMM must yield the same numbers the multi-accelerator
+    // parity test above expects from a full dispatch.
+    const pre = [_]f32{ 1.0, -2.0, 0.25, 2.0 };
+    var buf = pre;
+    zygos.nn_backends.applySiluEpilogue(&buf);
+    for (pre, buf) |inp, got| {
+        const expected = inp / (1.0 + std.math.exp(-inp));
+        try std.testing.expectApproxEqAbs(expected, got, 1e-5);
+    }
+
+    // Large magnitudes saturate through the clamp instead of
+    // overflowing the exponential.
+    var big = [_]f32{ 1000.0, -1000.0 };
+    zygos.nn_backends.applySiluEpilogue(&big);
+    try std.testing.expectApproxEqAbs(@as(f32, 1000.0), big[0], 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.0), big[1], 1e-3);
+}
