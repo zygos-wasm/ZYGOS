@@ -58,7 +58,10 @@ threadlocal var tls_gen: u32 = 0;
 threadlocal var tls_depth: u32 = 0;
 threadlocal var tls_armed_nonempty: bool = false;
 
-const self_sync_supported = builtin.os.tag == .windows and builtin.cpu.arch == .x86_64;
+/// Read by the packet handler (server.zig): on platforms without
+/// the self-sync, a hardware execution point in a JIT code region
+/// falls back to the software patch machinery so the point fires.
+pub const self_sync_supported = builtin.os.tag == .windows and builtin.cpu.arch == .x86_64;
 
 const win32 = struct {
     pub extern "kernel32" fn OpenThread(dwDesiredAccess: u32, bInheritHandle: i32, dwThreadId: u32) callconv(.winapi) ?*anyopaque;

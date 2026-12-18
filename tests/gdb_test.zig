@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const zygos = @import("zygos");
 const vm = zygos.vm;
 
@@ -205,24 +206,38 @@ test "GDB RSP Server - Complete Debugging Flow" {
     reply = try receiveClientReply(&client, io.io(), &reply_buf, false);
     try std.testing.expectEqualStrings("T05", reply);
 
+    // Register field offsets in the 'g' reply, in hex chars. On
+    // x86_64 the server answers in the canonical layout of the
+    // target description it serves: the interpreter's pc, stack
+    // depth, frame depth and local 0 ride in the rip, rsp, rbp and
+    // rax fields. Elsewhere the reply keeps the internal slot order
+    // (pc, stack, frame, locals from slot 3).
+    const canon = builtin.cpu.arch == .x86_64;
+    const rip_off: usize = if (canon) 256 else 0;
+    const rsp_off: usize = if (canon) 112 else 16;
+    const rbp_off: usize = if (canon) 96 else 32;
+    const rax_off: usize = if (canon) 0 else 48;
+    const g_len: usize = if (canon) 1120 else 20 * 16;
+
     // 5. Read registers at PC=2
     try sendClientPacket(&client, io.io(), "g");
     reply = try receiveClientReply(&client, io.io(), &reply_buf, true);
-    var pc = try hexDecodeToU64(reply[0..16]);
-    var sp = try hexDecodeToU64(reply[16..32]);
-    const fp = try hexDecodeToU64(reply[32..48]);
+    var pc = try hexDecodeToU64(reply[rip_off .. rip_off + 16]);
+    var sp = try hexDecodeToU64(reply[rsp_off .. rsp_off + 16]);
+    const fp = try hexDecodeToU64(reply[rbp_off .. rbp_off + 16]);
     try std.testing.expectEqual(@as(u64, 2), pc);
     try std.testing.expectEqual(@as(u64, 0), sp);
     try std.testing.expectEqual(@as(u64, 1), fp);
 
-    // 6. Write local[0] via 'G' (regs[3] = 5) and verify via 'g'
-    var write_pkt: [1 + 20 * 16]u8 = undefined;
+    // 6. Write local[0] via 'G' (the rax field, internal slot 3)
+    // and verify via 'g'
+    var write_pkt: [1 + 1120]u8 = undefined;
     write_pkt[0] = 'G';
-    @memcpy(write_pkt[1..], reply[0 .. 20 * 16]);
+    @memcpy(write_pkt[1 .. 1 + g_len], reply[0..g_len]);
     var hex5: [16]u8 = undefined;
     u64ToHexLE(5, &hex5);
-    @memcpy(write_pkt[1 + 3 * 16 .. 1 + 4 * 16], &hex5);
-    try sendClientPacket(&client, io.io(), &write_pkt);
+    @memcpy(write_pkt[1 + rax_off .. 1 + rax_off + 16], &hex5);
+    try sendClientPacket(&client, io.io(), write_pkt[0 .. 1 + g_len]);
     reply = try receiveClientReply(&client, io.io(), &reply_buf, true);
     try std.testing.expectEqualStrings("OK", reply);
 
@@ -234,9 +249,9 @@ test "GDB RSP Server - Complete Debugging Flow" {
     // 8. Read registers at PC=4
     try sendClientPacket(&client, io.io(), "g");
     reply = try receiveClientReply(&client, io.io(), &reply_buf, true);
-    pc = try hexDecodeToU64(reply[0..16]);
-    sp = try hexDecodeToU64(reply[16..32]);
-    const local0 = try hexDecodeToU64(reply[48..64]);
+    pc = try hexDecodeToU64(reply[rip_off .. rip_off + 16]);
+    sp = try hexDecodeToU64(reply[rsp_off .. rsp_off + 16]);
+    const local0 = try hexDecodeToU64(reply[rax_off .. rax_off + 16]);
     try std.testing.expectEqual(@as(u64, 4), pc);
     try std.testing.expectEqual(@as(u64, 1), sp);
     try std.testing.expectEqual(@as(u64, 5), local0);
@@ -256,7 +271,7 @@ test "GDB RSP Server - Complete Debugging Flow" {
 
     try sendClientPacket(&client, io.io(), "g");
     reply = try receiveClientReply(&client, io.io(), &reply_buf, true);
-    pc = try hexDecodeToU64(reply[0..16]);
+    pc = try hexDecodeToU64(reply[rip_off .. rip_off + 16]);
     try std.testing.expectEqual(@as(u64, 22), pc);
 
     try sendClientPacket(&client, io.io(), "z0,16,0");

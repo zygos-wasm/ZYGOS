@@ -23,7 +23,7 @@ const zygos = @import("zygos");
 //
 // Protocol with the driving script, on stdout:
 //   ZYGOS-GDB-E2E READY port=<p> code_addr=0x<a> guest_addr=0x<g> guest_off=0x<o> orig_byte=0x<bb> os=<tag>
-//   ZYGOS-GDB-E2E RESULT phase=<n> value=<v> stop=<served|absent>   (n = 2..5)
+//   ZYGOS-GDB-E2E RESULT phase=<n> value=<v> stop=<served|absent> stack_ref=0x<a>   (n = 2..5)
 //   ZYGOS-GDB-E2E FAIL phase=<n> reason=<name>   (exit code 3)
 // The host exits 0 after the last invocation completes and the session
 // is closed (client detach/quit, stdin EOF, or a bounded grace period).
@@ -31,7 +31,6 @@ const zygos = @import("zygos");
 const watchdog_ms: i64 = 120_000;
 const grace_ms: i64 = 30_000;
 const poll_ms: u32 = 10;
-const settle_ms: u32 = 300;
 
 // The argument the watchpoint round makes the writer store at the
 // guest address: distinct from the validation probe's word, so the
@@ -151,10 +150,16 @@ const InvokeWorker = struct {
     result: i64 = 0,
     failed: bool = false,
     completed: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    // Address of a frame local of this worker's own stack, published
+    // so the script can check the stack pointer the client reads at
+    // a stop against the stack the invocation really ran on.
+    stack_anchor: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
 
     fn run(self: *@This()) void {
         zygos.vm.setActiveStore(self.store);
         defer zygos.vm.setActiveStore(null);
+        var anchor: u8 = 0;
+        self.stack_anchor.store(@intFromPtr(&anchor), .release);
         if (self.disp.invoke(self.store, self.func_idx, self.args_buf[0..self.arg_len])) |res| {
             self.result = res;
         } else |_| {
@@ -164,7 +169,7 @@ const InvokeWorker = struct {
     }
 };
 
-const RoundOutcome = struct { value: i64, stop_served: bool };
+const RoundOutcome = struct { value: i64, stop_served: bool, stack_ref: u64 = 0 };
 
 // Invoke once for a round and report the outcome. A stop is served
 // when the server parks the worker in a debugger stop at any point
@@ -178,14 +183,16 @@ fn runRound(
     func_idx: u32,
     args: []const i64,
 ) RoundOutcome {
-    // Settle before invoking: the server reports a trap stop on the
-    // socket the moment it fires, and a real client that has not sent
-    // its resume yet discards a stop packet that arrives in place of
-    // an ack (observed with gdb's thread-set packet between the plant
-    // and the resume). The scripted in-process client never
-    // interleaves a packet there, so the suite cannot see this race.
-    // The settle window lets the client's resume land first.
-    sleepMs(settle_ms);
+    // No settle before invoking: the server holds a trap stop reply
+    // for its command loop, which sends it only after the client has
+    // been quiet for a full poll interval, or as the answer to the
+    // client's own resume -- so a stop can no longer land in place
+    // of the ack a real client is waiting for (its thread-set packet
+    // between the plant and the resume used to discard the stop, and
+    // the session hung). The invocation starts the moment the plant
+    // is visible; if the server regresses to emitting the stop from
+    // the executing thread, or to emitting it the moment it fires,
+    // this round is where the session loses it.
     var worker = InvokeWorker{ .disp = disp, .store = store, .func_idx = func_idx };
     for (args, 0..) |a, i| worker.args_buf[i] = a;
     worker.arg_len = args.len;
@@ -199,12 +206,12 @@ fn runRound(
     }
     t.join();
     if (worker.failed) fail(phase, "invocation-failed");
-    return .{ .value = worker.result, .stop_served = stop_served };
+    return .{ .value = worker.result, .stop_served = stop_served, .stack_ref = worker.stack_anchor.load(.acquire) };
 }
 
 fn reportResult(phase: u32, outcome: RoundOutcome) void {
-    say("ZYGOS-GDB-E2E RESULT phase={d} value={d} stop={s}", .{
-        phase, outcome.value, if (outcome.stop_served) "served" else "absent",
+    say("ZYGOS-GDB-E2E RESULT phase={d} value={d} stop={s} stack_ref=0x{x}", .{
+        phase, outcome.value, if (outcome.stop_served) "served" else "absent", outcome.stack_ref,
     });
 }
 

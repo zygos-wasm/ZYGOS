@@ -75,7 +75,7 @@ fn recvByte(fd: usize) !u8 {
 fn sendGdbPacket(fd: usize, payload: []const u8) !void {
     var checksum: u8 = 0;
     for (payload) |b| checksum +%= b;
-    var buf: [1024]u8 = undefined;
+    var buf: [8192]u8 = undefined;
     const pkt = try std.fmt.bufPrint(&buf, "${s}#{x:0>2}", .{ payload, checksum });
     try sendRawBytes(fd, pkt);
 }
@@ -134,6 +134,30 @@ fn parseRegSlot(resp: []const u8, idx: usize) u64 {
         v |= @as(u64, b) << @intCast(j * 8);
     }
     return v;
+}
+
+/// Reads nbytes of a register field out of a canonical 'g' reply:
+/// the field starts at byte_off in the register image, which is hex
+/// chars byte_off*2 in the reply, little-endian.
+fn parseRegBytes(resp: []const u8, byte_off: usize, nbytes: usize) !u64 {
+    var v: u64 = 0;
+    for (0..nbytes) |j| {
+        const pair = resp[(byte_off + j) * 2 .. (byte_off + j) * 2 + 2];
+        const b = try std.fmt.parseInt(u8, pair, 16);
+        v |= @as(u64, b) << @intCast(j * 8);
+    }
+    return v;
+}
+
+/// Writes a u64 into a canonical 'G' payload (the payload without
+/// its leading 'G') at a register field's byte offset.
+fn writeRegBytes(payload: []u8, byte_off: usize, value: u64) void {
+    const digits = "0123456789abcdef";
+    for (0..8) |j| {
+        const b: u8 = @truncate(value >> @intCast(j * 8));
+        payload[(byte_off + j) * 2] = digits[b >> 4];
+        payload[(byte_off + j) * 2 + 1] = digits[b & 0xF];
+    }
 }
 
 test "Hardware Debug Registers State Allocation" {
@@ -210,7 +234,9 @@ test "Hardware Exception Interceptor RSP Routing" {
     try std.testing.expect(!gdb_state.isHardwareDebugActive());
     _ = try gdb_state.hw_regs.setHardwareWatchpoint(0x5000, 8, true);
     try std.testing.expect(gdb_state.isHardwareDebugActive());
-    try std.testing.expectEqual(@as(?u64, 0x5000), gdb_state.checkWatchpointHit(0x5000, 8, true));
+    const hit = gdb_state.checkWatchpointHit(0x5000, 8, true) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u64, 0x5000), hit.address);
+    try std.testing.expect(hit.kind == .write);
 }
 
 test "Zero-Overhead Performance Bypass Verification" {
@@ -268,7 +294,7 @@ test "End-to-End GDB RSP TCP Server Hardware Debugging Protocol" {
     }
     try std.testing.expect(connected);
 
-    var pkt_buf: [1024]u8 = undefined;
+    var pkt_buf: [2048]u8 = undefined;
 
     // Initial stop packet
     const p1 = try recvGdbPacket(client_fd, &pkt_buf, false);
@@ -279,6 +305,19 @@ test "End-to-End GDB RSP TCP Server Hardware Debugging Protocol" {
     const p2 = try recvGdbPacket(client_fd, &pkt_buf, true);
     try std.testing.expect(std.mem.indexOf(u8, p2, "hwbreak+") != null);
 
+    if (comptime builtin.cpu.arch == .x86_64) {
+        // The server advertises and serves the target description, so
+        // a client with none of its own reads the canonical register
+        // layout instead of guessing it from a shorter reply.
+        try std.testing.expect(std.mem.indexOf(u8, p2, "qXfer:features:read+") != null);
+        try sendGdbPacket(client_fd, "qXfer:features:read:target.xml:0,400");
+        const xfer_head = try recvGdbPacket(client_fd, &pkt_buf, true);
+        try std.testing.expect(xfer_head.len > 1 and xfer_head[0] == 'm');
+        try std.testing.expect(std.mem.indexOf(u8, xfer_head, "<target") != null);
+        try sendGdbPacket(client_fd, "qXfer:features:read:target.xml:ffffff,10");
+        try std.testing.expectEqualStrings("l", try recvGdbPacket(client_fd, &pkt_buf, true));
+    }
+
     // qfThreadInfo / qsThreadInfo
     try sendGdbPacket(client_fd, "qfThreadInfo");
     const p_ti1 = try recvGdbPacket(client_fd, &pkt_buf, true);
@@ -288,19 +327,38 @@ test "End-to-End GDB RSP TCP Server Hardware Debugging Protocol" {
     const p_ti2 = try recvGdbPacket(client_fd, &pkt_buf, true);
     try std.testing.expectEqualStrings("l", p_ti2);
 
-    // Register write 'G' (PC = 0x42 in reg0) and readback 'g'
-    var g_payload: [20 * 16 + 1]u8 = undefined;
-    g_payload[0] = 'G';
-    @memset(g_payload[1..], '0');
-    g_payload[1] = '4';
-    g_payload[2] = '2';
-    try sendGdbPacket(client_fd, &g_payload);
-    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    if (comptime builtin.cpu.arch == .x86_64) {
+        // Register write 'G' and readback 'g' in the canonical x86-64
+        // layout: rip is field 16, at hex chars 256..272 of the
+        // payload, so PC = 0x42 is written there, and the readback is
+        // the full 560-byte image (1120 hex chars).
+        var g_payload: [1120 + 1]u8 = undefined;
+        g_payload[0] = 'G';
+        @memset(g_payload[1..], '0');
+        g_payload[1 + 256] = '4';
+        g_payload[1 + 257] = '2';
+        try sendGdbPacket(client_fd, &g_payload);
+        try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
 
-    try sendGdbPacket(client_fd, "g");
-    const g_resp = try recvGdbPacket(client_fd, &pkt_buf, true);
-    try std.testing.expectEqual(@as(usize, 20 * 16), g_resp.len);
-    try std.testing.expectEqualStrings("4200000000000000", g_resp[0..16]);
+        try sendGdbPacket(client_fd, "g");
+        const g_resp = try recvGdbPacket(client_fd, &pkt_buf, true);
+        try std.testing.expectEqual(@as(usize, 1120), g_resp.len);
+        try std.testing.expectEqualStrings("4200000000000000", g_resp[256..272]);
+    } else {
+        // Register write 'G' (PC = 0x42 in reg0) and readback 'g'
+        var g_payload: [20 * 16 + 1]u8 = undefined;
+        g_payload[0] = 'G';
+        @memset(g_payload[1..], '0');
+        g_payload[1] = '4';
+        g_payload[2] = '2';
+        try sendGdbPacket(client_fd, &g_payload);
+        try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+        try sendGdbPacket(client_fd, "g");
+        const g_resp = try recvGdbPacket(client_fd, &pkt_buf, true);
+        try std.testing.expectEqual(@as(usize, 20 * 16), g_resp.len);
+        try std.testing.expectEqualStrings("4200000000000000", g_resp[0..16]);
+    }
 
     // Invalid payload validation
     try sendGdbPacket(client_fd, "Z2,1000,0");
@@ -322,7 +380,9 @@ test "End-to-End GDB RSP TCP Server Hardware Debugging Protocol" {
     // Z3 read watchpoint & Z4 access watchpoint
     try sendGdbPacket(client_fd, "Z3,2000,4");
     try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
-    try std.testing.expectEqual(@as(?u64, 0x2000), gdb_server.checkWatchpointHit(0x2000, 4, false));
+    const hit3 = gdb_server.checkWatchpointHit(0x2000, 4, false) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u64, 0x2000), hit3.address);
+    try std.testing.expect(hit3.kind == .read);
 
     try sendGdbPacket(client_fd, "z3,2000,4");
     try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
@@ -330,8 +390,12 @@ test "End-to-End GDB RSP TCP Server Hardware Debugging Protocol" {
 
     try sendGdbPacket(client_fd, "Z4,2000,4");
     try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
-    try std.testing.expectEqual(@as(?u64, 0x2000), gdb_server.checkWatchpointHit(0x2000, 4, false));
-    try std.testing.expectEqual(@as(?u64, 0x2000), gdb_server.checkWatchpointHit(0x2000, 4, true));
+    const hit4r = gdb_server.checkWatchpointHit(0x2000, 4, false) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u64, 0x2000), hit4r.address);
+    try std.testing.expect(hit4r.kind == .access);
+    const hit4w = gdb_server.checkWatchpointHit(0x2000, 4, true) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u64, 0x2000), hit4w.address);
+    try std.testing.expect(hit4w.kind == .access);
 
     try sendGdbPacket(client_fd, "z4,2000,4");
     try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
@@ -500,7 +564,7 @@ test "End-to-End Hardware SIGTRAP / EXCEPTION_BREAKPOINT -> GdbState.handleHardw
     }
     try std.testing.expect(connected);
 
-    var pkt_buf: [1024]u8 = undefined;
+    var pkt_buf: [2048]u8 = undefined;
     try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
 
     zygos.traps.initTraps();
@@ -593,7 +657,7 @@ test "GDB RSP State Machine Overflow Drain, Command Limits & JIT Register Snapsh
     const client_fd = try connectLoopbackGdbClient(gdb_server.port);
     defer closeSocket(client_fd);
 
-    var pkt_buf: [1024]u8 = undefined;
+    var pkt_buf: [2048]u8 = undefined;
     try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
 
     // 1. Bad checksum triggers '-' NACK, then valid fragmented packet succeeds
@@ -625,29 +689,75 @@ test "GDB RSP State Machine Overflow Drain, Command Limits & JIT Register Snapsh
     try std.testing.expectEqualStrings("QC1", try recvGdbPacket(client_fd, &pkt_buf, true));
 
     // 4. Passo 183: JIT register snapshot read/write via 'g' / 'G'
-    var jit_regs: [20]u64 = @splat(0);
-    jit_regs[0] = 0x00000000_11223344;
-    jit_regs[1] = 0x00007FFF_00001000;
-    jit_regs[3] = 0x00000000_00000099;
-    jit_regs[16] = 0x00000000_00401234;
-    gdb_server.setJitRegSnapshot(&jit_regs);
-    defer gdb_server.setJitRegSnapshot(null);
+    if (comptime builtin.cpu.arch == .x86_64) {
+        // Canonical x86-64 form: every internal slot carries a
+        // distinct value, and each field of the 560-byte image must
+        // read back the slot the canonical layout assigns to it --
+        // the field-by-field check a rotated layout cannot pass.
+        var jit_regs: [20]u64 = @splat(0);
+        for (&jit_regs, 0..) |*slot, i| slot.* = 0x1000 + i;
+        jit_regs[18] = 0xAABBCCDD_11223344;
+        gdb_server.setJitRegSnapshot(&jit_regs);
+        defer gdb_server.setJitRegSnapshot(null);
 
-    try sendGdbPacket(client_fd, "g");
-    const g_jit = try recvGdbPacket(client_fd, &pkt_buf, true);
-    try std.testing.expectEqual(@as(usize, 20 * 16), g_jit.len);
-    try std.testing.expectEqualStrings("4433221100000000", g_jit[0..16]);
-    try std.testing.expectEqualStrings("3412400000000000", g_jit[16 * 16 .. 17 * 16]);
+        try sendGdbPacket(client_fd, "g");
+        const g_jit = try recvGdbPacket(client_fd, &pkt_buf, true);
+        try std.testing.expectEqual(@as(usize, 1120), g_jit.len);
+        try std.testing.expectEqual(@as(u64, 0x1003), try parseRegBytes(g_jit, 0, 8)); // rax <- slot 3
+        try std.testing.expectEqual(@as(u64, 0x1006), try parseRegBytes(g_jit, 8, 8)); // rbx <- slot 6
+        try std.testing.expectEqual(@as(u64, 0x1004), try parseRegBytes(g_jit, 16, 8)); // rcx <- slot 4
+        try std.testing.expectEqual(@as(u64, 0x1005), try parseRegBytes(g_jit, 24, 8)); // rdx <- slot 5
+        try std.testing.expectEqual(@as(u64, 0x1007), try parseRegBytes(g_jit, 32, 8)); // rsi <- slot 7
+        try std.testing.expectEqual(@as(u64, 0x1008), try parseRegBytes(g_jit, 40, 8)); // rdi <- slot 8
+        try std.testing.expectEqual(@as(u64, 0x1002), try parseRegBytes(g_jit, 48, 8)); // rbp <- slot 2
+        try std.testing.expectEqual(@as(u64, 0x1001), try parseRegBytes(g_jit, 56, 8)); // rsp <- slot 1
+        try std.testing.expectEqual(@as(u64, 0x1009), try parseRegBytes(g_jit, 64, 8)); // r8 <- slot 9
+        try std.testing.expectEqual(@as(u64, 0x100F), try parseRegBytes(g_jit, 112, 8)); // r14 <- slot 15
+        try std.testing.expectEqual(@as(u64, 0x1011), try parseRegBytes(g_jit, 120, 8)); // r15 <- slot 17
+        try std.testing.expectEqual(@as(u64, 0x1010), try parseRegBytes(g_jit, 128, 8)); // rip <- slot 16
+        try std.testing.expectEqual(@as(u64, 0x11223344), try parseRegBytes(g_jit, 136, 4)); // eflags <- low half of slot 18
+        // Register groups the snapshot does not carry (segments,
+        // x87, SSE) are reported unavailable, never fabricated.
+        for (g_jit[280..288]) |ch| try std.testing.expect(ch == 'x');
+        for (g_jit[552..560]) |ch| try std.testing.expect(ch == 'x');
 
-    var g_write: [20 * 16 + 1]u8 = undefined;
-    g_write[0] = 'G';
-    @memcpy(g_write[1..], g_jit);
-    @memcpy(g_write[1 + 3 * 16 .. 1 + 4 * 16], "efbeadde00000000");
-    @memcpy(g_write[1 + 16 * 16 .. 1 + 17 * 16], "7856400000000000");
-    try sendGdbPacket(client_fd, &g_write);
-    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
-    try std.testing.expectEqual(@as(u64, 0xDEADBEEF), jit_regs[3]);
-    try std.testing.expectEqual(@as(u64, 0x405678), jit_regs[16]);
+        var g_write: [1120 + 1]u8 = undefined;
+        g_write[0] = 'G';
+        @memcpy(g_write[1..], g_jit);
+        writeRegBytes(g_write[1..], 0, 0xDEADBEEF); // rax field
+        writeRegBytes(g_write[1..], 128, 0x405678); // rip field
+        @memset(g_write[1 + 240 .. 1 + 256], 'x'); // r15 field: not provided, must keep its value
+        try sendGdbPacket(client_fd, &g_write);
+        try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+        try std.testing.expectEqual(@as(u64, 0xDEADBEEF), jit_regs[3]);
+        try std.testing.expectEqual(@as(u64, 0x405678), jit_regs[16]);
+        try std.testing.expectEqual(@as(u64, 0x405678), jit_regs[0]);
+        try std.testing.expectEqual(@as(u64, 0x1011), jit_regs[17]);
+    } else {
+        var jit_regs: [20]u64 = @splat(0);
+        jit_regs[0] = 0x00000000_11223344;
+        jit_regs[1] = 0x00007FFF_00001000;
+        jit_regs[3] = 0x00000000_00000099;
+        jit_regs[16] = 0x00000000_00401234;
+        gdb_server.setJitRegSnapshot(&jit_regs);
+        defer gdb_server.setJitRegSnapshot(null);
+
+        try sendGdbPacket(client_fd, "g");
+        const g_jit = try recvGdbPacket(client_fd, &pkt_buf, true);
+        try std.testing.expectEqual(@as(usize, 20 * 16), g_jit.len);
+        try std.testing.expectEqualStrings("4433221100000000", g_jit[0..16]);
+        try std.testing.expectEqualStrings("3412400000000000", g_jit[16 * 16 .. 17 * 16]);
+
+        var g_write: [20 * 16 + 1]u8 = undefined;
+        g_write[0] = 'G';
+        @memcpy(g_write[1..], g_jit);
+        @memcpy(g_write[1 + 3 * 16 .. 1 + 4 * 16], "efbeadde00000000");
+        @memcpy(g_write[1 + 16 * 16 .. 1 + 17 * 16], "7856400000000000");
+        try sendGdbPacket(client_fd, &g_write);
+        try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+        try std.testing.expectEqual(@as(u64, 0xDEADBEEF), jit_regs[3]);
+        try std.testing.expectEqual(@as(u64, 0x405678), jit_regs[16]);
+    }
 
     try sendGdbPacket(client_fd, "D");
     try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
@@ -662,7 +772,7 @@ test "Passo 1062: Hardware Watchpoints Hot-Path Bypass, Software Fallback & Nati
     const client_fd = try connectLoopbackGdbClient(gdb_server.port);
     defer closeSocket(client_fd);
 
-    var pkt_buf: [1024]u8 = undefined;
+    var pkt_buf: [2048]u8 = undefined;
     try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
     try std.testing.expect(!gdb_server.needsSoftwareWatchpointCheck());
 
@@ -827,7 +937,7 @@ test "Passo 186: E2E Z0/z0 Opcode Patching & Read-Only Mmap Slice Safety" {
     const client_fd = try connectLoopbackGdbClient(gdb_server.port);
     defer closeSocket(client_fd);
 
-    var pkt_buf: [1024]u8 = undefined;
+    var pkt_buf: [2048]u8 = undefined;
     try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
 
     // Z0 at PC=2 (i32.const 7, opcode 0x41) -> patches mutable copy slot to 0x00, ro_code stays untouched!
@@ -931,7 +1041,7 @@ test "Complete GDB RSP TCP Session (Handshake ?, g/G/p, m/M, Z0/z0, s/c, D)" {
             const client_fd = try connectLoopbackGdbClient(ctx.port);
             defer closeSocket(client_fd);
 
-            var pkt_buf: [1024]u8 = undefined;
+            var pkt_buf: [2048]u8 = undefined;
             try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
 
             // Full RSP handshake & thread queries
@@ -974,26 +1084,52 @@ test "Complete GDB RSP TCP Session (Handshake ?, g/G/p, m/M, Z0/z0, s/c, D)" {
             try sendGdbPacket(client_fd, "p0");
             try std.testing.expectEqualStrings("", try recvGdbPacket(client_fd, &pkt_buf, true));
 
-            // 'g' reads live interpreter PC=8, stack=1, frame=1, local0=0x10
-            try sendGdbPacket(client_fd, "g");
-            const g_resp = try recvGdbPacket(client_fd, &pkt_buf, true);
-            try std.testing.expectEqual(@as(usize, 20 * 16), g_resp.len);
-            try std.testing.expectEqualStrings("0800000000000000", g_resp[0..16]); // PC = 8
-            try std.testing.expectEqualStrings("0100000000000000", g_resp[16..32]); // stack len = 1
-            try std.testing.expectEqualStrings("0100000000000000", g_resp[32..48]); // frame depth = 1
-            try std.testing.expectEqualStrings("1000000000000000", g_resp[48..64]); // local 0 = 0x10
+            if (comptime builtin.cpu.arch == .x86_64) {
+                // 'g' in the canonical layout: the live interpreter's
+                // PC=8, stack=1, frame=1, local0=0x10 land in the rip,
+                // rsp, rbp and rax fields respectively.
+                try sendGdbPacket(client_fd, "g");
+                const g_resp = try recvGdbPacket(client_fd, &pkt_buf, true);
+                try std.testing.expectEqual(@as(usize, 1120), g_resp.len);
+                try std.testing.expectEqualStrings("0800000000000000", g_resp[256..272]); // rip = PC 8
+                try std.testing.expectEqualStrings("0100000000000000", g_resp[112..128]); // rsp = stack len 1
+                try std.testing.expectEqualStrings("0100000000000000", g_resp[96..112]); // rbp = frame depth 1
+                try std.testing.expectEqualStrings("1000000000000000", g_resp[0..16]); // rax = local 0 = 0x10
 
-            // 'G' updates local 0 to 0x20 while keeping PC=8
-            var g_write: [20 * 16 + 1]u8 = undefined;
-            g_write[0] = 'G';
-            @memcpy(g_write[1..], g_resp);
-            @memcpy(g_write[1 + 3 * 16 .. 1 + 4 * 16], "2000000000000000");
-            try sendGdbPacket(client_fd, &g_write);
-            try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+                // 'G' updates local 0 (the rax field) to 0x20 while
+                // keeping PC=8 (the rip field rides along unchanged).
+                var g_write: [1120 + 1]u8 = undefined;
+                g_write[0] = 'G';
+                @memcpy(g_write[1..], g_resp);
+                @memcpy(g_write[1..17], "2000000000000000");
+                try sendGdbPacket(client_fd, &g_write);
+                try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
 
-            try sendGdbPacket(client_fd, "g");
-            const g_after = try recvGdbPacket(client_fd, &pkt_buf, true);
-            try std.testing.expectEqualStrings("2000000000000000", g_after[48..64]);
+                try sendGdbPacket(client_fd, "g");
+                const g_after = try recvGdbPacket(client_fd, &pkt_buf, true);
+                try std.testing.expectEqualStrings("2000000000000000", g_after[0..16]);
+            } else {
+                // 'g' reads live interpreter PC=8, stack=1, frame=1, local0=0x10
+                try sendGdbPacket(client_fd, "g");
+                const g_resp = try recvGdbPacket(client_fd, &pkt_buf, true);
+                try std.testing.expectEqual(@as(usize, 20 * 16), g_resp.len);
+                try std.testing.expectEqualStrings("0800000000000000", g_resp[0..16]); // PC = 8
+                try std.testing.expectEqualStrings("0100000000000000", g_resp[16..32]); // stack len = 1
+                try std.testing.expectEqualStrings("0100000000000000", g_resp[32..48]); // frame depth = 1
+                try std.testing.expectEqualStrings("1000000000000000", g_resp[48..64]); // local 0 = 0x10
+
+                // 'G' updates local 0 to 0x20 while keeping PC=8
+                var g_write: [20 * 16 + 1]u8 = undefined;
+                g_write[0] = 'G';
+                @memcpy(g_write[1..], g_resp);
+                @memcpy(g_write[1 + 3 * 16 .. 1 + 4 * 16], "2000000000000000");
+                try sendGdbPacket(client_fd, &g_write);
+                try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+
+                try sendGdbPacket(client_fd, "g");
+                const g_after = try recvGdbPacket(client_fd, &pkt_buf, true);
+                try std.testing.expectEqualStrings("2000000000000000", g_after[48..64]);
+            }
 
             // 'm' reads guest linear memory [0..4] and 'M' writes [16..20]
             try sendGdbPacket(client_fd, "m0,4");
@@ -1011,7 +1147,11 @@ test "Complete GDB RSP TCP Session (Handshake ?, g/G/p, m/M, Z0/z0, s/c, D)" {
 
             try sendGdbPacket(client_fd, "g");
             const g_step = try recvGdbPacket(client_fd, &pkt_buf, true);
-            try std.testing.expectEqualStrings("0a00000000000000", g_step[0..16]); // PC = 10
+            if (comptime builtin.cpu.arch == .x86_64) {
+                try std.testing.expectEqualStrings("0a00000000000000", g_step[256..272]); // rip = PC 10
+            } else {
+                try std.testing.expectEqualStrings("0a00000000000000", g_step[0..16]); // PC = 10
+            }
 
             // 'z0' remove breakpoint and 'c' continue to completion
             try sendGdbPacket(client_fd, "z0,8,0");
@@ -1110,7 +1250,7 @@ test "Native software breakpoint on JIT code stops in the JIT, resumes and remov
     const gdb_server = try gdb.GdbState.start(allocator, &store, 0);
     const client_fd = try connectLoopbackGdbClient(gdb_server.port);
     defer closeSocket(client_fd);
-    var pkt_buf: [1024]u8 = undefined;
+    var pkt_buf: [2048]u8 = undefined;
     try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
     setRecvTimeout(client_fd, 10000);
 
@@ -1375,7 +1515,7 @@ test "Native stop publishes the stopped thread's real register context (189)" {
     const gdb_server = try gdb.GdbState.start(allocator, &store, 0);
     const client_fd = try connectLoopbackGdbClient(gdb_server.port);
     defer closeSocket(client_fd);
-    var pkt_buf: [1024]u8 = undefined;
+    var pkt_buf: [2048]u8 = undefined;
     try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
     setRecvTimeout(client_fd, 10000);
 
@@ -1463,11 +1603,21 @@ test "Native stop publishes the stopped thread's real register context (189)" {
     // The same values come back over the wire in `g`.
     try sendGdbPacket(client_fd, "g");
     const g_resp = try recvGdbPacket(client_fd, &pkt_buf, true);
-    try std.testing.expectEqual(@as(usize, 20 * 16), g_resp.len);
-    try std.testing.expectEqual(native_addr, parseRegSlot(g_resp, 0));
-    try std.testing.expectEqual(native_addr, parseRegSlot(g_resp, 16));
-    try std.testing.expectEqual(sp, parseRegSlot(g_resp, 1));
-    try std.testing.expectEqual(snap[18], parseRegSlot(g_resp, 18));
+    if (comptime builtin.cpu.arch == .x86_64) {
+        // Canonical layout: the program counter rides in the rip
+        // field, the stack pointer in rsp, and the flags in the
+        // 4-byte eflags field (the low half of the internal slot).
+        try std.testing.expectEqual(@as(usize, 1120), g_resp.len);
+        try std.testing.expectEqual(native_addr, try parseRegBytes(g_resp, 128, 8));
+        try std.testing.expectEqual(sp, try parseRegBytes(g_resp, 56, 8));
+        try std.testing.expectEqual(@as(u64, @as(u32, @truncate(snap[18]))), try parseRegBytes(g_resp, 136, 4));
+    } else {
+        try std.testing.expectEqual(@as(usize, 20 * 16), g_resp.len);
+        try std.testing.expectEqual(native_addr, parseRegSlot(g_resp, 0));
+        try std.testing.expectEqual(native_addr, parseRegSlot(g_resp, 16));
+        try std.testing.expectEqual(sp, parseRegSlot(g_resp, 1));
+        try std.testing.expectEqual(snap[18], parseRegSlot(g_resp, 18));
+    }
 
     try sendGdbPacket(client_fd, "c");
     try std.testing.expectEqual(@as(u8, '+'), try recvByte(client_fd));
@@ -1553,7 +1703,7 @@ test "Native m/M route serves JIT code memory and guards the write side (189)" {
     const gdb_server = try gdb.GdbState.start(allocator, &store, 0);
     const client_fd = try connectLoopbackGdbClient(gdb_server.port);
     defer closeSocket(client_fd);
-    var pkt_buf: [1024]u8 = undefined;
+    var pkt_buf: [2048]u8 = undefined;
     try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
     setRecvTimeout(client_fd, 10000);
 
@@ -1788,7 +1938,7 @@ test "Hardware points planted through the server arm the executing thread and fi
     const gdb_server = try gdb.GdbState.start(allocator, &store, 0);
     const client_fd = try connectLoopbackGdbClient(gdb_server.port);
     defer closeSocket(client_fd);
-    var pkt_buf: [1024]u8 = undefined;
+    var pkt_buf: [2048]u8 = undefined;
     try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
     setRecvTimeout(client_fd, 10000);
 
@@ -1951,7 +2101,7 @@ test "Hardware arming is per thread: a stale executing thread keeps the software
     const gdb_server = try gdb.GdbState.start(allocator, &store, 0);
     const client_fd = try connectLoopbackGdbClient(gdb_server.port);
     defer closeSocket(client_fd);
-    var pkt_buf: [1024]u8 = undefined;
+    var pkt_buf: [2048]u8 = undefined;
     try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
     setRecvTimeout(client_fd, 10000);
 
@@ -2026,6 +2176,236 @@ test "Hardware arming is per thread: a stale executing thread keeps the software
     try sendGdbPacket(client_fd, "z2,1000,4");
     try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
     try std.testing.expect(!gdb_server.needsSoftwareWatchpointCheck());
+
+    try sendGdbPacket(client_fd, "D");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+}
+
+test "T11-U10: a stop produced mid-packet is delivered after the in-flight reply" {
+    const allocator = std.testing.allocator;
+    var store = zygos.vm.Store.init(allocator);
+    defer store.deinit();
+    const gdb_server = try gdb.GdbState.start(allocator, &store, 0);
+    const client_fd = try connectLoopbackGdbClient(gdb_server.port);
+    defer closeSocket(client_fd);
+    var pkt_buf: [2048]u8 = undefined;
+    try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
+
+    // A large 'M' packet sent in two halves: after the first half the
+    // server's parser sits inside the payload, and the packet is owed
+    // a reply (the write route has no paused interpreter, so the
+    // reply is the E01 refusal).
+    var payload_buf: [4100]u8 = undefined;
+    const m_prefix = "M40,7d0:";
+    @memcpy(payload_buf[0..m_prefix.len], m_prefix);
+    @memset(payload_buf[m_prefix.len .. m_prefix.len + 4000], 'a');
+    const payload = payload_buf[0 .. m_prefix.len + 4000];
+    var checksum: u8 = 0;
+    for (payload) |b| checksum +%= b;
+    var packet_buf: [4200]u8 = undefined;
+    const packet = try std.fmt.bufPrint(&packet_buf, "${s}#{x:0>2}", .{ payload, checksum });
+    const split = packet.len / 2;
+    try sendRawBytes(client_fd, packet[0..split]);
+
+    // The stop fires while the packet is half read. The executing
+    // thread used to write the stop reply straight to the socket, so
+    // it landed ahead of the reply the half-read packet was owed --
+    // the interleave that made a real client discard the stop when
+    // it arrived in place of an expected ack.
+    const Stopper = struct {
+        srv: *gdb.GdbState,
+        fn run(s: *@This()) void {
+            s.srv.triggerStop(null, 0x1000, 5) catch {};
+        }
+    };
+    var stopper = Stopper{ .srv = gdb_server };
+    const t_stop = try std.Thread.spawn(.{}, Stopper.run, .{&stopper});
+    var spins: usize = 0;
+    while (!gdb_server.interp_paused.load(.acquire) and spins < 100000) : (spins += 1) std.Thread.yield() catch {};
+    try std.testing.expect(gdb_server.interp_paused.load(.acquire));
+    // Give a direct socket send from the stop path time to land
+    // before the packet completes; on the corrected server nothing
+    // is sent from there at all.
+    var settle_spins: usize = 0;
+    while (settle_spins < 100_000) : (settle_spins += 1) std.Thread.yield() catch {};
+
+    try sendRawBytes(client_fd, packet[split..]);
+
+    // Read the raw byte stream until both replies have arrived, then
+    // judge their order: the in-flight packet's reply first, the
+    // held stop reply after it.
+    var stream: [256]u8 = undefined;
+    var stream_len: usize = 0;
+    setRecvTimeout(client_fd, 200);
+    var slices: usize = 0;
+    while (slices < 50) : (slices += 1) {
+        if (std.mem.indexOf(u8, stream[0..stream_len], "$E01#") != null and std.mem.indexOf(u8, stream[0..stream_len], "$T05#") != null) break;
+        if (recvByte(client_fd)) |b| {
+            stream[stream_len] = b;
+            stream_len += 1;
+        } else |_| {}
+    }
+    // Drain whatever is left of the two packets so the cleanup below
+    // reads a quiet stream.
+    var quiet: usize = 0;
+    while (quiet < 3) {
+        if (recvByte(client_fd)) |_| {
+            quiet = 0;
+        } else |_| {
+            quiet += 1;
+        }
+    }
+    setRecvTimeout(client_fd, 10000);
+    const e01_at = std.mem.indexOf(u8, stream[0..stream_len], "$E01#") orelse return error.TestUnexpectedResult;
+    const t05_at = std.mem.indexOf(u8, stream[0..stream_len], "$T05#") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(e01_at < t05_at);
+
+    try sendGdbPacket(client_fd, "c");
+    try std.testing.expectEqual(@as(u8, '+'), try recvByte(client_fd));
+    t_stop.join();
+    try sendGdbPacket(client_fd, "D");
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+}
+
+test "T11-U10: Z1 hardware execution point fires where debug registers cannot self-sync" {
+    if (builtin.cpu.arch != .x86_64 or builtin.os.tag == .freestanding or comptime builtin.single_threaded) return;
+    // On platforms with the self-sync (Windows x86_64) the registry
+    // entry alone is the plant and the U9 session proof covers it;
+    // this test covers the platforms where that route is inert.
+    if (gdb.hw_arming.self_sync_supported) return;
+    if (!zygos.jit.has_native_jit) return;
+    const allocator = std.testing.allocator;
+
+    // func 0(a: i32, b: i32) -> i32: a * 7 + b
+    const wasm_bytes = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x07, 0x01, 0x60, 0x02, 0x7F, 0x7F, 0x01,
+        0x7F, 0x03, 0x02, 0x01, 0x00, 0x0A, 0x0C, 0x01,
+        0x0A, 0x00, 0x20, 0x00, 0x41, 0x07, 0x6C, 0x20,
+        0x01, 0x6A, 0x0B,
+    };
+    var dec = zygos.decoder.Decoder.init(&wasm_bytes);
+    var mod = try dec.decode(allocator);
+    defer mod.deinit();
+
+    var store = zygos.vm.Store.init(allocator);
+    defer store.deinit();
+    var linker = zygos.Linker.init(allocator);
+    defer linker.deinit();
+    var inst = try zygos.instantiate(allocator, &store, &mod, &linker);
+    defer inst.deinit();
+    store.active_instance = inst;
+
+    var jit_mem = try zygos.jit.JitMemory.alloc(allocator, 64);
+    jit_mem.protectAndFlush() catch |err| {
+        if (err == error.PermissionDenied or err == error.AccessDenied) {
+            jit_mem.deinit();
+            return;
+        }
+        return err;
+    };
+    if (jit_mem.interpreter_fallback) {
+        jit_mem.deinit();
+        return;
+    }
+
+    var disp = zygos.jit.JitDispatcher.init(allocator, jit_mem);
+    defer disp.deinit();
+    disp.module = &mod;
+    disp.interp_baseline_threshold = 4;
+    disp.hotness_profiler.thresholds.baseline = 5;
+    disp.attachToStore(&store);
+    defer disp.detachFromStore(&store);
+
+    // Compile func 0 to the baseline tier before any point exists.
+    for (0..6) |_| {
+        try std.testing.expectEqual(@as(i64, 37), try disp.invoke(&store, 0, &.{ 5, 2 }));
+    }
+    disp.waitUntilNoActiveCompilations();
+    try std.testing.expectEqual(@as(usize, 1), disp.compiled_funcs.items.len);
+    try std.testing.expectEqual(zygos.jit.impl.JitTier.baseline, disp.compiled_funcs.items[0].tier);
+    // Pin the tier: no promotion may swap the code under the point.
+    disp.hotness_profiler.thresholds.optimizing = std.math.maxInt(u32);
+    disp.hotness_profiler.thresholds.tier3 = std.math.maxInt(u32);
+
+    const native_addr = disp.jit_code_ptrs[0].load(.acquire);
+    try std.testing.expect(native_addr != 0);
+
+    const gdb_server = try gdb.GdbState.start(allocator, &store, 0);
+    const client_fd = try connectLoopbackGdbClient(gdb_server.port);
+    defer closeSocket(client_fd);
+    var pkt_buf: [2048]u8 = undefined;
+    try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
+    setRecvTimeout(client_fd, 10000);
+
+    zygos.traps.initTraps();
+
+    const InvokeWorker = struct {
+        disp: *zygos.jit.JitDispatcher,
+        store: *zygos.vm.Store,
+        result: i64 = 0,
+        failed: bool = false,
+        completed: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+
+        fn run(self: *@This()) void {
+            zygos.vm.setActiveStore(self.store);
+            defer zygos.vm.setActiveStore(null);
+            if (self.disp.invoke(self.store, 0, &.{ 5, 2 })) |res| {
+                self.result = res;
+            } else |_| {
+                self.failed = true;
+            }
+            self.completed.store(true, .release);
+        }
+    };
+
+    // Z1 on the native entry address: the registry entry alone was
+    // accepted, answered OK and never fired on this platform; the
+    // plant must also exist in the software patch map, which is what
+    // makes the point fire here.
+    var cmd_buf: [64]u8 = undefined;
+    const z1_cmd = try std.fmt.bufPrint(&cmd_buf, "Z1,{x},1", .{native_addr});
+    try sendGdbPacket(client_fd, z1_cmd);
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    try std.testing.expect(gdb_server.sw_patches.contains(native_addr));
+
+    var worker = InvokeWorker{ .disp = &disp, .store = &store };
+    const t1 = try std.Thread.spawn(.{}, InvokeWorker.run, .{&worker});
+    var joined = false;
+    var stop_pkt: ?[]const u8 = null;
+    defer if (!joined) {
+        if (stop_pkt != null) {
+            sendGdbPacket(client_fd, "c") catch {};
+            _ = recvByte(client_fd) catch {};
+        }
+        t1.join();
+    };
+    setRecvTimeout(client_fd, 200);
+    var poll_slices: usize = 0;
+    while (poll_slices < 50) : (poll_slices += 1) {
+        if (recvGdbPacket(client_fd, &pkt_buf, false)) |pkt| {
+            stop_pkt = pkt;
+            break;
+        } else |_| {}
+        if (worker.completed.load(.acquire)) break;
+    }
+    setRecvTimeout(client_fd, 10000);
+    try std.testing.expect(stop_pkt != null);
+    try std.testing.expect(std.mem.startsWith(u8, stop_pkt.?, "T05"));
+
+    // Removal during the stop takes the patch back out.
+    const z1_rm = try std.fmt.bufPrint(&cmd_buf, "z1,{x},1", .{native_addr});
+    try sendGdbPacket(client_fd, z1_rm);
+    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    try std.testing.expect(!gdb_server.sw_patches.contains(native_addr));
+
+    try sendGdbPacket(client_fd, "c");
+    try std.testing.expectEqual(@as(u8, '+'), try recvByte(client_fd));
+    t1.join();
+    joined = true;
+    try std.testing.expect(worker.completed.load(.acquire));
+    try std.testing.expect(!worker.failed);
+    try std.testing.expectEqual(@as(i64, 37), worker.result);
 
     try sendGdbPacket(client_fd, "D");
     try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));

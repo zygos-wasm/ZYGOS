@@ -23,7 +23,7 @@ inline fn isStripedGuestAtomic64(comptime T: type) bool {
 }
 
 pub fn readMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstance, address: u64) !T {
-    interp.checkWatchpoint(false, address, @sizeOf(T));
+    const wp_hit = interp.watchpointHit(false, address, @sizeOf(T));
     if (mem.data_race_detector) |dr| {
         if (std.math.cast(usize, address)) |addr_usize| {
             dr.checkAccess(std.Thread.getCurrentId(), addr_usize, @sizeOf(T), false, true, interp.current_pc);
@@ -53,11 +53,12 @@ pub fn readMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstance,
         defer state.mutex.unlock();
         break :blk ptr.*;
     };
+    if (wp_hit) |hit| interp.reportWatchpointHit(hit);
     return fromLE(T, raw);
 }
 
 pub fn writeMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstance, address: u64, value: T) !void {
-    interp.checkWatchpoint(true, address, @sizeOf(T));
+    const wp_hit = interp.watchpointHit(true, address, @sizeOf(T));
     if (mem.data_race_detector) |dr| {
         if (std.math.cast(usize, address)) |addr_usize| {
             dr.checkAccess(std.Thread.getCurrentId(), addr_usize, @sizeOf(T), true, true, interp.current_pc);
@@ -89,10 +90,11 @@ pub fn writeMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstance
         ptr.* = le_val;
     }
     mem.markMemoryWrite(@intCast(safe_address), size);
+    if (wp_hit) |hit| interp.reportWatchpointHit(hit);
 }
 
 pub fn rmwMemoryAtomic(interp: anytype, comptime T: type, comptime op: std.lang.AtomicRmwOp, mem: *MemoryInstance, address: u64, value: T) !T {
-    interp.checkWatchpoint(true, address, @sizeOf(T));
+    const wp_hit = interp.watchpointHit(true, address, @sizeOf(T));
     if (mem.data_race_detector) |dr| {
         if (std.math.cast(usize, address)) |addr_usize| {
             dr.checkAccess(std.Thread.getCurrentId(), addr_usize, @sizeOf(T), true, true, interp.current_pc);
@@ -166,11 +168,12 @@ pub fn rmwMemoryAtomic(interp: anytype, comptime T: type, comptime op: std.lang.
         break :blk old;
     };
     mem.markMemoryWrite(@intCast(safe_address), size);
+    if (wp_hit) |hit| interp.reportWatchpointHit(hit);
     return old_val;
 }
 
 pub fn cmpxchgMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstance, address: u64, expected: T, replacement: T) !T {
-    interp.checkWatchpoint(true, address, @sizeOf(T));
+    const wp_hit = interp.watchpointHit(true, address, @sizeOf(T));
     if (mem.data_race_detector) |dr| {
         if (std.math.cast(usize, address)) |addr_usize| {
             dr.checkAccess(std.Thread.getCurrentId(), addr_usize, @sizeOf(T), true, true, interp.current_pc);
@@ -194,6 +197,7 @@ pub fn cmpxchgMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstan
             return fromLE(T, old_le);
         } else {
             mem.markMemoryWrite(@intCast(safe_address), size);
+            if (wp_hit) |hit| interp.reportWatchpointHit(hit);
             return expected;
         }
     } else if (comptime isStripedGuestAtomic64(T)) {
@@ -204,6 +208,7 @@ pub fn cmpxchgMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstan
         if (old == expected) {
             ptr.* = rep_le;
             mem.markMemoryWrite(@intCast(safe_address), size);
+            if (wp_hit) |hit| interp.reportWatchpointHit(hit);
             return expected;
         } else {
             return old;
@@ -216,6 +221,7 @@ pub fn cmpxchgMemoryAtomic(interp: anytype, comptime T: type, mem: *MemoryInstan
         if (old == expected) {
             ptr.* = rep_le;
             mem.markMemoryWrite(@intCast(safe_address), size);
+            if (wp_hit) |hit| interp.reportWatchpointHit(hit);
             return expected;
         } else {
             return old;

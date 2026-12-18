@@ -6,6 +6,7 @@ const errors = @import("../errors.zig");
 const module = @import("../module.zig");
 const decoder = @import("../decoder.zig");
 const vm = @import("../vm.zig");
+const gdb_root = @import("../gdb.zig");
 
 pub const checkpoint_mod = @import("interpreter/checkpoint.zig");
 pub const atomic_ops = @import("interpreter/atomic_ops.zig");
@@ -109,10 +110,8 @@ pub const Interpreter = struct {
         if (self.store.record_replay) |rr| {
             try rr.onInstruction(self);
         }
-        if (comptime !@import("build_options").wasm_freestanding_minimal) {
-            if (self.store.gdb_state) |opaque_gdb| {
-                const GdbState = @import("../gdb.zig").GdbState;
-                const gdb = @as(*GdbState, @ptrCast(@alignCast(opaque_gdb)));
+        if (comptime !build_options.wasm_freestanding_minimal) {
+            if (self.gdbState()) |gdb| {
                 if (gdb.needsInstructionHook()) {
                     gdb.handleInstructionHook(self, current_pc) catch {};
                 }
@@ -278,20 +277,24 @@ pub const Interpreter = struct {
         return checkpoint_mod.rollback(self, checkpoint);
     }
 
-    pub inline fn checkWatchpoint(self: *Interpreter, is_write: bool, address: u64, size: usize) void {
-        if (comptime @import("build_options").wasm_freestanding_minimal) return;
-        const opaque_gdb = self.store.gdb_state orelse return;
-        const GdbState = @import("../gdb.zig").GdbState;
-        const gdb = @as(*GdbState, @ptrCast(@alignCast(opaque_gdb)));
-        if (gdb.needsSoftwareWatchpointCheck()) {
-            self.checkWatchpointSlow(gdb, is_write, address, size);
-        }
+    fn gdbState(self: *Interpreter) ?*gdb_root.GdbState {
+        return if (self.store.gdb_state) |p| @as(*gdb_root.GdbState, @ptrCast(@alignCast(p))) else null;
     }
 
-    noinline fn checkWatchpointSlow(self: *Interpreter, gdb: *@import("../gdb.zig").GdbState, is_write: bool, address: u64, size: usize) void {
-        if (gdb.checkWatchpointHit(address, size, is_write)) |_| {
-            gdb.triggerStop(self, self.current_pc, 5) catch {};
-        }
+    /// Asks the debugger whether a memory access hits a software
+    /// watchpoint, without stopping; the hit is reported after the
+    /// access lands (reportWatchpointHit), so a write stop shows the
+    /// client the stored value, not the value it replaced.
+    pub inline fn watchpointHit(self: *Interpreter, is_write: bool, address: u64, size: usize) ?gdb_root.GdbState.WatchHit {
+        if (comptime build_options.wasm_freestanding_minimal) return null;
+        const gdb = self.gdbState() orelse return null;
+        if (gdb.needsSoftwareWatchpointCheck()) return gdb.checkWatchpointHit(address, size, is_write);
+        return null;
+    }
+
+    pub fn reportWatchpointHit(self: *Interpreter, hit: gdb_root.GdbState.WatchHit) void {
+        const gdb = self.gdbState() orelse return;
+        gdb.triggerWatchpointStop(self, self.current_pc, hit);
     }
 
     pub inline fn recordPgoBranch(self: *Interpreter, module_inst: *const Instance, wasm_pc: usize, taken_true: bool) void {
@@ -396,7 +399,7 @@ pub const Interpreter = struct {
     }
 
     pub inline fn readMemory(self: *Interpreter, comptime T: type, mem: *MemoryInstance, address: u64) !T {
-        self.checkWatchpoint(false, address, @sizeOf(T));
+        const wp_hit = self.watchpointHit(false, address, @sizeOf(T));
         if (mem.data_race_detector) |dr| {
             if (std.math.cast(usize, address)) |addr_usize| {
                 dr.checkAccess(std.Thread.getCurrentId(), addr_usize, @sizeOf(T), false, false, self.current_pc);
@@ -405,11 +408,13 @@ pub const Interpreter = struct {
         mem.shared_state.rwlock.lockShared();
         defer mem.shared_state.rwlock.unlockShared();
         if (address > mem.data.len or @sizeOf(T) > mem.data.len - address) return error.MemoryOutOfBounds;
-        return mem.bounds_checker.readUnaligned(T, address);
+        const value = mem.bounds_checker.readUnaligned(T, address);
+        if (wp_hit) |hit| self.reportWatchpointHit(hit);
+        return value;
     }
 
     pub inline fn writeMemory(self: *Interpreter, comptime T: type, mem: *MemoryInstance, address: u64, value: T) !void {
-        self.checkWatchpoint(true, address, @sizeOf(T));
+        const wp_hit = self.watchpointHit(true, address, @sizeOf(T));
         if (mem.data_race_detector) |dr| {
             if (std.math.cast(usize, address)) |addr_usize| {
                 dr.checkAccess(std.Thread.getCurrentId(), addr_usize, @sizeOf(T), true, false, self.current_pc);
@@ -420,6 +425,7 @@ pub const Interpreter = struct {
         if (address > mem.data.len or @sizeOf(T) > mem.data.len - address) return error.MemoryOutOfBounds;
         try mem.bounds_checker.writeUnaligned(T, address, value);
         mem.markMemoryWrite(@intCast(address), @sizeOf(T));
+        if (wp_hit) |hit| self.reportWatchpointHit(hit);
     }
 
     pub inline fn readMemoryAtomic(self: *Interpreter, comptime T: type, mem: *MemoryInstance, address: u64) !T {
@@ -553,10 +559,8 @@ pub const Interpreter = struct {
         var hotness_counter: u32 = 0;
         const osr_threshold: u32 = 50;
         _ = osr_threshold;
-        const code = if (comptime !@import("build_options").wasm_freestanding_minimal) blk: {
-            if (self.store.gdb_state) |opaque_gdb| {
-                const GdbState = @import("../gdb.zig").GdbState;
-                const gdb = @as(*GdbState, @ptrCast(@alignCast(opaque_gdb)));
+        const code = if (comptime !build_options.wasm_freestanding_minimal) blk: {
+            if (self.gdbState()) |gdb| {
                 if (gdb.getPatchedCode(self.func_addr)) |patched| break :blk patched;
             }
             break :blk initial_code;
@@ -572,13 +576,8 @@ pub const Interpreter = struct {
         // defer is registered at function scope on purpose: a defer
         // inside a nested block would run at the end of that block,
         // disarming the thread again before any guest code executes.
-        const gdb_root = @import("../gdb.zig");
         var hw_gdb: ?*gdb_root.GdbState = null;
-        if (comptime !@import("build_options").wasm_freestanding_minimal) {
-            if (self.store.gdb_state) |opaque_gdb| {
-                hw_gdb = @as(*gdb_root.GdbState, @ptrCast(@alignCast(opaque_gdb)));
-            }
-        }
+        if (comptime !build_options.wasm_freestanding_minimal) hw_gdb = self.gdbState();
         if (hw_gdb) |gdb| gdb_root.hw_arming.enterExecution(gdb);
         defer if (hw_gdb) |gdb| gdb_root.hw_arming.exitExecution(gdb);
 

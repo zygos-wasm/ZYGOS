@@ -1,20 +1,19 @@
 <?xml version="1.0"?>
 <!DOCTYPE target SYSTEM "gdb-target.dtd">
 <!--
-  Target description loaded by the gdb client for the end-to-end
-  session (tools/gdb-e2e/run.sh). It is the client's canonical
-  i386:x86-64 description: gdb validates a register-bearing
-  description for this architecture against its own register order
-  and feature set, and rejects any other layout (measured against
-  gdb 15: reordered, reduced and custom-feature variants are all
-  refused at load). The server's 160-byte 'g' reply therefore lands
-  on the first slots of this layout. The program counter resolves
-  correctly because the server mirrors it into the slot this layout
-  reads as rip; registers past the reply are unavailable, and the
-  remaining general registers carry rotated values. That rotation is
-  the measured limit of a client-side description: reading every
-  register under its true name requires the server to answer in this
-  order or to serve the description itself.
+  Target description for the gdb end-to-end session
+  (tools/gdb-e2e/run.sh) and for the server's own
+  qXfer:features:read answer (src/gdb/target_description.zig
+  carries the same text). It is the canonical i386:x86-64
+  description: gdb validates a register-bearing description for
+  this architecture against its own register order and feature
+  set, and rejects any other layout (measured against gdb 15:
+  reordered, reduced and custom-feature variants are all refused
+  at load). The server answers 'g' in this order, so every
+  register it carries reads under its true name; registers it
+  does not carry (segments, x87, SSE) are reported unavailable
+  in the reply instead of being read as another register's
+  value.
 -->
 <target>
   <architecture>i386:x86-64</architecture>

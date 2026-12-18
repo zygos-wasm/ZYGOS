@@ -9,6 +9,7 @@ const native_snapshot = @import("native_snapshot.zig");
 const thread_info = @import("thread_info.zig");
 const hw_arming = @import("hw_arming.zig");
 const register_access = @import("register_access.zig");
+const target_description = @import("target_description.zig");
 const module_pkg = @import("../module.zig");
 const atomic64 = @import("../sync/atomic64.zig");
 const AtomicU64 = atomic64.AtomicU64;
@@ -64,6 +65,21 @@ pub const GdbState = struct {
     jit_ctx_pending: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
     interp_paused: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// A stop reply produced by an executing thread is published
+    /// here, never written to the socket by that thread: the command
+    /// loop is the socket's only writer while a session runs. The
+    /// held reply goes out only once the client has been quiet for
+    /// a full poll interval (deliverPendingStop), or as the reply to
+    /// a command that asks for it: a '?' query, or a resume, which a
+    /// held stop answers without resuming. Emitted the moment a trap
+    /// fires, it can land in place of the ack of a packet the client
+    /// just sent -- the thread-set packet between planting a point
+    /// and resuming is where the real gdb was seen discarding the
+    /// stop ("Packet instead of Ack, ignoring it"). The buffer is
+    /// written before the flag is stored, read after it is swapped.
+    pending_stop_msg: [64]u8 = @splat(0),
+    pending_stop_len: usize = 0,
+    pending_stop_ready: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     pause_epoch: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     active_waiters: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     inspect_mutex: BlockingMutex = .{},
@@ -258,7 +274,15 @@ pub const GdbState = struct {
         self.interrupt_requested.store(true, .release);
     }
 
-    pub fn checkWatchpointHit(self: *GdbState, address: u64, size: usize, is_write: bool) ?u64 {
+    /// A matched watchpoint: the address the stop reply names and
+    /// the kind that selects its field (watch / rwatch / awatch).
+    /// A hit from the point list names the point's address and kind;
+    /// a hit from the debug-register state names the access address,
+    /// as a write when the access writes, else as an access
+    /// watchpoint -- matchWatchpointKindLocked's trap convention.
+    pub const WatchHit = struct { address: u64, kind: WatchpointKind };
+
+    pub fn checkWatchpointHit(self: *GdbState, address: u64, size: usize, is_write: bool) ?WatchHit {
         self.mutex.lock();
         defer self.mutex.unlock();
         for (self.watchpoints.items) |wp| {
@@ -267,10 +291,28 @@ pub const GdbState = struct {
                 .read => !is_write,
                 .access => true,
             };
-            if (matches and HardwareDebugRegisters.rangesOverlap(address, size, wp.address, wp.size)) return wp.address;
+            if (matches and HardwareDebugRegisters.rangesOverlap(address, size, wp.address, wp.size)) return .{ .address = wp.address, .kind = wp.kind };
         }
-        if (self.hw_regs.isWatchpointRangeHit(address, size, is_write)) return address;
+        if (self.hw_regs.isWatchpointRangeHit(address, size, is_write)) return .{ .address = address, .kind = if (is_write) .write else .access };
         return null;
+    }
+
+    /// Parks the calling thread in a watchpoint stop whose reply
+    /// carries the field a client attributes the hit from. Without
+    /// it the stop reads as a plain trap, and a client that validates
+    /// a hit by the value at the address (the real gdb does) cannot
+    /// attribute it; a write hit is therefore reported only after
+    /// the store has landed, so the value read at the stop is the
+    /// stored one.
+    pub fn triggerWatchpointStop(self: *GdbState, interp: ?*vm.Interpreter, pc: u64, hit: WatchHit) void {
+        if (!self.has_client.load(.acquire)) return;
+        var buf: [48]u8 = undefined;
+        const msg = switch (hit.kind) {
+            .write => std.fmt.bufPrint(&buf, "T05watch:{x};", .{hit.address}) catch return,
+            .read => std.fmt.bufPrint(&buf, "T05rwatch:{x};", .{hit.address}) catch return,
+            .access => std.fmt.bufPrint(&buf, "T05awatch:{x};", .{hit.address}) catch return,
+        };
+        self.waitUntilPausedClear(interp, pc, msg);
     }
 
     pub fn acquireActiveInterp(self: *GdbState) ?*vm.Interpreter {
@@ -306,7 +348,7 @@ pub const GdbState = struct {
         self.interp_paused.store(true, .release);
 
         const cfd = self.client_fd.load(.acquire);
-        if (cfd >= 0) self.sendPacketRaw(@intCast(cfd), msg);
+        if (cfd >= 0) self.publishStopReply(msg);
 
         while (self.interp_paused.load(.acquire) and self.running.load(.acquire)) {
             const epoch = self.pause_epoch.load(.acquire);
@@ -316,6 +358,37 @@ pub const GdbState = struct {
         // Points planted or removed while this thread was parked take
         // effect before guest code resumes (hw_arming.zig).
         hw_arming.syncSelfIfStale(self);
+    }
+
+    /// Publishes a stop reply for the command loop to send; the
+    /// message is copied, as the caller's buffer dies with its park.
+    fn publishStopReply(self: *GdbState, msg: []const u8) void {
+        const n = @min(msg.len, self.pending_stop_msg.len);
+        @memcpy(self.pending_stop_msg[0..n], msg[0..n]);
+        self.pending_stop_len = n;
+        self.pending_stop_ready.store(true, .release);
+    }
+
+    /// Sends the held stop reply, if any. Called by the command loop
+    /// only after a full quiet poll interval (and directly by the
+    /// handlers a held stop answers), so the reply never interleaves
+    /// with a packet in flight or the ack a just-sent packet awaits.
+    fn deliverPendingStop(self: *GdbState, fd: SocketHandle) void {
+        if (!self.pending_stop_ready.swap(false, .acq_rel)) return;
+        self.sendPacketRaw(fd, self.pending_stop_msg[0..self.pending_stop_len]);
+    }
+
+    /// The resume path of 'c', 's' and vCont: when a stop is already
+    /// held, the target sits at a stop the client has not seen, so
+    /// the held reply is this command's answer and the target stays
+    /// parked. With nothing held, the resume proceeds and the stop
+    /// it runs into is delivered under the quiet-window rule.
+    fn resumeExecutionOrHeldStop(self: *GdbState, fd: SocketHandle, single_step: bool) void {
+        if (self.pending_stop_ready.swap(false, .acq_rel)) {
+            self.sendPacketRaw(fd, self.pending_stop_msg[0..self.pending_stop_len]);
+            return;
+        }
+        self.resumeExecution(single_step);
     }
 
     fn matchWatchpointKindLocked(self: *const GdbState, addr: u64) ?registers.TrapKind {
@@ -431,6 +504,8 @@ pub const GdbState = struct {
             self.has_client.store(true, .release);
             self.sendPacketRaw(client, "S05");
             self.commandLoop(client);
+            // A stop held for a client that went away is dropped.
+            self.pending_stop_ready.store(false, .release);
             self.native_bp_state = .{};
             transport.netClose(client);
             self.client_fd.store(-1, .release);
@@ -451,7 +526,7 @@ pub const GdbState = struct {
         if (cmd.len == 0) return true;
         return switch (cmd[0]) {
             '?', 'g' => cmd.len == 1,
-            'G' => cmd.len <= 1 + 20 * 16,
+            'G' => cmd.len <= 1 + register_access.max_g_hex_len,
             'c', 's' => cmd.len <= 20,
             'H', 'T', 'D' => cmd.len <= 32,
             'Z', 'z', 'm' => cmd.len <= 64,
@@ -472,7 +547,13 @@ pub const GdbState = struct {
         while (self.running.load(.acquire) and self.has_client.load(.acquire)) {
             const ready = transport.netPollReadable(fd, 50) catch break;
             if (!self.running.load(.acquire) or !self.has_client.load(.acquire)) break;
-            if (!ready) continue;
+            if (!ready) {
+                // A full poll interval passed with no byte from the
+                // client, so nothing the client sent is waiting for
+                // its ack: only now may a held stop reply go out.
+                if (state == .idle) self.deliverPendingStop(fd);
+                continue;
+            }
             const b = transport.netRecvByte(fd) catch break;
             if (b == '$') {
                 len = 0;
@@ -484,7 +565,12 @@ pub const GdbState = struct {
             }
             switch (state) {
                 .idle => if (b == 0x03) {
-                    if (self.interp_paused.load(.acquire)) self.sendPacketRaw(fd, "T02") else self.requestInterrupt();
+                    // A held stop already answers the interrupt; a
+                    // second stop reply for the same stop would
+                    // desynchronize the client.
+                    if (self.pending_stop_ready.load(.acquire)) {
+                        // delivered once the client is quiet
+                    } else if (self.interp_paused.load(.acquire)) self.sendPacketRaw(fd, "T02") else self.requestInterrupt();
                 },
                 .reading_payload, .overflow_drain => if (b == '#') {
                     state = .reading_csum_hi;
@@ -526,7 +612,13 @@ pub const GdbState = struct {
     fn handleCommand(self: *GdbState, fd: SocketHandle, cmd: []const u8) !void {
         if (cmd.len == 0) return self.sendPacketRaw(fd, "");
         switch (cmd[0]) {
-            '?' => self.sendPacketRaw(fd, if (self.interp_paused.load(.acquire)) "T05" else "S05"),
+            '?' => if (self.pending_stop_ready.swap(false, .acq_rel))
+                // The client asks for the stop reason: the held stop
+                // reply is the answer, delivered here instead of
+                // under the quiet-window rule.
+                self.sendPacketRaw(fd, self.pending_stop_msg[0..self.pending_stop_len])
+            else
+                self.sendPacketRaw(fd, if (self.interp_paused.load(.acquire)) "T05" else "S05"),
             'g' => if (cmd.len != 1) self.sendErr(fd) else register_access.handleReadRegisters(self, fd),
             'G' => register_access.handleWriteRegisters(self, fd, cmd[1..]),
             'm' => register_access.handleReadMemory(self, fd, cmd[1..]),
@@ -540,6 +632,8 @@ pub const GdbState = struct {
             'D' => {
                 self.sendPacketRaw(fd, "OK");
                 self.has_client.store(false, .release);
+                // The detach resumes the target; a held stop is moot.
+                self.pending_stop_ready.store(false, .release);
                 self.resumeExecution(false);
             },
             else => self.sendPacketRaw(fd, ""),
@@ -555,13 +649,13 @@ pub const GdbState = struct {
                 if (std.math.cast(usize, target_pc)) |pc_usize| interp.current_pc = pc_usize;
             }
         }
-        self.resumeExecution(single_step);
+        self.resumeExecutionOrHeldStop(fd, single_step);
     }
 
     fn handleVCommand(self: *GdbState, fd: SocketHandle, cmd: []const u8) void {
         if (std.mem.eql(u8, cmd, "vCont?")) return self.sendPacketRaw(fd, "vCont;c;s");
-        if (std.mem.startsWith(u8, cmd, "vCont;c")) return self.resumeExecution(false);
-        if (std.mem.startsWith(u8, cmd, "vCont;s")) return self.resumeExecution(true);
+        if (std.mem.startsWith(u8, cmd, "vCont;c")) return self.resumeExecutionOrHeldStop(fd, false);
+        if (std.mem.startsWith(u8, cmd, "vCont;s")) return self.resumeExecutionOrHeldStop(fd, true);
         self.sendPacketRaw(fd, "");
     }
 
@@ -608,9 +702,28 @@ pub const GdbState = struct {
                 self.bp_count.store(self.breakpoints.count(), .release);
             },
             '1' => if (insert) {
-                _ = self.hw_regs.setHardwareBreakpoint(parsed.addr) catch return self.sendErr(fd);
+                // Where executing threads arm their own debug
+                // registers (hw_arming's self-sync, Windows x86_64)
+                // the registry entry is the whole plant. Where they
+                // cannot (POSIX: a thread cannot ptrace itself, and
+                // the tree has no in-process attach protocol), a
+                // registry-only point is accepted, answered OK and
+                // never fires; a point inside a JIT code region is
+                // therefore also planted through the software patch
+                // machinery, the same trap byte and stop path a Z0
+                // uses, so it fires there too. A failed plant fails
+                // the packet instead of leaving an inert point.
+                const patch_fallback = !hw_arming.self_sync_supported and vm.traps.isPcInCodeRegions(@intCast(parsed.addr));
+                if (patch_fallback) native_breakpoints.installLocked(self, @intCast(parsed.addr)) catch return self.sendErr(fd);
+                _ = self.hw_regs.setHardwareBreakpoint(parsed.addr) catch {
+                    if (patch_fallback) native_breakpoints.removeLocked(self, @intCast(parsed.addr)) catch {};
+                    return self.sendErr(fd);
+                };
                 _ = self.hw_state_gen.fetchAdd(1, .acq_rel);
             } else {
+                // A still-planted patch takes the native route, the
+                // same discrimination the Z0 removal applies.
+                if (self.sw_patches.contains(parsed.addr)) native_breakpoints.removeLocked(self, @intCast(parsed.addr)) catch return self.sendErr(fd);
                 self.hw_regs.clearHardwarePoint(parsed.addr);
                 _ = self.hw_state_gen.fetchAdd(1, .acq_rel);
             },
@@ -643,12 +756,44 @@ pub const GdbState = struct {
     }
 
     fn handleQueryCommand(self: *GdbState, fd: SocketHandle, cmd: []const u8) void {
-        if (std.mem.startsWith(u8, cmd, "qSupported")) return self.sendPacketRaw(fd, "PacketSize=1000;swbreak+;hwbreak+;vContSupported+");
+        if (std.mem.startsWith(u8, cmd, "qSupported")) return self.sendPacketRaw(fd, if (target_description.served) "PacketSize=1000;swbreak+;hwbreak+;vContSupported+;qXfer:features:read+" else "PacketSize=1000;swbreak+;hwbreak+;vContSupported+");
+        if (std.mem.startsWith(u8, cmd, "qXfer:features:read:")) return self.handleTargetDescriptionRead(fd, cmd["qXfer:features:read:".len..]);
         if (std.mem.startsWith(u8, cmd, "qAttached")) return self.sendPacketRaw(fd, "1");
         if (std.mem.eql(u8, cmd, "qC")) return self.sendPacketRaw(fd, "QC1");
         if (std.mem.eql(u8, cmd, "qfThreadInfo")) return thread_info.handleThreadInfoQuery(self, fd);
         if (std.mem.eql(u8, cmd, "qsThreadInfo")) return self.sendPacketRaw(fd, "l");
         self.sendPacketRaw(fd, "");
+    }
+
+    /// Serves one chunk of the target description (target_description
+    /// .zig) for a qXfer:features:read request of the form
+    /// "target.xml:<offset>,<length>" (hex). A client that fetches
+    /// the description reads the same canonical layout the register
+    /// handlers answer in, so a client with no description of its
+    /// own no longer guesses the register file's shape from a
+    /// shorter reply: guessing is what read rotated registers in
+    /// silence. Other annexes are not served.
+    fn handleTargetDescriptionRead(self: *GdbState, fd: SocketHandle, rest: []const u8) void {
+        if (!target_description.served) return self.sendPacketRaw(fd, "");
+        var parts = std.mem.splitScalar(u8, rest, ':');
+        const annex = parts.next() orelse return self.sendErr(fd);
+        if (!std.mem.eql(u8, annex, "target.xml")) return self.sendPacketRaw(fd, "");
+        const range = parts.next() orelse return self.sendErr(fd);
+        if (parts.next() != null) return self.sendErr(fd);
+        var range_parts = std.mem.splitScalar(u8, range, ',');
+        const offset_str = range_parts.next() orelse return self.sendErr(fd);
+        const length_str = range_parts.next() orelse return self.sendErr(fd);
+        if (range_parts.next() != null) return self.sendErr(fd);
+        const offset = std.fmt.parseInt(usize, offset_str, 16) catch return self.sendErr(fd);
+        const length = std.fmt.parseInt(usize, length_str, 16) catch return self.sendErr(fd);
+        // The reply buffer bounds one chunk; a client asking for more
+        // per request is served this much and asked by the protocol
+        // to come back for the rest.
+        const piece = target_description.chunk(offset, @min(length, 4000));
+        var reply: [4001]u8 = undefined;
+        reply[0] = if (piece.last) 'l' else 'm';
+        @memcpy(reply[1..][0..piece.data.len], piece.data);
+        self.sendPacketRaw(fd, reply[0 .. 1 + piece.data.len]);
     }
 };
 

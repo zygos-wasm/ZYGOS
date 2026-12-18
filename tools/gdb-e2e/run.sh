@@ -77,28 +77,37 @@ result_field() {
     grep -m1 "ZYGOS-GDB-E2E RESULT phase=$1 " "$HOST_LOG" | sed -n "s/.*$2=\([a-z0-9]*\).*/\1/p"
 }
 
-# Phase 0 (raw probe): a gdb with no target description, in the 64-bit
-# configuration a user would point at this engine, against the server's
-# 160-byte register file. The evidence is recorded either way: the 'g'
-# packet size error, or a register read that silently degrades (wrong
-# register order, unavailable tail). Failing to attach at all is the
-# only failure of this phase.
+# Phase 0 (raw probe): a gdb with no target description of its own,
+# in the 64-bit configuration a user would point at this engine. The
+# server advertises qXfer:features:read and serves the canonical
+# description itself, so the raw client fetches it at attach and
+# reads the register file in the canonical layout: no size error, a
+# rip line in the dump. Before the server served the description,
+# this attach read a shorter private layout under the canonical
+# names -- every register past the program counter silently carried
+# another register's value. The debug-remote log is the evidence:
+# it shows the qXfer request the client sent.
 timeout 120 gdb -batch -nx \
     -ex "set confirm off" -ex "set pagination off" \
+    -ex "set debug remote 1" \
     -ex "set architecture i386:x86-64" \
     -ex "target remote 127.0.0.1:$PORT" \
     -ex "info registers" >"$RAW_LOG" 2>&1 || true
-if grep -q "too long" "$RAW_LOG"; then
-    echo "GDB-E2E phase=0 OK (raw 'g' size error observed)"
-elif grep -Eq '(^|[[:space:]])rip[[:space:]]' "$RAW_LOG"; then
-    echo "GDB-E2E phase=0 OK (premise revised: raw gdb read the registers without the XML; degradation is silent)"
-else
-    fail 0 "raw attach produced neither the derived 'g' failure nor a register read"
-fi
+grep -q "too long" "$RAW_LOG" && fail 0 "'g' packet size error on the raw attach"
+grep -q "qXfer:features:read" "$RAW_LOG" || fail 0 "raw client never fetched the target description (server did not advertise or serve qXfer)"
+grep -Eq '(^|[[:space:]])rip[[:space:]]' "$RAW_LOG" || fail 0 "raw attach produced no register read under the served description"
+echo "GDB-E2E phase=0 OK (raw client fetched the served description and read the register file under it)"
 
 # Phases 1-2 (main session): attach with the target description, plant
 # a software breakpoint at the fixture entry, continue to the stop,
-# inspect registers and code bytes, single-step, detach.
+# inspect registers and code bytes, single-step, detach. The register
+# evidence is checked against the host's own ground truth, not just
+# for shape: the stop PC is the breakpoint address, and the stack
+# pointer read at the stop must be a live address on the worker's
+# stack, just below the frame anchor the host publishes in its
+# RESULT line. Under the server's old private layout every general
+# register read rotated (the name rsp carried the rsi slot), and no
+# stack address would satisfy that window.
 timeout 300 gdb -batch -nx \
     -ex "set confirm off" -ex "set pagination off" \
     -ex "set tdesc filename $XML" \
@@ -107,6 +116,7 @@ timeout 300 gdb -batch -nx \
     -ex "break *$CODE_ADDR" \
     -ex "continue" \
     -ex "print/x \$rip" \
+    -ex "print/x \$rsp" \
     -ex "x/16xb \$rip" \
     -ex "stepi" \
     -ex "print/x \$rip" \
@@ -116,13 +126,13 @@ cat "$MAIN_LOG"
 grep -q "too long" "$MAIN_LOG" && fail 1 "'g' packet size error despite the target description"
 grep -q "Breakpoint 1," "$MAIN_LOG" || fail 1 "no breakpoint stop reported by gdb"
 mapfile -t PC_VALUES < <(grep -o '\$[0-9]* = 0x[0-9a-f]*' "$MAIN_LOG" | sed 's/.*= //')
-[ "${#PC_VALUES[@]}" -eq 2 ] || fail 2 "expected exactly two PC prints (stop and after stepi)"
+[ "${#PC_VALUES[@]}" -eq 3 ] || fail 2 "expected exactly three register prints (stop PC, stop SP, PC after stepi)"
 [ "${PC_VALUES[0]}" = "$CODE_ADDR" ] || fail 1 "stop PC ${PC_VALUES[0]} != breakpoint address $CODE_ADDR"
 # The step executes the first real instruction (the patch byte is
 # restored before stepping), so the PC advances by that instruction's
 # length: strictly forward, at most one maximum-length instruction.
-STEP_DELTA=$((PC_VALUES[1] - PC_VALUES[0]))
-{ [ "$STEP_DELTA" -ge 1 ] && [ "$STEP_DELTA" -le 15 ]; } || fail 2 "PC after stepi ${PC_VALUES[1]} did not advance by one instruction from $CODE_ADDR"
+STEP_DELTA=$((PC_VALUES[2] - PC_VALUES[0]))
+{ [ "$STEP_DELTA" -ge 1 ] && [ "$STEP_DELTA" -le 15 ]; } || fail 2 "PC after stepi ${PC_VALUES[2]} did not advance by one instruction from $CODE_ADDR"
 DUMP_LINE="$(grep -m1 -E '^0x[0-9a-f]+:[[:space:]]' "$MAIN_LOG")"
 FIRST_BYTE="$(echo "$DUMP_LINE" | sed 's/^[^:]*://' | grep -o '0x[0-9a-f][0-9a-f]' | head -1)"
 [ "$FIRST_BYTE" = "$ORIG_BYTE" ] || fail 1 "first code byte at stop $FIRST_BYTE != original byte $ORIG_BYTE"
@@ -130,75 +140,56 @@ echo "GDB-E2E phase=1 OK"
 echo "GDB-E2E phase=2 OK"
 wait_result 2
 [ "$(result_field 2 stop)" = "served" ] || fail 2 "host round ran without a debugger stop"
+STACK_REF="$(grep -m1 "ZYGOS-GDB-E2E RESULT phase=2 " "$HOST_LOG" | sed -n 's/.*stack_ref=\(0x[0-9a-f]*\).*/\1/p')"
+[ -n "$STACK_REF" ] || fail 2 "host RESULT line carries no stack anchor"
+RSP_VALUE="${PC_VALUES[1]}"
+{ [ "$RSP_VALUE" != "0x0" ] && [ $((RSP_VALUE)) -lt $((STACK_REF)) ] && [ $((STACK_REF - RSP_VALUE)) -lt 1048576 ]; } || fail 1 "stack pointer read at the stop $RSP_VALUE is not on the worker stack below the host anchor $STACK_REF (register layout rotated)"
 
-# Phase 3 (hardware breakpoint session): plant a hardware execution
+# Phase 3 (hardware execution point): plant a hardware execution
 # point at the fixture entry with gdb's hbreak and remove it again.
-# Where the host platform arms debug registers on the executing thread
-# (Windows x86_64), the point fires: continue runs into the stop, the
-# removal happens during that stop, and detach lets the invocation
-# complete with no second stop. On POSIX the arming caller is inert by
-# design (a thread cannot ptrace itself; the tree has no in-process
-# attach/stop protocol), so no stop can fire there: the point stays
-# planted across a synchronization window while the host's round runs
-# through, and the removal happens at the attach stop. (The POSIX
-# shape sets breakpoint always-inserted on: by default gdb defers
-# insertion to the next resume, and no resume is coming on a platform
-# where the point cannot fire; with it, the Z1/z1 packets move at the
-# hbreak/delete commands themselves.) Both shapes
-# assert the packet contract with the real client (plant accepted,
-# removal accepted, invocation result intact) and record the measured
-# stop outcome from the host's own report.
-if [ "$HOST_OS" = "windows" ]; then
-    timeout 120 gdb -batch -nx \
-        -ex "set confirm off" -ex "set pagination off" \
-        -ex "set tdesc filename $XML" \
-        -ex "target remote 127.0.0.1:$PORT" \
-        -ex "hbreak *$CODE_ADDR" \
-        -ex "continue" \
-        -ex "print/x \$rip" \
-        -ex "delete" \
-        -ex "detach" >"$HW_LOG" 2>&1
-    cat "$HW_LOG"
-    grep -q "Remote failure reply" "$HW_LOG" && fail 3 "server refused a hardware point packet"
-    HW_PC="$(grep -o '\$[0-9]* = 0x[0-9a-f]*' "$HW_LOG" | sed 's/.*= //' | head -1)"
-    [ "$HW_PC" = "$CODE_ADDR" ] || fail 3 "hardware stop PC $HW_PC != fixture entry $CODE_ADDR"
-    wait_result 3
-    [ "$(result_field 3 stop)" = "served" ] || fail 3 "host round ran without the hardware stop"
-    echo "GDB-E2E phase=3 OK (hardware stop served; point removed during the stop)"
-else
-    timeout 120 gdb -batch -nx \
-        -ex "set confirm off" -ex "set pagination off" \
-        -ex "set breakpoint always-inserted on" \
-        -ex "set tdesc filename $XML" \
-        -ex "target remote 127.0.0.1:$PORT" \
-        -ex "hbreak *$CODE_ADDR" \
-        -ex "shell sleep 3" \
-        -ex "delete" \
-        -ex "detach" >"$HW_LOG" 2>&1
-    cat "$HW_LOG"
-    grep -q "Remote failure reply" "$HW_LOG" && fail 3 "server refused a hardware point packet"
-    grep -q "Hardware assisted breakpoint 1" "$HW_LOG" || fail 3 "gdb did not plant the hardware breakpoint"
-    wait_result 3
-    [ "$(result_field 3 stop)" = "absent" ] || fail 3 "a hardware stop fired on a platform whose arming is inert"
-    echo "GDB-E2E phase=3 OK (POSIX: Z1 accepted and removed at the attach stop; invocation ran through with no stop, arming inert on this platform)"
-fi
+# The plant reaches the server as a Z1. Where the executing thread
+# arms its own debug registers (Windows x86_64, the server's
+# self-sync), the registry entry is the whole plant. On POSIX no
+# in-process route to another thread's debug registers exists, and a
+# registry-only point used to be accepted, answered OK and never
+# fire; the server now plants the point through the software patch
+# machinery as well whenever the address lies in a JIT code region,
+# so one session shape drives a real stop on both platforms: the
+# point fires at the fixture entry, the removal happens during that
+# stop, and detach lets the invocation complete.
+timeout 120 gdb -batch -nx \
+    -ex "set confirm off" -ex "set pagination off" \
+    -ex "set tdesc filename $XML" \
+    -ex "target remote 127.0.0.1:$PORT" \
+    -ex "hbreak *$CODE_ADDR" \
+    -ex "continue" \
+    -ex "print/x \$rip" \
+    -ex "delete" \
+    -ex "detach" >"$HW_LOG" 2>&1
+cat "$HW_LOG"
+grep -q "Remote failure reply" "$HW_LOG" && fail 3 "server refused a hardware point packet"
+HW_PC="$(grep -o '\$[0-9]* = 0x[0-9a-f]*' "$HW_LOG" | sed 's/.*= //' | head -1)"
+[ "$HW_PC" = "$CODE_ADDR" ] || fail 3 "hardware stop PC $HW_PC != fixture entry $CODE_ADDR"
+wait_result 3
+[ "$(result_field 3 stop)" = "served" ] || fail 3 "host round ran without the hardware stop"
+echo "GDB-E2E phase=3 OK (hardware execution point fires and serves its stop)"
 
 # Phase 4 (watchpoint session): plant a write watchpoint on the
 # writer's word and let the host's writer round store the round's
-# word there. The server's two watchpoint mechanisms speak different
-# address models, and each platform shape uses its own. Where debug
+# word there. The two platforms reach the stop through different
+# mechanisms that now speak the same stop shape. Where debug
 # registers arm on the executing thread (Windows x86_64), the point
-# is planted at the word's host address and the trap stop carries the
-# watch field gdb attributes the hit from. On POSIX the arming is
-# inert and the mechanism is the interpreter's software check, which
-# compares memory offsets (the same offsets the 'm' route serves for
-# guest memory): the point is planted at the offset, the check parks
-# the writer before the store lands, and a single step then lets the
-# store complete so the new word is read back over the wire at the
-# step stop. gdb's old/new value banner does not fire on the POSIX
-# shape -- the software stop carries no watch field and gdb does not
-# attribute by value comparison across these stops -- so the value
-# evidence there is the read-back print, not the banner.
+# is planted at the word's host address and the hardware trap stop
+# carries the watch field gdb attributes the hit from. On POSIX the
+# arming is inert and the mechanism is the interpreter's software
+# check, which compares memory offsets (the same offsets the 'm'
+# route serves for guest memory): the point is planted at the
+# offset, the stop is reported after the store lands and carries the
+# watch field, so gdb attributes the hit and prints its old/new
+# value banner, and the stored word reads back over the wire at the
+# stop. (The POSIX stop used to arrive before the store with no
+# watch field: gdb showed a bare signal stop, and a stop reported
+# before the store could not be attributed by value at all.)
 if [ "$HOST_OS" = "windows" ]; then
     timeout 120 gdb -batch -nx \
         -ex "set confirm off" -ex "set pagination off" \
@@ -222,19 +213,18 @@ else
         -ex "target remote 127.0.0.1:$PORT" \
         -ex "watch *(int*)$GUEST_OFF" \
         -ex "continue" \
-        -ex "stepi" \
         -ex "print *(int*)$GUEST_OFF" \
         -ex "delete" \
         -ex "detach" >"$WP_LOG" 2>&1
     cat "$WP_LOG"
     grep -q "Remote failure reply" "$WP_LOG" && fail 4 "server refused a watchpoint packet"
     grep -q "Hardware watchpoint 1" "$WP_LOG" || fail 4 "gdb did not plant the watchpoint"
-    grep -q "Program received signal SIGTRAP" "$WP_LOG" || fail 4 "the watchpoint stop was not served to gdb"
-    grep -q "= 1432778632" "$WP_LOG" || fail 4 "the round word was not read back over the wire after the step"
+    grep -q "New value = 1432778632" "$WP_LOG" || fail 4 "gdb did not attribute the watchpoint hit with the stored value (stop lacks the watch field or precedes the store)"
+    grep -Eq '\$[0-9]+ = 1432778632' "$WP_LOG" || fail 4 "the round word was not read back over the wire at the watchpoint stop"
     wait_result 4
     [ "$(result_field 4 value)" = "1432778632" ] || fail 4 "host writer result is not the round word"
     [ "$(result_field 4 stop)" = "served" ] || fail 4 "host writer round ran without a stop"
-    echo "GDB-E2E phase=4 OK (POSIX: software watchpoint stop served at the offset address; round word read back over the wire; gdb old/new banner does not fire on this shape)"
+    echo "GDB-E2E phase=4 OK (POSIX: software watchpoint stop carries the watch field; gdb attributes the hit and the stored word reads back over the wire)"
 fi
 
 # Phase 5 (closing session): a deliberate software breakpoint stop
