@@ -11,6 +11,15 @@ pub const HandshakeHello = migration_session.HandshakeHello;
 pub const HandshakeAck = migration_session.HandshakeAck;
 pub const FastHandoffHeader = migration_session.FastHandoffHeader;
 
+pub const socket_repair = @import("socket_repair.zig");
+pub const migration_channel = @import("migration_channel.zig");
+
+/// The canonical empty delta: a zero raw length and no RLE stream. The
+/// delta applier accepts it as a no-op, and connection migration seals
+/// it into its session packets, whose payload is the connection itself
+/// (carried as a descriptor), never memory bytes.
+pub const EMPTY_HANDOFF_DELTA: [4]u8 = .{ 0, 0, 0, 0 };
+
 /// Live Migration Constants
 pub const MIGRATION_MAGIC: [8]u8 = "ZYGOSMIG".*;
 pub const MIGRATION_VERSION: u32 = 3;
@@ -645,35 +654,12 @@ pub const MigrationHandoffProtocol = struct {
     }
 };
 
-/// WASI Socket Migration Handshake Engine
-pub const SocketMigrationHandshake = struct {
-    pub const TCP_REPAIR: c_int = 19;
-    pub const TCP_ESTABLISHED: u32 = 1;
-
-    pub fn performHandshake(sockets: []const SocketStateDescriptor) !bool {
-        for (sockets) |sock| {
-            if (sock.local_port == 0) return false;
-            if (sock.socket_type == 1 and sock.tcp_state == TCP_ESTABLISHED) {
-                if (sock.rx_seq_num > 0 or sock.tx_seq_num > 0) {
-                    if (comptime builtin.os.tag == .linux) {
-                        if (sock.fd < 0) return error.InvalidSocketDescriptor;
-                        const repair_on: c_int = 1;
-                        std.posix.setsockopt(
-                            sock.fd,
-                            std.posix.IPPROTO.TCP,
-                            @bitCast(TCP_REPAIR),
-                            std.mem.asBytes(&repair_on),
-                        ) catch return error.TcpRepairFailed;
-                    } else {
-                        return error.SocketLiveMigrationRequiresKernelTcpRepair;
-                    }
-                }
-            }
-        }
-        return true;
-    }
-};
-
+/// Socket live migration no longer lives here: the TCP_REPAIR engine is
+/// `socket_repair.zig`, the inter-process channel and the connection
+/// migration drivers are `migration_channel.zig`. The descriptor-only
+/// handshake stub that stood here entered repair mode on descriptors no
+/// production code built and never extracted or restored anything; it
+/// was removed rather than kept as a facade over the real engine.
 /// State Signature Verifier Compatibility Wrapper
 /// Cluster Node Public Key Trust Store
 pub const NodeTrustStore = struct {

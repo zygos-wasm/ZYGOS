@@ -324,4 +324,51 @@ pub const MigrationChannelSession = struct {
             .handoff_duration_ns = duration_ns,
         };
     }
+
+    pub const OpenedHandoff = struct {
+        header: FastHandoffHeader,
+        delta: []const u8,
+    };
+
+    /// Verifies a fast handoff packet exactly like
+    /// `transferAuthenticatedHandoffFast` (magic, version, length,
+    /// replay window, TTL, keyed BLAKE3 MAC) but neither applies the
+    /// delta nor consumes the packet: the sequence advances only when
+    /// the caller commits the handoff by other means. Connection
+    /// migration uses this to authenticate a packet before adopting the
+    /// descriptor that arrived with it.
+    pub fn openFastHandoff(
+        self: *MigrationChannelSession,
+        packet: []const u8,
+    ) !OpenedHandoff {
+        if (!self.authenticated) return error.MigrationSessionNotAuthenticated;
+        if (packet.len < @sizeOf(FastHandoffHeader)) return error.PayloadTooSmall;
+
+        var hdr: FastHandoffHeader = undefined;
+        @memcpy(std.mem.asBytes(&hdr), packet[0..@sizeOf(FastHandoffHeader)]);
+
+        if (!std.mem.eql(u8, &hdr.magic, &FAST_HANDOFF_MAGIC)) return error.InvalidMigrationMagic;
+        if (hdr.version != SESSION_PROTOCOL_VERSION) return error.InvalidMigrationVersion;
+
+        const expected_len = std.math.add(usize, @sizeOf(FastHandoffHeader), hdr.delta_bytes_len) catch return error.PayloadCorrupted;
+        if (packet.len != expected_len) return error.PayloadCorrupted;
+
+        if (hdr.seq < self.expected_rx_seq) return error.MigrationReplayDetected;
+        if (hdr.timestamp_ns != 0) {
+            const now_ns = getTimestampNs();
+            const age_ns = now_ns - hdr.timestamp_ns;
+            if (age_ns > self.max_ttl_ns or age_ns < -self.max_ttl_ns) {
+                return error.MigrationPayloadExpired;
+            }
+        }
+
+        const prefix_len = @offsetOf(FastHandoffHeader, "mac");
+        const delta_slice = packet[@sizeOf(FastHandoffHeader)..expected_len];
+        const expected_mac = computeFastMac(self.session_key, packet[0..prefix_len], delta_slice);
+        if (!std.crypto.timing_safe.eql([32]u8, expected_mac, hdr.mac)) {
+            return error.CryptographicSignatureMismatch;
+        }
+
+        return .{ .header = hdr, .delta = delta_slice };
+    }
 };
