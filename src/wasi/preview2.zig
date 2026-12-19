@@ -11,6 +11,7 @@ const WasmError = @import("../errors.zig").WasmError;
 pub const p2_types = @import("preview2/types.zig");
 pub const p2_webgpu = @import("preview2/webgpu.zig");
 pub const p2_sockets = @import("preview2/sockets.zig");
+pub const p2_socket_migration = @import("preview2/socket_migration.zig");
 pub const p2_terminal = @import("preview2/terminal.zig");
 pub const p2_poll = @import("preview2/poll.zig");
 
