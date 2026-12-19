@@ -92,7 +92,6 @@ pub const Interpreter = struct {
     native_stack_base: usize = 0,
     parent_interpreter: ?*Interpreter = null,
     local_allocations: std.ArrayListUnmanaged(std.ArrayListUnmanaged(usize)) = .empty,
-    exception_unwind_stack: ?*@import("exception_handling.zig").ExceptionUnwindStack = null,
 
     pub const ExecutionContext = struct {
         interpreter: *Interpreter,

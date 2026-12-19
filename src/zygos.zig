@@ -230,7 +230,6 @@ comptime {
         std.testing.refAllDecls(x509);
         std.testing.refAllDecls(sync.lockfree);
         std.testing.refAllDecls(@import("vm/cross_boundary_unwind.zig"));
-        std.testing.refAllDecls(@import("vm/exception_handling.zig"));
         std.testing.refAllDecls(@import("zk/air_constraints.zig"));
         std.testing.refAllDecls(@import("zk/air_cpu.zig"));
         std.testing.refAllDecls(@import("zk/deep_ali.zig"));

@@ -249,9 +249,6 @@ pub fn executeControl(
             }
             self.store.active_exception = exc;
             posse_local = false;
-            if (self.exception_unwind_stack) |eus| {
-                eus.throwException(tag_addr, vals) catch {};
-            }
             try self.handleExceptionPropagation(dec, jump_table.*);
             return true;
         },
@@ -280,9 +277,6 @@ pub fn executeControl(
             }
             self.store.active_exception = new_exc;
             posse_local = false;
-            if (self.exception_unwind_stack) |eus| {
-                eus.rethrowCurrent() catch {};
-            }
             try self.handleExceptionPropagation(dec, jump_table.*);
             return true;
         },
