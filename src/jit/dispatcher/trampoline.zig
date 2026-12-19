@@ -30,48 +30,16 @@ const HotnessProfiler = disp.HotnessProfiler;
 const InlineCacheEntry = disp.InlineCacheEntry;
 const freeDeoptMetadata = disp.freeDeoptMetadata;
 const PgoProfiler = @import("../pgo_profiler.zig").PgoProfiler;
+const JitCodeCoverageGenerator = @import("../coverage.zig").JitCodeCoverageGenerator;
 const QuantizedGnnPolicy = @import("../neuro_policy.zig").QuantizedGnnPolicy;
 const bg_artifacts = @import("bg_artifacts.zig");
 const tier_promotion = @import("tier_promotion.zig");
 const compileFunctionJitWithNeuro = disp.compileFunctionJitWithNeuro;
 const executeOsrTransition = disp.executeOsrTransition;
 
-/// Compiled entry of a JIT function in cache.
 const gc_sp = @import("../gc_statepoints.zig");
 
-pub const JitCompiledFunc = struct {
-    pub const JitExceptionTableEntry = struct {
-        start_offset: usize,
-        end_offset: usize,
-        landing_pad_offset: usize,
-        tag_idx: ?u32,
-    };
-
-    /// Function start offset inside JIT buffer
-    code_offset: usize,
-    /// Generated code size
-    code_size: usize,
-    /// Prolog size in bytes (for Windows SEH)
-    prolog_size: u8 = 0,
-    /// Corresponding WASM function index
-    func_idx: u32,
-    /// Parameter count
-    num_params: u8,
-    /// Returns a result
-    has_return: bool,
-    tier: JitTier = .baseline,
-    opt_ptr: ?[*]u8 = null,
-    exception_table: []const JitExceptionTableEntry = &.{},
-    ic_index_offset: u32 = 0,
-    neuro_embedding: [64]i8 = @splat(0),
-    has_neuro_embedding: bool = false,
-    is_lazy: bool = false,
-    /// GC statepoint sites emitted in this function's code and the
-    /// root locations they share (GC Phase 2); empty when the
-    /// function has no allocation statepoints.
-    gc_statepoints: []const gc_sp.GcStatepointSite = &.{},
-    gc_root_locations: []const gc_sp.GcRootLocation = &.{},
-};
+pub const JitCompiledFunc = @import("compiled_func.zig").JitCompiledFunc;
 
 /// Compiled JIT Function Dispatcher.
 /// Manages safe context transitions between Zig runtime and
@@ -107,6 +75,10 @@ pub const JitDispatcher = struct {
     /// Branch counter switch: when false, no tier receives the profiler,
     /// so no inline counters are emitted and no branch callback is set.
     enable_pgo_branch_counters: bool = false,
+    coverage_generator: JitCodeCoverageGenerator,
+    /// JIT coverage switch: when false, no compile receives the
+    /// coverage generator, so no blocks are registered.
+    enable_jit_coverage: bool = false,
     neuro_policy: QuantizedGnnPolicy,
     policy_mutex: module_pkg.BlockingMutex = .{},
     func_telemetry: []bg_artifacts.FuncPerfTelemetry = &.{},
@@ -154,6 +126,7 @@ pub const JitDispatcher = struct {
             .bg_store = null,
             .attached_stores = ArrayList(*vm.Store).init(allocator),
             .pgo_profiler = PgoProfiler.init(allocator),
+            .coverage_generator = JitCodeCoverageGenerator.init(allocator),
             .neuro_policy = QuantizedGnnPolicy.init(allocator),
             .pending_bg_artifacts = bg_artifacts.PendingBgArtifactMap.init(allocator),
             .slab_alloc = mem_manager.JitSlabAllocator.init(allocator),
@@ -252,6 +225,7 @@ pub const JitDispatcher = struct {
             ic_index_offset,
             .{
                 .pgo = if (self.enable_pgo_branch_counters) &self.pgo_profiler else null,
+                .coverage = if (self.enable_jit_coverage) &self.coverage_generator else null,
                 .policy = &self.neuro_policy,
                 .policy_mutex = &self.policy_mutex,
                 .verify_z3_passes = z3_verify,
@@ -484,6 +458,7 @@ pub const JitDispatcher = struct {
             ic_index_offset,
             .{
                 .pgo = if (self.enable_pgo_branch_counters) &self.pgo_profiler else null,
+                .coverage = if (self.enable_jit_coverage) &self.coverage_generator else null,
                 .policy = &self.neuro_policy,
                 .policy_mutex = &self.policy_mutex,
                 .verify_z3_passes = z3_verify,

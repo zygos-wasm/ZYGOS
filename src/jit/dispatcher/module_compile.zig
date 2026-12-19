@@ -41,17 +41,24 @@ pub const compileModuleJitFromBinaryImage = cache_gc_hooks.compileModuleJitFromB
 pub fn compileModuleJitExt(allocator: std.mem.Allocator, mod: *const Module, constant_time: bool, tsan_enabled: bool) !*JitDispatcher {
     // The eager entry points compile with the dispatcher default for
     // branch counters (see JitDispatcher.enable_pgo_branch_counters).
-    return compileModuleJitImpl(allocator, mod, constant_time, tsan_enabled, false);
+    return compileModuleJitImpl(allocator, mod, constant_time, tsan_enabled, false, false);
 }
 
 /// Compiles an entire module with an explicit branch counter setting.
 /// The returned dispatcher's enable_pgo_branch_counters field carries
 /// the same setting, so later compiles through it stay consistent.
 pub fn compileModuleJitWithPgo(allocator: std.mem.Allocator, mod: *const Module, constant_time: bool, pgo_branch_counters: bool) !*JitDispatcher {
-    return compileModuleJitImpl(allocator, mod, constant_time, false, pgo_branch_counters);
+    return compileModuleJitImpl(allocator, mod, constant_time, false, pgo_branch_counters, false);
 }
 
-fn compileModuleJitImpl(allocator: std.mem.Allocator, mod: *const Module, constant_time: bool, tsan_enabled: bool, pgo_branch_counters: bool) !*JitDispatcher {
+/// Compiles an entire module with an explicit JIT coverage setting.
+/// The returned dispatcher's enable_jit_coverage field carries
+/// the same setting, so later compiles through it stay consistent.
+pub fn compileModuleJitWithCoverage(allocator: std.mem.Allocator, mod: *const Module, constant_time: bool, jit_coverage: bool) !*JitDispatcher {
+    return compileModuleJitImpl(allocator, mod, constant_time, false, false, jit_coverage);
+}
+
+fn compileModuleJitImpl(allocator: std.mem.Allocator, mod: *const Module, constant_time: bool, tsan_enabled: bool, pgo_branch_counters: bool, jit_coverage: bool) !*JitDispatcher {
     var total_code = ArrayList(u8).init(allocator);
     defer total_code.deinit();
 
@@ -129,6 +136,9 @@ fn compileModuleJitImpl(allocator: std.mem.Allocator, mod: *const Module, consta
     var mod_pgo = @import("../pgo_profiler.zig").PgoProfiler.init(allocator);
     var mod_pgo_owned = true;
     errdefer if (mod_pgo_owned) mod_pgo.deinit();
+    var mod_coverage = @import("../coverage.zig").JitCodeCoverageGenerator.init(allocator);
+    var mod_coverage_owned = true;
+    errdefer if (mod_coverage_owned) mod_coverage.deinit();
     for (mod.codes, 0..) |code, i| {
         const type_idx = mod.functions[i];
         const func_type_def = mod.types[type_idx];
@@ -141,7 +151,7 @@ fn compileModuleJitImpl(allocator: std.mem.Allocator, mod: *const Module, consta
         const is_mem64 = if (mod.memories.len > 0) mod.memories[0].limits.is_64 else false;
         var osr_entries: ?[]osr_mod.OsrEntry = null;
         errdefer if (osr_entries) |oe| bg_artifacts.freeOsrEntriesSlice(allocator, oe);
-        const compile_result = compileFunctionJitFull(allocator, func_type, code, imported_funcs, func_idx, .baseline, is_mem64, mod, constant_time, tsan_enabled, total_ic_count, .{ .pgo = if (pgo_branch_counters) &mod_pgo else null }, &osr_entries) catch continue;
+        const compile_result = compileFunctionJitFull(allocator, func_type, code, imported_funcs, func_idx, .baseline, is_mem64, mod, constant_time, tsan_enabled, total_ic_count, .{ .pgo = if (pgo_branch_counters) &mod_pgo else null, .coverage = if (jit_coverage) &mod_coverage else null }, &osr_entries) catch continue;
 
         const ic_offset = total_ic_count;
         total_ic_count += compile_result.call_indirect_count;
@@ -245,6 +255,10 @@ fn compileModuleJitImpl(allocator: std.mem.Allocator, mod: *const Module, consta
         dispatcher.pgo_profiler.deinit();
         dispatcher.pgo_profiler = mod_pgo;
         mod_pgo_owned = false;
+        dispatcher.enable_jit_coverage = jit_coverage;
+        dispatcher.coverage_generator.deinit();
+        dispatcher.coverage_generator = mod_coverage;
+        mod_coverage_owned = false;
         dispatcher.module = mod;
         dispatcher.deopt_metadata = dispatcher_deopt_metadata;
         return dispatcher;
@@ -287,6 +301,10 @@ fn compileModuleJitImpl(allocator: std.mem.Allocator, mod: *const Module, consta
     dispatcher.pgo_profiler.deinit();
     dispatcher.pgo_profiler = mod_pgo;
     mod_pgo_owned = false;
+    dispatcher.enable_jit_coverage = jit_coverage;
+    dispatcher.coverage_generator.deinit();
+    dispatcher.coverage_generator = mod_coverage;
+    mod_coverage_owned = false;
     mem_owned_by_dispatcher = true;
     dispatcher.module = mod;
     dispatcher.deopt_metadata = dispatcher_deopt_metadata;
