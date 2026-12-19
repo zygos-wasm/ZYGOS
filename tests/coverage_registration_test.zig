@@ -112,7 +112,6 @@ test "coverage on: registry holds exactly the hand-derived block map" {
         try std.testing.expect(n < found.len);
         found[n] = .{ .func_idx = b.function_index, .bb_id = b.basic_block_id, .offset = b.bytecode_offset };
         n += 1;
-        try std.testing.expectEqual(@as(u64, 0), b.execution_count);
     }
     try std.testing.expectEqual(expected_blocks.len, n);
     std.mem.sort(ExpectedBlock, found[0..n], {}, blockLess);
@@ -120,6 +119,10 @@ test "coverage on: registry holds exactly the hand-derived block map" {
         try std.testing.expectEqual(exp.func_idx, got.func_idx);
         try std.testing.expectEqual(exp.bb_id, got.bb_id);
         try std.testing.expectEqual(exp.offset, got.offset);
+    }
+    // Registration alone records no hits.
+    for (expected_blocks) |exp| {
+        try std.testing.expectEqual(@as(?u64, 0), h.disp.coverage_generator.getBlockCount(exp.func_idx, exp.bb_id));
     }
 
     // Both entry blocks start at pc 0; the guard counts them by name.
@@ -181,6 +184,6 @@ test "coverage: recompile through tier promotion keeps the registry cumulative" 
         if (b.function_index == 0 and b.basic_block_id == 1) entry01 = b;
     }
     try std.testing.expect(entry01 != null);
-    try std.testing.expectEqual(@as(u64, 3), entry01.?.execution_count);
+    try std.testing.expectEqual(@as(?u64, 3), h.disp.coverage_generator.getBlockCount(0, 1));
     try std.testing.expectEqual(@as(u32, 7), entry01.?.bytecode_offset);
 }

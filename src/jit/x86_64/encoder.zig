@@ -41,6 +41,7 @@ pub const X64Encoder = struct {
     mpk_pkru_value: u32 = 0,
     pgo_profiler: ?*@import("../pgo_profiler.zig").PgoProfiler = null,
     pgo_pc_only: bool = false,
+    coverage_generator: ?*@import("../coverage.zig").JitCodeCoverageGenerator = null,
     /// GC statepoint sites emitted while encoding this function, and
     /// how many root locations they share (zero disables emission).
     gc_statepoints: ArrayList(gc_sp.GcStatepointSite),

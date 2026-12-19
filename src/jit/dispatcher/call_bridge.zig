@@ -475,6 +475,11 @@ pub fn compileFunctionJitFull(
         encoder.func_idx = func_idx;
         encoder.pgo_profiler = if (neuro_ctx.pgo) |p| @constCast(p) else null;
         encoder.pgo_pc_only = (tier == .optimizing);
+        // Coverage counters are keyed by the body CFG's block ids,
+        // which the baseline encoder sees unchanged; the optimizing
+        // tiers encode a rebuilt SSA graph whose block ids are a
+        // different namespace, so they emit no entry increments.
+        encoder.coverage_generator = if (tier == .baseline) neuro_ctx.coverage else null;
         defer encoder.deinit();
 
         try emitPrologueX64(&encoder, num_locals, @intCast(func_type.params.len), callee_saved_used.items);

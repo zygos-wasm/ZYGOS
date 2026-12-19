@@ -224,6 +224,7 @@ pub fn encodeScalarOrMemory(self: *X64Encoder, instr: MachInstr) !bool {
     switch (instr.kind) {
         .label => {
             try self.label_offsets.put(instr.jump_target, self.code.items.len);
+            try emit_conv.emitCoverageBlockEntry(self, instr.jump_target);
         },
         .mov_imm => {
             try self.emitMovImm(instr.rd, instr.imm, instr.op_size);

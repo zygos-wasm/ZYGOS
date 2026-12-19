@@ -46,6 +46,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/atomic64_emulation_test.zig", .step_name = "atomic64-emulation-test", .step_desc = "Run portable 64-bit atomic wrapper and Wasm i64.atomic/wait64 tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/pgo_counters_switch_test.zig", .step_name = "pgo-counters-test", .step_desc = "Run PGO branch counter switch tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/coverage_registration_test.zig", .step_name = "coverage-registration-test", .step_desc = "Run JIT coverage registration tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/coverage_entry_test.zig", .step_name = "coverage-entry-test", .step_desc = "Run JIT coverage entry instrumentation tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi_preview2_test.zig", .step_name = "wasi-p2-unit-test", .step_desc = "Run WASI Preview 2 unit tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/async_wasi_test.zig", .step_name = "async-wasi-test", .step_desc = "Run Async WASI, Poll & Socket Isolation tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi_net_test.zig", .step_name = "wasi-net-test", .step_desc = "Run WASI Networking & Loopback HTTP Server tests", .install_bin = false, .in_test_step = true },

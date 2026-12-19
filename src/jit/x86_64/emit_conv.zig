@@ -66,6 +66,35 @@ pub fn emitPgoBranchInstrumentation(self: *X64Encoder, instr: MachInstr) !void {
     try self.emit(0x9D); // popfq
 }
 
+/// Emits the block-entry increment for JIT coverage at a block label:
+/// a fixed 21-byte sequence (pushfq, push r11, load the counter
+/// address, one locked add, pop r11, popfq) that preserves every
+/// register and the flags, mirroring the PGO branch instrumentation.
+/// With no coverage generator wired, or for a label that names no
+/// registered block (internal labels share the label namespace),
+/// nothing is emitted, so the code is unchanged.
+pub fn emitCoverageBlockEntry(self: *X64Encoder, block_id: u32) !void {
+    const cov = self.coverage_generator orelse return;
+    const cov_mod = @import("../coverage.zig");
+    comptime {
+        if (@offsetOf(cov_mod.BlockHitCounter, "hits") != 0 or
+            @offsetOf(std.atomic.Value(u64), "raw") != 0)
+        {
+            @compileError("BlockHitCounter layout mismatch for inline coverage emission");
+        }
+    }
+    const counter = cov.counterFor(self.func_idx, block_id) orelse return;
+    const addr: u64 = @intFromPtr(counter);
+    const r11 = @backingInt(X64Reg.r11);
+
+    try self.emit(0x9C); // pushfq
+    try self.emitSlice(&[_]u8{ 0x41, 0x53 }); // push r11
+    try self.emitMovImm(r11, @bitCast(addr), 64);
+    try self.emitSlice(&[_]u8{ 0xF0, 0x49, 0x83, 0x03, 0x01 }); // lock add qword [r11], 1
+    try self.emitSlice(&[_]u8{ 0x41, 0x5B }); // pop r11
+    try self.emit(0x9D); // popfq
+}
+
 pub fn emitConvOp(self: *X64Encoder, instr: MachInstr) !void {
     const r10 = @backingInt(X64Reg.r10);
     const r11 = @backingInt(X64Reg.r11);
