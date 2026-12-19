@@ -373,9 +373,24 @@ pub fn encodeArm64GcEh(encoder: anytype, instr: MachInstr) !bool {
             const gc_site = try emitCallSitePushArm64(encoder);
             try emitMovReg64(encoder, 16, @intCast(instr.rn & 31));
             if (instr.has_index) try emitMovReg64(encoder, 17, @intCast(instr.rm & 31));
+            // Spill the pair before the context load and the indirect_arg0
+            // store: both go through the encoder's generic offset helpers,
+            // whose large-offset scratch register is X16 -- the register
+            // holding rn's value (the table index / the funcref) here. The
+            // store's offset (indirect_arg0, past the 16 KiB simd_pool)
+            // always takes that scratch path, so without the spill the
+            // consumers below (MOV W2, W16 / MOV X2, X16 and the PIC
+            // check's key compare against W16) read the materialized
+            // address instead of rn. Same spill shape as tail_call_direct.
+            if (instr.has_index) {
+                try encoder.emitWord(0xD10043FF); // SUB SP, SP, #16
+                try encoder.emitStpOffset(16, 17, 31, 0); // STP X16, X17, [SP]
+            }
             try encoder.emitLoadSignedOffset(0, 29, instr.mem_offset, true);
             if (instr.has_index) {
                 try encoder.emitStoreSignedOffset(17, 0, @intCast(@offsetOf(jit.JitContext, "indirect_arg0")), true);
+                try emitLdpOffset(encoder, 16, 17, 31, 0); // LDP X16, X17, [SP]
+                try encoder.emitWord(0x910043FF); // ADD SP, SP, #16
             }
             var pic_hit_patch: ?usize = null;
             if (is_ic) {
@@ -640,6 +655,7 @@ test "tail_call_direct preserves arg0/arg1 across extra_call_args loads on ARM64
 
     const code = enc.getCode();
     var saw_spill_sub = false;
+    var saw_spill_stp = false;
     var saw_restore_ldp = false;
     var saw_spill_add = false;
     var saw_mov_x1_x16 = false;
@@ -648,14 +664,72 @@ test "tail_call_direct preserves arg0/arg1 across extra_call_args loads on ARM64
     while (off + 4 <= code.len) : (off += 4) {
         const w = std.mem.readInt(u32, code[off..][0..4], .little);
         if (w == 0xD10043FF) saw_spill_sub = true;
+        if (w == 0xA9003FEE) saw_spill_stp = true; // STP X14, X15, [SP]
         if (w == 0xA9400BE1) saw_restore_ldp = true; // LDP X1, X2, [SP]
         if (w == 0x910043FF) saw_spill_add = true;
         if (w == 0xAA1003E1) saw_mov_x1_x16 = true;
         if (w == 0xAA1103E2) saw_mov_x2_x17 = true;
     }
     try std.testing.expect(saw_spill_sub);
+    try std.testing.expect(saw_spill_stp);
     try std.testing.expect(saw_restore_ldp);
     try std.testing.expect(saw_spill_add);
     try std.testing.expect(!saw_mov_x1_x16);
     try std.testing.expect(!saw_mov_x2_x17);
+}
+
+test "tail_call_indirect_ic and tail_call_ref_helper preserve rn across the indirect_arg0 store on ARM64" {
+    const Arm64Encoder = @import("../codegen_arm64.zig").Arm64Encoder;
+    const MachInstrKind = @import("../selector/mach.zig").MachInstrKind;
+    // The indirect_arg0 store materializes its large offset in X16, the
+    // register holding rn (table index / funcref): the pair is spilled
+    // before the store and restored after it, and the words that consume
+    // rn (MOV W2, W16 for the IC slow path, MOV X2, X16 for the ref slow
+    // path) must sit after the restore.
+    const cases = [_]struct { kind: MachInstrKind, consumer: u32 }{
+        .{ .kind = .tail_call_indirect_ic, .consumer = 0x2A1003E2 }, // MOV W2, W16
+        .{ .kind = .tail_call_ref_helper, .consumer = 0xAA1003E2 }, // MOV X2, X16
+    };
+    for (cases) |case| {
+        var enc = Arm64Encoder.init(std.testing.allocator);
+        defer enc.deinit();
+        try std.testing.expect(try encodeArm64GcEh(&enc, .{
+            .kind = case.kind,
+            .rn = 14,
+            .rm = 15,
+            .has_index = true,
+            .scale = 3,
+            .imm = 7,
+            .mem_offset = -8,
+            .jump_target = 0,
+        }));
+        const code = enc.getCode();
+        var spill_sub_pos: ?usize = null;
+        var spill_stp_pos: ?usize = null;
+        var store_pos: ?usize = null;
+        var restore_ldp_pos: ?usize = null;
+        var spill_add_pos: ?usize = null;
+        var consumer_pos: ?usize = null;
+        var off: usize = 0;
+        while (off + 4 <= code.len) : (off += 4) {
+            const w = std.mem.readInt(u32, code[off..][0..4], .little);
+            if (w == 0xD10043FF and spill_sub_pos == null) spill_sub_pos = off; // SUB SP, SP, #16
+            if (w == 0xA90047F0 and spill_stp_pos == null) spill_stp_pos = off; // STP X16, X17, [SP]
+            if (w == 0xF9000211 and store_pos == null) store_pos = off; // STR X17, [X16]
+            if (w == 0xA94047F0 and restore_ldp_pos == null) restore_ldp_pos = off; // LDP X16, X17, [SP]
+            if (w == 0x910043FF and spill_add_pos == null) spill_add_pos = off; // ADD SP, SP, #16
+            if (w == case.consumer and consumer_pos == null) consumer_pos = off;
+        }
+        try std.testing.expect(spill_sub_pos != null);
+        try std.testing.expect(spill_stp_pos != null);
+        try std.testing.expect(store_pos != null);
+        try std.testing.expect(restore_ldp_pos != null);
+        try std.testing.expect(spill_add_pos != null);
+        try std.testing.expect(consumer_pos != null);
+        try std.testing.expect(spill_sub_pos.? < spill_stp_pos.?);
+        try std.testing.expect(spill_stp_pos.? < store_pos.?);
+        try std.testing.expect(store_pos.? < restore_ldp_pos.?);
+        try std.testing.expect(restore_ldp_pos.? < spill_add_pos.?);
+        try std.testing.expect(restore_ldp_pos.? < consumer_pos.?);
+    }
 }
