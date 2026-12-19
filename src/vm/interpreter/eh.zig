@@ -53,11 +53,18 @@ pub fn handleExceptionPropagation(self: anytype, dec: *Decoder, jump_table: std.
                     }
                     if (clause.kind == 0x01 or clause.kind == 0x03) {
                         try self.pushValue(.{ .anyref = @ptrFromInt(1) });
-                    } else {
-                        var mut_exc = exc;
-                        mut_exc.deinit(self.allocator);
-                        self.store.active_exception = null;
                     }
+                    // Every clause kind consumes the object. The
+                    // ref kinds hand the guest the sentinel
+                    // reference above, a plain value that does not
+                    // alias the object, so the slot is cleared
+                    // exactly like the by-value kinds: a caught
+                    // exception stays caught, and nothing
+                    // downstream can mistake the retained object
+                    // for one still in flight.
+                    var mut_exc = exc;
+                    mut_exc.deinit(self.allocator);
+                    self.store.active_exception = null;
                     if (target_frame.opcode != 0x03) {
                         const popped = self.control_frames.pop().?;
                         if (popped.caught_exception) |*caught| {

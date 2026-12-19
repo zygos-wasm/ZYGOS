@@ -15,6 +15,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/host_exception_e2e_test.zig", .step_name = "host-exception-e2e-test", .step_desc = "Run host exception materialization E2E tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/host_exception_nested_test.zig", .step_name = "host-exception-nested-test", .step_desc = "Run host exception nesting and C flavor E2E tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/host_exception_jit_test.zig", .step_name = "host-exception-jit-test", .step_desc = "Run host exception JIT frame crossing tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/host_exception_ref_test.zig", .step_name = "host-exception-ref-test", .step_desc = "Run host exception ref clause consumption tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/proj238a_test.zig", .step_name = "proj238a-test", .step_desc = "Run Project 238a escape consumer tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/globals_jit_test.zig", .step_name = "globals-jit-test", .step_desc = "Run JIT globals helper tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/cve_replay_test.zig", .step_name = "cve-replay-test", .step_desc = "Run CVE Exploit Replay tests", .install_bin = false, .in_test_step = true },
