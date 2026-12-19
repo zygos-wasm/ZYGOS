@@ -1,6 +1,8 @@
 const std = @import("std");
 const vm = @import("../vm.zig");
 const types = @import("../types.zig");
+const Snapshot = @import("snapshot.zig").Snapshot;
+const WASM_PAGE_SIZE: usize = @import("dirty_pages.zig").WASM_PAGE_SIZE;
 pub const live_migration = @import("live_migration.zig");
 pub const migration_session = @import("migration_session.zig");
 pub const Lz4Block = @import("../live_migration.zig").Lz4Block;
@@ -40,6 +42,34 @@ pub const TrustedKeyStore = struct {
         return false;
     }
 };
+
+/// Result of a snapshot delta production: the incrementally captured
+/// child snapshot and the signed serialized delta from its parent.
+pub const SnapshotDelta = struct {
+    child_snapshot: *Snapshot,
+    payload: []u8,
+
+    pub fn deinit(self: *SnapshotDelta, allocator: std.mem.Allocator) void {
+        allocator.free(self.payload);
+        self.child_snapshot.deinit();
+    }
+};
+
+/// The captured memory image of a snapshot at the given length: the CoW
+/// snapshot bytes when present, otherwise the baseline view. Returns null
+/// when the snapshot does not cover `len` bytes (for example when the
+/// memory grew after the capture).
+fn snapshotMemoryImage(snap: *const Snapshot, len: usize) ?[]const u8 {
+    if (snap.cow_snapshot) |*cs| {
+        if (cs.size < len) return null;
+        return cs.base_ptr[0..len];
+    }
+    if (snap.baseline_view) |bv| {
+        if (bv.len < len) return null;
+        return bv[0..len];
+    }
+    return null;
+}
 
 pub const MigrationManager = struct {
     allocator: std.mem.Allocator,
@@ -232,6 +262,61 @@ pub const MigrationManager = struct {
             @memcpy(target_mem.data[0..mem_len], decompressed);
             target_mem.markMemoryWrite(0, mem_len);
         }
+    }
+
+    /// Live producer of an incremental migration delta between two real
+    /// snapshots. Reads the memory's dirty bitset — which holds exactly
+    /// the writes since the latest capture — adapts it to the migration
+    /// layer's 4 KiB bitmap, captures the child snapshot incrementally
+    /// from `parent`, and serializes the delta of the pages that changed
+    /// between the two captures. The parent must still be the latest
+    /// capture of the memory: after any newer capture the bitset no
+    /// longer describes the writes since the parent, so a stale parent
+    /// is refused instead of producing an incomplete delta. Only the
+    /// memory delta is serialized; globals, stack, registers and socket
+    /// sections are left empty for their own producers.
+    pub fn captureSnapshotDelta(
+        self: *MigrationManager,
+        store: *vm.Store,
+        instance: *vm.Instance,
+        parent: *const Snapshot,
+        key_pair: std.crypto.sign.Ed25519.KeyPair,
+    ) !SnapshotDelta {
+        if (instance.mem_addrs.len == 0 or instance.mem_addrs[0] >= store.mems.items.len) {
+            return error.MigrationMismatch;
+        }
+        const mem = &store.mems.items[instance.mem_addrs[0]];
+        if (mem.data.len == 0) return error.MigrationMismatch;
+        if (parent.capture_epoch != mem.snapshot_epoch) return error.StaleParentSnapshot;
+
+        const parent_image = snapshotMemoryImage(parent, mem.data.len) orelse return error.MigrationMismatch;
+
+        // The bitset is read before the child capture closes the epoch.
+        var dirty_map = try live_migration.PageDirtyBitmap.initFromWasmBitset(
+            self.allocator,
+            &mem.dirty_bitset,
+            mem.data.len / WASM_PAGE_SIZE,
+        );
+        defer dirty_map.deinit();
+
+        const child = try store.snapshotIncremental(self.allocator, instance, parent);
+        errdefer child.deinit();
+
+        const child_image = snapshotMemoryImage(child, mem.data.len) orelse return error.MigrationMismatch;
+
+        var serializer = live_migration.IncrementalStateSerializer.init(self.allocator);
+        const payload = try serializer.serializeIncremental(
+            parent_image,
+            child_image,
+            dirty_map,
+            &.{},
+            &.{},
+            .{},
+            &.{},
+            &.{},
+            key_pair,
+        );
+        return .{ .child_snapshot = child, .payload = payload };
     }
 
     /// Migrates a suspended Interpreter thread to a target Store and Instance

@@ -102,6 +102,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/freestanding_minimal_test.zig", .step_name = "freestanding-test", .step_desc = "Run Freestanding Minimal Profile & PAL tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/diff_fuzz.zig", .step_name = "test-diff-fuzz", .step_desc = "Run diff_fuzz unit tests against Wasmtime and V8", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/snapshot_test.zig", .step_name = "snapshot-test", .step_desc = "Run Snapshot and CoW tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/snapshot_delta_test.zig", .step_name = "snapshot-delta-test", .step_desc = "Run Snapshot Delta Producer tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/epoch_test.zig", .step_name = "epoch-test", .step_desc = "Run Epoch Interruption tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/bg_jit_test.zig", .step_name = "bg-jit-test", .step_desc = "Run Background JIT Compilation tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/webgpu_test.zig", .step_name = "webgpu-test", .step_desc = "Run WASI-WebGPU Zero-Copy Bridge tests", .install_bin = false, .in_test_step = true },

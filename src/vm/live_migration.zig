@@ -1,5 +1,9 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const dirty_pages = @import("dirty_pages.zig");
+
+pub const DirtyPageBitset = dirty_pages.DirtyPageBitset;
+pub const WASM_PAGE_SIZE: usize = dirty_pages.WASM_PAGE_SIZE;
 
 pub const migration_session = @import("migration_session.zig");
 pub const MigrationChannelSession = migration_session.MigrationChannelSession;
@@ -97,6 +101,26 @@ pub const PageDirtyBitmap = struct {
 
     pub fn deinit(self: *PageDirtyBitmap) void {
         self.bits.deinit(self.allocator);
+    }
+
+    /// The single bridge between the VM's dirty-page tracking and this
+    /// bitmap: the VM marks whole 64 KiB Wasm pages in its bitset, this
+    /// bitmap tracks 4 KiB pages, so each dirty Wasm page marks its 16
+    /// subpages. `wasm_page_count` bounds the scan to the memory's pages.
+    pub fn initFromWasmBitset(allocator: std.mem.Allocator, bitset: *const DirtyPageBitset, wasm_page_count: usize) !PageDirtyBitmap {
+        const subpages_per_wasm_page = WASM_PAGE_SIZE / PAGE_SIZE;
+        var map = try init(allocator, wasm_page_count * subpages_per_wasm_page);
+        errdefer map.deinit();
+        var wasm_page: usize = 0;
+        while (wasm_page < wasm_page_count) : (wasm_page += 1) {
+            if (!bitset.isDirty(wasm_page)) continue;
+            const first_subpage = wasm_page * subpages_per_wasm_page;
+            var subpage = first_subpage;
+            while (subpage < first_subpage + subpages_per_wasm_page) : (subpage += 1) {
+                map.markDirty(subpage);
+            }
+        }
+        return map;
     }
 
     pub fn markDirty(self: *PageDirtyBitmap, page_index: usize) void {
@@ -225,7 +249,7 @@ pub const PhysicalStateSerializer = struct {
 /// Memory Delta Compressor
 pub const MemoryDeltaCompressor = struct {
     /// Compresses a slice of bytes using a Run-Length Match Window algorithm
-    pub fn compressLz4Rle(allocator: std.mem.Allocator, src: []const u8) ![]u8 {
+    pub fn compressRle(allocator: std.mem.Allocator, src: []const u8) ![]u8 {
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(allocator);
 
@@ -257,8 +281,8 @@ pub const MemoryDeltaCompressor = struct {
         return out.toOwnedSlice(allocator);
     }
 
-    /// Decompresses RLE/LZ4 compressed bytes back to exact original size
-    pub fn decompressLz4Rle(allocator: std.mem.Allocator, src: []const u8, uncompressed_size: usize) ![]u8 {
+    /// Decompresses RLE-compressed bytes back to the exact original size
+    pub fn decompressRle(allocator: std.mem.Allocator, src: []const u8, uncompressed_size: usize) ![]u8 {
         var out = try allocator.alloc(u8, uncompressed_size);
         errdefer allocator.free(out);
 
@@ -322,7 +346,7 @@ pub const MemoryDeltaCompressor = struct {
         std.mem.writeInt(u32, &len_buf, @intCast(raw_delta.items.len), .little);
         try payload.appendSlice(allocator, &len_buf);
 
-        const compressed = try compressLz4Rle(allocator, raw_delta.items);
+        const compressed = try compressRle(allocator, raw_delta.items);
         defer allocator.free(compressed);
         try payload.appendSlice(allocator, compressed);
 
@@ -336,7 +360,7 @@ pub const MemoryDeltaCompressor = struct {
         if (raw_len > 64 * 1024 * 1024) return error.DeltaTooLarge;
         const compressed_bytes = compressed_payload[4..];
 
-        const raw_delta = try decompressLz4Rle(allocator, compressed_bytes, raw_len);
+        const raw_delta = try decompressRle(allocator, compressed_bytes, raw_len);
         defer allocator.free(raw_delta);
 
         const entry_size = 8 + PAGE_SIZE;
