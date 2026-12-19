@@ -379,6 +379,22 @@ pub fn selectInstructionsArm64(
                     };
                     try output.append(.{ .kind = kind, .rd = dst, .rn = rn, .rm = rm, .op_size = op_size });
                 },
+                .f32_fma, .f64_fma => {
+                    const is64 = (instr.op == .f64_fma);
+                    const op_size: u8 = if (is64) 64 else 32;
+                    const dst = resolveRegGeneric(instr.dst, reg_map, 16);
+                    const rn = try arm64MaterializeOperand(&output, instr.src1, reg_map, 16, op_size);
+                    const rm = try arm64MaterializeOperand(&output, instr.src2, reg_map, 17, op_size);
+                    const rc = resolveRegGeneric(.{ .vreg = @intCast(instr.extra) }, reg_map, 8);
+                    try output.append(.{
+                        .kind = if (is64) .f64_fma_helper else .f32_fma_helper,
+                        .rd = dst,
+                        .rn = rn,
+                        .rm = rm,
+                        .imm = rc,
+                        .op_size = op_size,
+                    });
+                },
                 .f32_abs, .f32_neg, .f32_sqrt, .f64_abs, .f64_neg, .f64_sqrt => {
                     const is64 = switch (instr.op) {
                         .f64_abs, .f64_neg, .f64_sqrt => true,

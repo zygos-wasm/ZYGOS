@@ -187,8 +187,6 @@ pub fn encodeArm64Extended(encoder: anytype, instr: MachInstr) !bool {
             while (pair < 16) : (pair += 2) {
                 try encoder.emitStpOffset(pair, pair + 1, 31, @intCast(pair));
             }
-            if (param_count >= 1) try emitMovReg64(encoder, 16, @intCast(instr.rn & 31));
-            if (param_count >= 2) try emitMovReg64(encoder, 17, @intCast(instr.rm & 31));
             try encoder.emitLoadSignedOffset(0, 29, instr.mem_offset, true);
             if (param_count > 2) {
                 const max_p = @min(@as(usize, @intCast(param_count)), 6);
@@ -198,8 +196,10 @@ pub fn encodeArm64Extended(encoder: anytype, instr: MachInstr) !bool {
                     try encoder.emitLoadSignedOffset(@intCast(1 + pi), 0, off, true);
                 }
             }
-            if (param_count >= 1) try emitMovReg64(encoder, 1, 16);
-            if (param_count >= 2) try emitMovReg64(encoder, 2, 17);
+            // Load arg0/arg1 after extra_call_args: emitLoadSignedOffset uses X16/X17
+            // as scratch because JitContext.extra_call_args sits past the 16 KiB simd_pool.
+            if (param_count >= 1) try emitLoadSavedOrReg(encoder, 1, instr.rn);
+            if (param_count >= 2) try emitLoadSavedOrReg(encoder, 2, instr.rm);
             try encoder.call_patches.append(.{
                 .patch_pos = encoder.code.items.len,
                 .target_func_idx = instr.jump_target,

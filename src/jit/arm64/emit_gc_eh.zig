@@ -337,8 +337,12 @@ pub fn encodeArm64GcEh(encoder: anytype, instr: MachInstr) !bool {
     switch (instr.kind) {
         .tail_call_direct => {
             const param_count = instr.imm;
-            if (param_count >= 1) try emitMovReg64(encoder, 16, @intCast(instr.rn & 31));
-            if (param_count >= 2) try emitMovReg64(encoder, 17, @intCast(instr.rm & 31));
+            // Spill arg0/arg1 around extra_call_args loads: emitLoadSignedOffset uses X16/X17
+            // as scratch because JitContext.extra_call_args sits past the 16 KiB simd_pool.
+            if (param_count >= 1) {
+                try encoder.emitWord(0xD10043FF); // SUB SP, SP, #16
+                try encoder.emitStpOffset(@intCast(instr.rn & 31), @intCast(instr.rm & 31), 31, 0);
+            }
             try encoder.emitLoadSignedOffset(0, 29, instr.mem_offset, true);
             if (param_count > 2) {
                 const max_p = @min(@as(usize, @intCast(param_count)), 6);
@@ -348,8 +352,14 @@ pub fn encodeArm64GcEh(encoder: anytype, instr: MachInstr) !bool {
                     try encoder.emitLoadSignedOffset(@intCast(1 + pi), 0, off, true);
                 }
             }
-            if (param_count >= 1) try emitMovReg64(encoder, 1, 16);
-            if (param_count >= 2) try emitMovReg64(encoder, 2, 17);
+            if (param_count >= 1) {
+                if (param_count >= 2) {
+                    try emitLdpOffset(encoder, 1, 2, 31, 0);
+                } else {
+                    try encoder.emitLdrOffset(1, 31, 0, true);
+                }
+                try encoder.emitWord(0x910043FF); // ADD SP, SP, #16
+            }
             try emitFramePopArm64(encoder);
             try encoder.call_patches.append(.{
                 .patch_pos = encoder.code.items.len,
@@ -612,4 +622,40 @@ pub fn encodeArm64GcEh(encoder: anytype, instr: MachInstr) !bool {
         },
         else => return false,
     }
+}
+
+test "tail_call_direct preserves arg0/arg1 across extra_call_args loads on ARM64" {
+    const Arm64Encoder = @import("../codegen_arm64.zig").Arm64Encoder;
+    var enc = Arm64Encoder.init(std.testing.allocator);
+    defer enc.deinit();
+
+    try std.testing.expect(try encodeArm64GcEh(&enc, .{
+        .kind = .tail_call_direct,
+        .rn = 14,
+        .rm = 15,
+        .imm = 6,
+        .mem_offset = -8,
+        .jump_target = 0,
+    }));
+
+    const code = enc.getCode();
+    var saw_spill_sub = false;
+    var saw_restore_ldp = false;
+    var saw_spill_add = false;
+    var saw_mov_x1_x16 = false;
+    var saw_mov_x2_x17 = false;
+    var off: usize = 0;
+    while (off + 4 <= code.len) : (off += 4) {
+        const w = std.mem.readInt(u32, code[off..][0..4], .little);
+        if (w == 0xD10043FF) saw_spill_sub = true;
+        if (w == 0xA9400BE1) saw_restore_ldp = true; // LDP X1, X2, [SP]
+        if (w == 0x910043FF) saw_spill_add = true;
+        if (w == 0xAA1003E1) saw_mov_x1_x16 = true;
+        if (w == 0xAA1103E2) saw_mov_x2_x17 = true;
+    }
+    try std.testing.expect(saw_spill_sub);
+    try std.testing.expect(saw_restore_ldp);
+    try std.testing.expect(saw_spill_add);
+    try std.testing.expect(!saw_mov_x1_x16);
+    try std.testing.expect(!saw_mov_x2_x17);
 }

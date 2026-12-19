@@ -91,6 +91,19 @@ pub fn encodeArm64MathAndAtomics(encoder: anytype, instr: MachInstr) !bool {
             try emitFmovFromFp(encoder, rd, 0, fp64);
             return true;
         },
+        .f32_fma_helper, .f64_fma_helper => {
+            const fp64 = (instr.kind == .f64_fma_helper);
+            const ftype: u32 = if (fp64) 1 else 0;
+            const rc: u5 = @intCast(@as(u32, @truncate(@as(u64, @bitCast(instr.imm)))) & 31);
+            try emitFmovToFp(encoder, 0, rn, fp64);
+            try emitFmovToFp(encoder, 1, rm, fp64);
+            try emitFmovToFp(encoder, 2, rc, fp64);
+            // Two-rounding FMUL + FADD preserves exact Wasm semantics vs the interpreter.
+            try encoder.emitWord(0x1E200800 | (ftype << 22) | (1 << 16)); // FMUL S0/D0, S0/D0, S1/D1
+            try encoder.emitWord(0x1E202800 | (ftype << 22) | (2 << 16)); // FADD S0/D0, S0/D0, S2/D2
+            try emitFmovFromFp(encoder, rd, 0, fp64);
+            return true;
+        },
         .f_abs_gp, .f_neg_gp, .f_sqrt_gp => {
             const ftype: u32 = if (is64) 1 else 0;
             try emitFmovToFp(encoder, 0, rn, is64);
