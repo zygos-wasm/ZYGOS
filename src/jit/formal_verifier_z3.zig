@@ -7,7 +7,7 @@ const lowering = @import("formal_verifier_z3_lowering.zig");
 
 pub const ControlFlowGraph = ir.ControlFlowGraph;
 const SmtExporter = smt_export.SmtExporter;
-pub const formal_lean4 = @import("../formal_lean4.zig");
+pub const formal_lean4 = @import("formal_lean4.zig");
 
 pub const Z3Config = native.Z3Config;
 pub const Z3Context = native.Z3Context;

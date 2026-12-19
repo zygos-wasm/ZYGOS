@@ -19,6 +19,7 @@ pub const codegen_riscv64 = if (has_native_jit) @import("jit/codegen_riscv64.zig
 pub const codegen_loongarch64 = if (has_native_jit) @import("jit/codegen_loongarch64.zig") else struct {};
 pub const ebpf_codegen = if (has_native_jit) @import("jit/ebpf_codegen.zig") else struct {};
 pub const formal_lean4 = if (has_native_jit) @import("jit/formal_lean4.zig") else struct {};
+pub const formal_lean4_adapter = if (has_native_jit) @import("jit/formal_lean4_adapter.zig") else struct {};
 pub const gc_statepoints = if (has_native_jit) @import("jit/gc_statepoints.zig") else struct {};
 pub const isle_dsl = if (has_native_jit) @import("jit/isle_dsl.zig") else struct {};
 pub const spectre_mitigation = if (has_native_jit) @import("jit/spectre_mitigation.zig") else struct {};
