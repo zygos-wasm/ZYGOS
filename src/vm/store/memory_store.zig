@@ -85,6 +85,8 @@ pub const MemoryInstance = struct {
     bounds_checker: @import("../bounds_check.zig").BoundsChecker,
     data_race_detector: ?*@import("../../debug/data_race_detector.zig").DataRaceDetector = null,
     dirty_bitset: @import("../dirty_pages.zig").DirtyPageBitset = .{},
+    /// Number of snapshots captured from this memory; the latest capture owns the dirty epoch.
+    snapshot_epoch: u64 = 0,
     tenant_quota: ?*@import("../tenant_quota.zig").TenantQuota = null,
 
     /// Test-only hook to simulate VirtualMemory reservation failure on 64-bit hosts.

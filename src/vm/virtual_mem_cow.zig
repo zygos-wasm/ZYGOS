@@ -59,12 +59,15 @@ pub const CowSnapshot = struct {
     page_count: usize,
     mapping_handle: ?*anyopaque = null,
     backing_fd: i32 = -1,
+    is_replica_view: bool = false,
 
     pub fn deinit(self: *CowSnapshot) void {
         const total_alloc = self.page_count * WASM_PAGE_SIZE;
         if (total_alloc == 0) return;
         if (builtin.os.tag == .windows) {
-            if (self.mapping_handle) |mh| {
+            if (self.is_replica_view) {
+                _ = win_api.UnmapViewOfFile(self.base_ptr);
+            } else if (self.mapping_handle) |mh| {
                 _ = win_api.UnmapViewOfFile(self.base_ptr);
                 _ = win_api.CloseHandle(mh);
             } else {
@@ -73,7 +76,7 @@ pub const CowSnapshot = struct {
         } else if (comptime !builtin.cpu.arch.isWasm() and builtin.os.tag != .freestanding) {
             const aligned_ptr: [*]align(std.heap.page_size_min) u8 = @alignCast(self.base_ptr);
             std.posix.munmap(aligned_ptr[0..total_alloc]);
-            if (self.backing_fd >= 0) {
+            if (!self.is_replica_view and self.backing_fd >= 0) {
                 closePosixFd(self.backing_fd);
                 self.backing_fd = -1;
             }

@@ -233,3 +233,189 @@ test "Incremental Dirty-Page Restoration Exclusivity & InstancePool Sub-5us Rese
     const max_allowed_us: f64 = if (builtin.mode == .debug) 50.0 else 5.0;
     try std.testing.expect(elapsed_us < max_allowed_us);
 }
+
+test "Incremental CoW snapshot capture copies only dirty pages" {
+    const allocator = std.testing.allocator;
+
+    const wasm_bytes = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02,
+        0x01, 0x00,
+        0x05, 0x03, 0x01, 0x00, 0x08, // 8 WASM pages = 512KB
+        0x07, 0x09, 0x01, 0x05, 'w',
+        'r',  'i',  't',  'e',  0x00,
+        0x00, 0x0A, 0x16, 0x01, 0x14,
+        0x00,
+        0x41, 0x00, // i32.const 0 (page 0)
+        0x41, 0xAB, 0x01, // i32.const 0xAB
+        0x36, 0x02, 0x00, // i32.store
+        0x41, 0x80, 0x80, 0x08, // i32.const 131072 (page 2)
+        0x41, 0xCD, 0x01, // i32.const 0xCD
+        0x36, 0x02, 0x00, // i32.store
+        0x0B,
+    };
+
+    var dec = zygos.decoder.Decoder.init(&wasm_bytes);
+    var mod = try dec.decode(allocator);
+    defer mod.deinit();
+
+    var store = zygos.vm.Store.init(allocator);
+    defer store.deinit();
+
+    var linker = zygos.Linker.init(allocator);
+    defer linker.deinit();
+
+    var inst = try zygos.instantiate(allocator, &store, &mod, &linker);
+    defer inst.deinit();
+
+    const mem = &store.mems.items[inst.mem_addrs[0]];
+    @memset(mem.data, 0x33);
+
+    const res = try inst.invokeFunctionName(allocator, &store, "write", &.{});
+    allocator.free(res);
+    try std.testing.expectEqual(@as(usize, 2), mem.dirtyPageCount());
+    try std.testing.expect(mem.dirty_bitset.isDirty(0));
+    try std.testing.expect(mem.dirty_bitset.isDirty(2));
+
+    const snap_full = try store.snapshot(allocator, inst);
+    defer snap_full.deinit();
+    try std.testing.expectEqual(@as(usize, 8), snap_full.last_capture_copied_pages);
+    try std.testing.expectEqual(@as(usize, 0), mem.dirtyPageCount());
+
+    const one_page_offset = 65536 * 5 + 7;
+    mem.data[one_page_offset] = 0x9C;
+    mem.markMemoryWrite(one_page_offset, 1);
+    try std.testing.expectEqual(@as(usize, 1), mem.dirtyPageCount());
+
+    const snap_inc = try store.snapshotIncremental(allocator, inst, snap_full);
+    defer snap_inc.deinit();
+    try std.testing.expectEqual(@as(usize, 1), snap_inc.last_capture_copied_pages);
+    try std.testing.expectEqual(@as(usize, 0), mem.dirtyPageCount());
+
+    const snap_check = try store.snapshot(allocator, inst);
+    defer snap_check.deinit();
+    try std.testing.expectEqual(@as(usize, 8), snap_check.last_capture_copied_pages);
+
+    const inc_cs = snap_inc.cow_snapshot.?;
+    const check_cs = snap_check.cow_snapshot.?;
+    try std.testing.expectEqualSlices(u8, check_cs.base_ptr[0..mem.data.len], inc_cs.base_ptr[0..mem.data.len]);
+    try std.testing.expectEqualSlices(u8, mem.data, inc_cs.base_ptr[0..mem.data.len]);
+    try std.testing.expectEqual(@as(u8, 0xAB), inc_cs.base_ptr[0]);
+    try std.testing.expectEqual(@as(u8, 0xCD), inc_cs.base_ptr[131072]);
+    try std.testing.expectEqual(@as(u8, 0x33), inc_cs.base_ptr[65536]);
+    try std.testing.expectEqual(@as(u8, 0x9C), inc_cs.base_ptr[one_page_offset]);
+}
+
+test "Incremental CoW snapshot capture timing" {
+    const allocator = std.testing.allocator;
+
+    var store = zygos.vm.Store.init(allocator);
+    defer store.deinit();
+
+    const mem_instance = try store.mems.addOne(allocator);
+    mem_instance.* = try zygos.vm.MemoryInstance.init(allocator, .{ .min = 256, .max = 256 });
+
+    var dummy_mod = zygos.module.Module{ .allocator = allocator };
+    defer dummy_mod.deinit();
+
+    var dummy_inst = zygos.vm.Instance{
+        .store = &store,
+        .module = &dummy_mod,
+        .allocator = allocator,
+        .mem_addrs = try allocator.alloc(u32, 1),
+    };
+    dummy_inst.mem_addrs[0] = 0;
+    defer allocator.free(dummy_inst.mem_addrs);
+
+    @memset(mem_instance.data, 0x44);
+
+    // The study's discriminating shape: an 8-page memory with exactly 1
+    // dirty page, incremental from a fresh full parent each iteration.
+    var store2 = zygos.vm.Store.init(allocator);
+    defer store2.deinit();
+    const mem2 = try store2.mems.addOne(allocator);
+    mem2.* = try zygos.vm.MemoryInstance.init(allocator, .{ .min = 8, .max = 8 });
+    var dummy_inst2 = zygos.vm.Instance{
+        .store = &store2,
+        .module = &dummy_mod,
+        .allocator = allocator,
+        .mem_addrs = try allocator.alloc(u32, 1),
+    };
+    dummy_inst2.mem_addrs[0] = 0;
+    defer allocator.free(dummy_inst2.mem_addrs);
+    @memset(mem2.data, 0x44);
+    var min_case_ns: u64 = std.math.maxInt(u64);
+    for (0..12) |i| {
+        const parent = try store2.snapshot(allocator, &dummy_inst2);
+        defer parent.deinit();
+        const off = 65536 * 5 + 7;
+        mem2.data[off] = @intCast(0x70 + i);
+        mem2.markMemoryWrite(off, 1);
+        const start_ns = zygos.debug.telemetry.getNsTimestamp();
+        const child = try store2.snapshotIncremental(allocator, &dummy_inst2, parent);
+        const elapsed_ns = zygos.debug.telemetry.getNsTimestamp() - start_ns;
+        try std.testing.expectEqual(@as(usize, 1), child.last_capture_copied_pages);
+        child.deinit();
+        min_case_ns = @min(min_case_ns, elapsed_ns);
+    }
+
+    // Small dirty set: 1 page of 256. Each timed capture is incremental from
+    // a fresh full parent, so the parent is the latest capture of this memory
+    // and holds an OS copy-on-write backing.
+    var min_small_ns: u64 = std.math.maxInt(u64);
+    var min_full_ns: u64 = std.math.maxInt(u64);
+    for (0..12) |i| {
+        const full_start_ns = zygos.debug.telemetry.getNsTimestamp();
+        const parent = try store.snapshot(allocator, &dummy_inst);
+        min_full_ns = @min(min_full_ns, zygos.debug.telemetry.getNsTimestamp() - full_start_ns);
+        defer parent.deinit();
+        try std.testing.expectEqual(@as(usize, 256), parent.last_capture_copied_pages);
+        const offset = 65536 * 3 + 11;
+        mem_instance.data[offset] = @intCast(0x50 + i);
+        mem_instance.markMemoryWrite(offset, 1);
+        const start_ns = zygos.debug.telemetry.getNsTimestamp();
+        const child = try store.snapshotIncremental(allocator, &dummy_inst, parent);
+        const elapsed_ns = zygos.debug.telemetry.getNsTimestamp() - start_ns;
+        try std.testing.expectEqual(@as(usize, 1), child.last_capture_copied_pages);
+        try std.testing.expectEqual(@as(u8, @intCast(0x50 + i)), child.cow_snapshot.?.base_ptr[offset]);
+        child.deinit();
+        min_small_ns = @min(min_small_ns, elapsed_ns);
+    }
+
+    // Large dirty set: 128 pages of 256, same fresh-parent setup. A dedicated
+    // full parent is kept alive for the stale-parent check at the end.
+    const stale_parent = try store.snapshot(allocator, &dummy_inst);
+    defer stale_parent.deinit();
+    var min_large_ns: u64 = std.math.maxInt(u64);
+    for (0..12) |i| {
+        const parent = try store.snapshot(allocator, &dummy_inst);
+        var page: usize = 0;
+        while (page < 256) : (page += 2) {
+            const offset = page * 65536 + 13;
+            mem_instance.data[offset] = @intCast(0x60 + i);
+            mem_instance.markMemoryWrite(offset, 1);
+        }
+        try std.testing.expectEqual(@as(usize, 128), mem_instance.dirtyPageCount());
+        const start_ns = zygos.debug.telemetry.getNsTimestamp();
+        const child = try store.snapshotIncremental(allocator, &dummy_inst, parent);
+        const elapsed_ns = zygos.debug.telemetry.getNsTimestamp() - start_ns;
+        try std.testing.expectEqual(@as(usize, 128), child.last_capture_copied_pages);
+        try std.testing.expectEqualSlices(u8, mem_instance.data, child.cow_snapshot.?.base_ptr[0..mem_instance.data.len]);
+        child.deinit();
+        parent.deinit();
+        min_large_ns = @min(min_large_ns, elapsed_ns);
+    }
+
+    // A parent that is not the latest capture of this memory cannot serve as
+    // the incremental base: the capture falls back to a full copy.
+    const stale = try store.snapshotIncremental(allocator, &dummy_inst, stale_parent);
+    defer stale.deinit();
+    try std.testing.expectEqual(@as(usize, 256), stale.last_capture_copied_pages);
+    try std.testing.expectEqualSlices(u8, mem_instance.data, stale.cow_snapshot.?.base_ptr[0..mem_instance.data.len]);
+
+    std.debug.print("\n--- INCREMENTAL SNAPSHOT CAPTURE LATENCY ---\n", .{});
+    std.debug.print("  [1 dirty page of 8]      : {d} ns ({d:.3} us)\n", .{ min_case_ns, @as(f64, @floatFromInt(min_case_ns)) / 1000.0 });
+    std.debug.print("  [full capture 256 pages] : {d} ns ({d:.3} us)\n", .{ min_full_ns, @as(f64, @floatFromInt(min_full_ns)) / 1000.0 });
+    std.debug.print("  [1 dirty page of 256]    : {d} ns ({d:.3} us)\n", .{ min_small_ns, @as(f64, @floatFromInt(min_small_ns)) / 1000.0 });
+    std.debug.print("  [128 dirty pages of 256] : {d} ns ({d:.3} us)\n", .{ min_large_ns, @as(f64, @floatFromInt(min_large_ns)) / 1000.0 });
+}
