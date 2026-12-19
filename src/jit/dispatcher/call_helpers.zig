@@ -31,7 +31,7 @@ pub fn invokeStoreFuncFromJit(
     func_type: types.FuncType,
     arg0: i64,
     arg1: i64,
-    jit_ctx_opt: ?*const JitContext,
+    jit_ctx_opt: ?*JitContext,
 ) i64 {
     if (func_type.params.len > 8) trapJitWithError(error.ValidationError);
     var val_args: [8]types.Value = undefined;
@@ -66,7 +66,11 @@ pub fn invokeStoreFuncFromJit(
     }
     defer chain_pub.restore();
 
+    const caller_tag_addrs: []const u32 = if (store.active_instance) |inst| inst.tag_addrs else &.{};
     const results = vm.invoke(store.allocator, store, func_addr, val_args[0..func_type.params.len]) catch |err| {
+        if (err == error.UncaughtException and landExceptionOnCtx(store, caller_tag_addrs, jit_ctx_opt)) {
+            return 0;
+        }
         trapJitWithError(err);
     };
     defer store.allocator.free(results);
@@ -75,6 +79,50 @@ pub fn invokeStoreFuncFromJit(
         return disp.safepoints.valueToI64(results[0]);
     }
     return 0;
+}
+
+/// Lands an exception that came back from the callee invoke on
+/// the caller's context, so the compiled caller's own dispatch
+/// block receives it: the tag is translated from its store-global
+/// address into the caller module's local tag index (no match --
+/// a foreign tag, or the host sentinel -- leaves the tag at -1,
+/// which only a catch_all receives, the same answer the
+/// interpreter gives for a host exception), the payload is staged
+/// where the dispatch reads it, and the object itself moves out
+/// of the store slot into the context, mirroring the interpreter,
+/// whose dispatch moves the object into the catching frame. The
+/// invoke has already restored the caller's instance by the time
+/// control returns here; the tag table is the caller's, captured
+/// before the invoke. Answers false when the exception cannot
+/// land (no context, no try open in the caller, no live object),
+/// and the caller then takes the trap path it always took.
+fn landExceptionOnCtx(store: *Store, caller_tag_addrs: []const u32, jit_ctx_opt: ?*JitContext) bool {
+    const ctx = jit_ctx_opt orelse return false;
+    if (ctx.try_depth == 0) return false;
+    const exc = store.active_exception orelse return false;
+    var local_tag: i64 = -1;
+    for (caller_tag_addrs, 0..) |addr, idx| {
+        if (addr == exc.tag_addr) {
+            local_tag = @intCast(idx);
+            break;
+        }
+    }
+    const staged = @min(exc.values.len, ctx.caught_exception_vals.len);
+    for (0..ctx.caught_exception_vals.len) |i| {
+        ctx.caught_exception_vals[i] = if (i < staged) disp.safepoints.valueToI64(exc.values[i]) else 0;
+    }
+    const box = store.allocator.create(vm.ExceptionInstance) catch return false;
+    box.* = exc;
+    store.active_exception = null;
+    if (ctx.transferred_exception) |old_box| {
+        var old_exc = old_box.*;
+        old_exc.deinit(store.allocator);
+        store.allocator.destroy(old_box);
+    }
+    ctx.transferred_exception = box;
+    ctx.active_exception_tag = local_tag;
+    ctx.exception_pending = 1;
+    return true;
 }
 
 /// Heap reference types: their values are pointers into the GC
@@ -174,7 +222,7 @@ pub fn invokeHostOrStoreFunc(
     target_func: vm.FunctionInstance,
     arg0: i64,
     arg1: i64,
-    jit_ctx_opt: ?*const JitContext,
+    jit_ctx_opt: ?*JitContext,
 ) i64 {
     const func_type = switch (target_func) {
         .wasm => |w| w.type,

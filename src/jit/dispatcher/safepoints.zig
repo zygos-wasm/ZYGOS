@@ -424,6 +424,18 @@ pub fn invokeWithTraps(self: *JitDispatcher, store: *Store, func_idx: u32, args:
         traps.setInJit(prev_in_jit);
     }
 
+    // An exception object the bridge moved into this context is
+    // owned by the context from that moment: a catch consumes its
+    // tag and payload in place, and the escape path moves it back
+    // to the store and clears the slot. Whatever is still slotted
+    // when this execution ends is released here, so the transfer
+    // cannot leak.
+    defer if (jit_ctx.transferred_exception) |box| {
+        var exc = box.*;
+        exc.deinit(store.allocator);
+        store.allocator.destroy(box);
+    };
+
     const fpu_state = FpuControl.saveAndSetup();
     defer FpuControl.restore(fpu_state);
 
@@ -435,19 +447,7 @@ pub fn invokeWithTraps(self: *JitDispatcher, store: *Store, func_idx: u32, args:
         const trap_err: @import("../../errors.zig").WasmError = if (setjmp_res == 1) blk: {
             if (traps.pending_trap_error) |e| {
                 traps.pending_trap_error = null;
-                break :blk switch (e) {
-                    error.UnreachableInstruction => error.UnreachableInstruction,
-                    error.DivisionByZero => error.DivisionByZero,
-                    error.IntegerOverflow => error.IntegerOverflow,
-                    error.TableOutOfBounds => error.TableOutOfBounds,
-                    error.UninitializedElement => error.UninitializedElement,
-                    error.IndirectCallTypeMismatch => error.IndirectCallTypeMismatch,
-                    error.NullPointerDereference => error.NullPointerDereference,
-                    error.EpochDeadlineExceeded => error.EpochDeadlineExceeded,
-                    error.StackOverflow => error.StackOverflow,
-                    error.UnsupportedHostSignature => error.UnsupportedHostSignature,
-                    else => error.MemoryOutOfBounds,
-                };
+                break :blk trap_cleanup.mapPendingTrapError(e);
             }
             break :blk error.MemoryOutOfBounds;
         } else if (setjmp_res == 2) {

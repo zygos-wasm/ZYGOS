@@ -527,6 +527,15 @@ fn invokeInner(
                     sandbox_window.close();
                 }
 
+                // The trap buffer is shared caller state: the setjmp
+                // target installed here belongs to this invoke only. A
+                // caller that flattens a callee error into a trap after
+                // this invoke returns (the JIT bridge does) longjmps
+                // through the buffer, and it must find the caller's
+                // landing pad there, not this frame's.
+                const saved_jmp_buf = traps.active_jmp_buf;
+                defer traps.active_jmp_buf = saved_jmp_buf;
+
                 traps.pending_trap_error = null;
                 const setjmp_res = traps.zygosSetJmp(&traps.active_jmp_buf);
                 const res = if (setjmp_res == 0)
@@ -674,6 +683,11 @@ fn resumeExecutionInner(store: *Store) WasmError![]Value {
         sandbox_window.close();
     }
 
+    // Same save/restore as in invokeInner: the setjmp target installed
+    // here belongs to this resume only.
+    const saved_jmp_buf = traps.active_jmp_buf;
+    defer traps.active_jmp_buf = saved_jmp_buf;
+
     traps.pending_trap_error = null;
     const setjmp_res = traps.zygosSetJmp(&traps.active_jmp_buf);
     var keep_interpreter = false;
@@ -751,24 +765,4 @@ pub fn resumeExecution(store: *Store) WasmError![]Value {
 
 pub const instantiate = @import("instantiate.zig").instantiate;
 
-fn mapSetjmpTrapError(setjmp_res: i32) @import("../../errors.zig").WasmError {
-    const traps = @import("../traps.zig");
-    const pending = traps.pending_trap_error;
-    traps.pending_trap_error = null;
-    return switch (setjmp_res) {
-        3 => error.EpochDeadlineExceeded,
-        4 => error.StackOverflow,
-        5 => error.HardwareProtectionViolation,
-        6 => error.MemoryAccessTagMismatch,
-        else => if (pending) |pe| switch (pe) {
-            error.UnreachableInstruction => error.UnreachableInstruction,
-            error.DivisionByZero => error.DivisionByZero,
-            error.IntegerOverflow => error.IntegerOverflow,
-            error.TableOutOfBounds => error.TableOutOfBounds,
-            error.UninitializedElement => error.UninitializedElement,
-            error.IndirectCallTypeMismatch => error.IndirectCallTypeMismatch,
-            error.MemoryOutOfBounds => error.MemoryOutOfBounds,
-            else => error.MemoryOutOfBounds,
-        } else error.MemoryOutOfBounds,
-    };
-}
+const mapSetjmpTrapError = @import("trap_map.zig").mapSetjmpTrapError;

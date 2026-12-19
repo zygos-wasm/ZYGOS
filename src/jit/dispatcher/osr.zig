@@ -116,6 +116,14 @@ pub const JitContext = extern struct {
     // never writes these fields and its publications are unchanged.
     gc_reg_capture: [16]u64 = @splat(0),
     gc_capture_active: u64 = 0,
+    // The exception object a bridge landing moved out of the store
+    // into this context: generated code consumes its tag and
+    // payload through active_exception_tag and
+    // caught_exception_vals, while the object itself stays owned
+    // by the context until the dispatcher's invoke releases it or
+    // the escape path moves it back to the store. Null whenever no
+    // exception is in flight in this context.
+    transferred_exception: ?*vm.ExceptionInstance = null,
 
     /// Pushes one live frame onto the publication stack. Returns false
     /// when the stack is full; the caller then keeps mailbox-only

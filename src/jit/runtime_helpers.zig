@@ -174,6 +174,24 @@ pub fn jit_throw_exception(ctx: *JitContext, tag_idx: u32) callconv(.c) void {
         ctx.exception_pending = 1;
         return;
     }
+    // An exception the bridge moved into this context that no
+    // catch in this frame took escapes with its object: move it
+    // back to the store slot and name the trap, so the invoke that
+    // receives the longjmp returns error.UncaughtException with
+    // the object live, exactly as the interpreter's escape does.
+    // A throw born in generated code has no object behind it and
+    // keeps the trap it always had.
+    if (ctx.exception_pending != 0) {
+        if (ctx.transferred_exception) |box| {
+            const store = ctx.store;
+            if (store.active_exception) |*occupant| occupant.deinit(store.allocator);
+            store.active_exception = box.*;
+            store.allocator.destroy(box);
+            ctx.transferred_exception = null;
+            ctx.exception_pending = 0;
+            @import("../vm/traps.zig").pending_trap_error = error.UncaughtException;
+        }
+    }
     @import("../vm/traps.zig").zygosLongJmp(&@import("../vm/traps.zig").active_jmp_buf, 1);
 }
 

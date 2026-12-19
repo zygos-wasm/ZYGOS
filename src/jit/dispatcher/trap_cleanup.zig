@@ -31,3 +31,27 @@ pub fn handleJitTrap(
     }
     return err;
 }
+
+/// Maps a pending trap error left by generated code to the error
+/// the dispatcher landing returns. The arms are the dispatcher's
+/// own set (the invoke-side map in vm/store/trap_map.zig keeps its
+/// separate, smaller set), plus one: an exception that crossed a
+/// compiled frame with its object live keeps its name here too.
+/// With no exception pending, this is exactly the mapping the
+/// landing switch in invokeWithTraps had.
+pub fn mapPendingTrapError(err: anyerror) WasmError {
+    return switch (err) {
+        error.UnreachableInstruction => error.UnreachableInstruction,
+        error.DivisionByZero => error.DivisionByZero,
+        error.IntegerOverflow => error.IntegerOverflow,
+        error.TableOutOfBounds => error.TableOutOfBounds,
+        error.UninitializedElement => error.UninitializedElement,
+        error.IndirectCallTypeMismatch => error.IndirectCallTypeMismatch,
+        error.NullPointerDereference => error.NullPointerDereference,
+        error.EpochDeadlineExceeded => error.EpochDeadlineExceeded,
+        error.StackOverflow => error.StackOverflow,
+        error.UnsupportedHostSignature => error.UnsupportedHostSignature,
+        error.UncaughtException => error.UncaughtException,
+        else => error.MemoryOutOfBounds,
+    };
+}
