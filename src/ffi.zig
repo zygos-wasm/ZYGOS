@@ -5,8 +5,6 @@ const decoder = @import("decoder.zig");
 
 // FFI implementation for Host Interoperability (Self-hosting)
 
-threadlocal var ffi_exception_allocator: ?std.mem.Allocator = null;
-
 /// Value struct compatible with C ABI defined in zygos.h.
 pub const zygos_value_ffi = extern struct {
     kind: u32,
@@ -495,7 +493,7 @@ pub export fn zygos_set_host_exception(store: ?*vm.Store, message: ?[*:0]const u
 
     const msg_ptr = message orelse {
         store_def.ffi_exception_msg = ffi_fallback_exception_msg;
-        ffi_exception_allocator = null;
+        store_def.ffi_exception_allocator = null;
         return;
     };
 
@@ -504,10 +502,10 @@ pub export fn zygos_set_host_exception(store: ?*vm.Store, message: ?[*:0]const u
     if (alloc.allocSentinel(u8, msg_slice.len, 0)) |buf| {
         @memcpy(buf[0..msg_slice.len], msg_slice);
         store_def.ffi_exception_msg = buf;
-        ffi_exception_allocator = alloc;
+        store_def.ffi_exception_allocator = alloc;
     } else |_| {
         store_def.ffi_exception_msg = ffi_fallback_exception_msg;
-        ffi_exception_allocator = null;
+        store_def.ffi_exception_allocator = null;
     }
 }
 
@@ -526,11 +524,11 @@ pub export fn zygos_clear_host_exception(store: ?*vm.Store) void {
     const store_def = @import("vm/store/store_def.zig");
     if (store_def.ffi_exception_msg) |msg| {
         if (msg.ptr != ffi_fallback_exception_msg.ptr) {
-            const alloc = ffi_exception_allocator orelse (if (store) |s| s.allocator else vm.allocator.getDefaultAllocator());
+            const alloc = store_def.ffi_exception_allocator orelse (if (store) |s| s.allocator else vm.allocator.getDefaultAllocator());
             const sentinel_slice: [:0]const u8 = msg.ptr[0..msg.len :0];
             alloc.free(sentinel_slice);
         }
         store_def.ffi_exception_msg = null;
     }
-    ffi_exception_allocator = null;
+    store_def.ffi_exception_allocator = null;
 }

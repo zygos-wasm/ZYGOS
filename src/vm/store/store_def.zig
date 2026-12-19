@@ -216,7 +216,19 @@ pub const SafepointManager = struct {
 
 pub threadlocal var ffi_exception_msg: ?[]const u8 = null;
 pub threadlocal var ffi_exception_generation: u64 = 0;
+pub threadlocal var ffi_exception_allocator: ?std.mem.Allocator = null;
 pub threadlocal var threadlocal_active_store: ?*Store = null;
+
+/// Release the pending host exception message, if any: the buffer
+/// carries a sentinel byte past its length and belongs to the
+/// recorded allocator; a null record means the static fallback.
+pub fn clearFfiExceptionMessage() void {
+    if (ffi_exception_msg) |msg| {
+        if (ffi_exception_allocator) |alloc| alloc.free(msg.ptr[0..msg.len :0]);
+        ffi_exception_msg = null;
+    }
+    ffi_exception_allocator = null;
+}
 
 pub const Store = struct {
     pub const NO_ACTIVE_THREAD: usize = std.math.maxInt(usize);
@@ -565,13 +577,7 @@ pub const Store = struct {
             self.active_exception = null;
         }
 
-        if (ffi_exception_msg) |msg| {
-            const fallback_msg = "OutOfMemory: Failed to allocate exception message on Host FFI boundary";
-            if (msg.ptr != fallback_msg.ptr) {
-                self.allocator.free(msg);
-            }
-            ffi_exception_msg = null;
-        }
+        clearFfiExceptionMessage();
 
         self.gc_heap.deinit();
 
@@ -703,13 +709,7 @@ pub const Store = struct {
             self.active_exception = null;
         }
 
-        if (ffi_exception_msg) |msg| {
-            const fallback_msg = "OutOfMemory: Failed to allocate exception message on Host FFI boundary";
-            if (msg.ptr != fallback_msg.ptr) {
-                self.allocator.free(msg);
-            }
-            ffi_exception_msg = null;
-        }
+        clearFfiExceptionMessage();
 
         for (self.funcs.items) |*f| {
             f.deinit(self.allocator);
