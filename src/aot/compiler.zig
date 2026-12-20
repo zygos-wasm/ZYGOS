@@ -6,6 +6,7 @@ const aot = @import("../aot.zig");
 const ExecutableMemory = @import("memory.zig").ExecutableMemory;
 const AotInstance = @import("instance.zig").AotInstance;
 const emit_ops = @import("emit_ops.zig");
+const emit_arm64 = @import("emit_arm64.zig");
 
 const readBlockType = emit_ops.readBlockType;
 
@@ -210,6 +211,13 @@ pub const AotCompiler = struct {
     }
 
     pub fn compile(self: *AotCompiler, mod: *const module.Module) !AotInstance {
+        if (comptime builtin.cpu.arch == .aarch64) {
+            // The AAPCS64 backend covers the POSIX AArch64 targets.
+            // The Windows ARM64 ABI differs from AAPCS64 and stays
+            // refused here, exactly as before this backend existed.
+            if (comptime builtin.os.tag == .windows) return error.Unsupported;
+            return emit_arm64.compileModule(self.allocator, mod);
+        }
         if (comptime builtin.cpu.arch != .x86_64) return error.Unsupported;
 
         var imported_funcs: u32 = 0;
