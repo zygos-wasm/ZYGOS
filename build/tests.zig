@@ -126,6 +126,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/ebpf_offload_test.zig", .step_name = "ebpf-offload-test", .step_desc = "Run eBPF Kernel Offloading & AF_XDP Network tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/formal_lean4_test.zig", .step_name = "formal-lean4-test", .step_desc = "Run Lean 4 & Coq Formal Equivalence Proof tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/formal_lean4_adapter_test.zig", .step_name = "formal-lean4-adapter-test", .step_desc = "Run formal Lean 4 CFG adapter tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/formal_export_wiring_test.zig", .step_name = "formal-export-wiring-test", .step_desc = "Run formal Lean 4 production export wiring tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/live_migration_test.zig", .step_name = "live-migration-test", .step_desc = "Run Live Process Migration & Instant State Restoration tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/enclave_security_test.zig", .step_name = "enclave-security-test", .step_desc = "Run Hardware Enclave Isolation & Remote Attestation tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/hyperscale_engine_v2_test.zig", .step_name = "hyperscale-v2-test", .step_desc = "Run Production Release tests", .install_bin = false, .in_test_step = true },

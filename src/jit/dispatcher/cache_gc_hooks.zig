@@ -364,6 +364,7 @@ pub fn deinitDispatcherResources(self: *JitDispatcher) void {
     self.hotness_profiler.deinit();
     self.pgo_profiler.deinit();
     self.coverage_generator.deinit();
+    self.formal_exporter.deinit();
     self.allocator.free(self.inline_cache_entries);
     self.allocator.free(self.jit_code_ptrs);
     self.allocator.free(self.func_telemetry);

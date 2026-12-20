@@ -1,6 +1,7 @@
 const std = @import("std");
 const ir = @import("ir.zig");
 const formal_lean4 = @import("formal_lean4.zig");
+const module_pkg = @import("../module.zig");
 
 const Lean4Exporter = formal_lean4.Lean4Exporter;
 
@@ -371,3 +372,95 @@ fn formatPhi(allocator: std.mem.Allocator, predecessors: []const u32) ![]const u
     try text.appendSlice(allocator, "]");
     return text.toOwnedSlice(allocator);
 }
+
+/// Production owner of the formal export: holds the Lean exporter and
+/// one projection report per exported function, and answers aggregate
+/// questions over the reports. A function is exported at most once:
+/// recompiling it (tier promotion, background compile) counts in
+/// skipped_recompiles instead of exporting again, because a second
+/// export would redefine the same Lean block names in one artifact.
+pub const FormalGraphExporter = struct {
+    pub const FuncReport = struct {
+        func_idx: u32,
+        report: GraphExportReport,
+    };
+
+    allocator: std.mem.Allocator,
+    exporter: formal_lean4.Lean4Exporter,
+    func_reports: std.ArrayList(FuncReport) = .empty,
+    exported_funcs: std.AutoHashMap(u32, void),
+    skipped_recompiles: usize = 0,
+    mutex: module_pkg.BlockingMutex = .{},
+    preamble_emitted: bool = false,
+
+    pub fn init(allocator: std.mem.Allocator) FormalGraphExporter {
+        return .{
+            .allocator = allocator,
+            .exporter = formal_lean4.Lean4Exporter.init(allocator),
+            .exported_funcs = std.AutoHashMap(u32, void).init(allocator),
+        };
+    }
+
+    pub fn deinit(self: *FormalGraphExporter) void {
+        for (self.func_reports.items) |*entry| entry.report.deinit(self.allocator);
+        self.func_reports.deinit(self.allocator);
+        self.exported_funcs.deinit();
+        self.exporter.deinit();
+    }
+
+    /// Exports one function's CFG into the shared artifact and records
+    /// its report. A function that was already exported is counted in
+    /// skipped_recompiles and not exported again.
+    pub fn exportCfg(self: *FormalGraphExporter, func_idx: u32, cfg: *const ir.ControlFlowGraph) !void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        if (self.exported_funcs.contains(func_idx)) {
+            self.skipped_recompiles += 1;
+            return;
+        }
+        try self.exported_funcs.put(func_idx, {});
+        errdefer _ = self.exported_funcs.remove(func_idx);
+        if (!self.preamble_emitted) {
+            try self.exporter.emitPreamble();
+            self.preamble_emitted = true;
+        }
+        var report = try exportGraph(self.allocator, &self.exporter, func_idx, cfg);
+        errdefer report.deinit(self.allocator);
+        try self.func_reports.append(self.allocator, .{ .func_idx = func_idx, .report = report });
+    }
+
+    pub fn reportForFunc(self: *const FormalGraphExporter, func_idx: u32) ?*const GraphExportReport {
+        for (self.func_reports.items) |*entry| {
+            if (entry.func_idx == func_idx) return &entry.report;
+        }
+        return null;
+    }
+
+    pub fn getLeanCode(self: *const FormalGraphExporter) []const u8 {
+        return self.exporter.output.items;
+    }
+
+    pub fn totalBlocks(self: *const FormalGraphExporter) usize {
+        var total: usize = 0;
+        for (self.func_reports.items) |*entry| total += entry.report.blocks_exported;
+        return total;
+    }
+
+    pub fn totalProjected(self: *const FormalGraphExporter) usize {
+        var total: usize = 0;
+        for (self.func_reports.items) |*entry| total += entry.report.instructions_projected;
+        return total;
+    }
+
+    pub fn unrepresentableTotal(self: *const FormalGraphExporter) usize {
+        var total: usize = 0;
+        for (self.func_reports.items) |*entry| total += entry.report.unrepresentableTotal();
+        return total;
+    }
+
+    pub fn countFor(self: *const FormalGraphExporter, op: ir.IrOpcode) usize {
+        var total: usize = 0;
+        for (self.func_reports.items) |*entry| total += entry.report.countFor(op);
+        return total;
+    }
+};

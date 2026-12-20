@@ -224,6 +224,7 @@ pub fn compileFunctionJitWithIcOffset(
 pub const NeuroCompileCtx = struct {
     pgo: ?*const @import("../pgo_profiler.zig").PgoProfiler = null,
     coverage: ?*@import("../coverage.zig").JitCodeCoverageGenerator = null,
+    formal_export: ?*@import("../formal_lean4_adapter.zig").FormalGraphExporter = null,
     policy: ?*@import("../neuro_policy.zig").QuantizedGnnPolicy = null,
     policy_mutex: ?*module_pkg.BlockingMutex = null,
     verify_z3_passes: bool = false,
@@ -314,6 +315,9 @@ pub fn compileFunctionJitFull(
     cfg.tsan_enabled = tsan_enabled;
     if (neuro_ctx.coverage) |cov| {
         try cov.registerCfgBlocks(func_idx, &cfg);
+    }
+    if (neuro_ctx.formal_export) |fe| {
+        try fe.exportCfg(func_idx, &cfg);
     }
     defer cfg.deinit();
 
@@ -672,3 +676,4 @@ pub const compileModuleJitFromBinaryImage = module_compile.compileModuleJitFromB
 pub const compileModuleJitExt = module_compile.compileModuleJitExt;
 pub const compileModuleJitWithPgo = module_compile.compileModuleJitWithPgo;
 pub const compileModuleJitWithCoverage = module_compile.compileModuleJitWithCoverage;
+pub const compileModuleJitWithFormalExport = module_compile.compileModuleJitWithFormalExport;

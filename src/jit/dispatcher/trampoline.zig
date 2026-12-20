@@ -31,6 +31,7 @@ const InlineCacheEntry = disp.InlineCacheEntry;
 const freeDeoptMetadata = disp.freeDeoptMetadata;
 const PgoProfiler = @import("../pgo_profiler.zig").PgoProfiler;
 const JitCodeCoverageGenerator = @import("../coverage.zig").JitCodeCoverageGenerator;
+const FormalGraphExporter = @import("../formal_lean4_adapter.zig").FormalGraphExporter;
 const QuantizedGnnPolicy = @import("../neuro_policy.zig").QuantizedGnnPolicy;
 const bg_artifacts = @import("bg_artifacts.zig");
 const tier_promotion = @import("tier_promotion.zig");
@@ -79,6 +80,10 @@ pub const JitDispatcher = struct {
     /// JIT coverage switch: when false, no compile receives the
     /// coverage generator, so no blocks are registered.
     enable_jit_coverage: bool = false,
+    formal_exporter: FormalGraphExporter,
+    /// Formal export switch: when false, no compile receives the
+    /// formal exporter, so no CFG is projected to Lean.
+    enable_formal_export: bool = false,
     neuro_policy: QuantizedGnnPolicy,
     policy_mutex: module_pkg.BlockingMutex = .{},
     func_telemetry: []bg_artifacts.FuncPerfTelemetry = &.{},
@@ -127,6 +132,7 @@ pub const JitDispatcher = struct {
             .attached_stores = ArrayList(*vm.Store).init(allocator),
             .pgo_profiler = PgoProfiler.init(allocator),
             .coverage_generator = JitCodeCoverageGenerator.init(allocator),
+            .formal_exporter = FormalGraphExporter.init(allocator),
             .neuro_policy = QuantizedGnnPolicy.init(allocator),
             .pending_bg_artifacts = bg_artifacts.PendingBgArtifactMap.init(allocator),
             .slab_alloc = mem_manager.JitSlabAllocator.init(allocator),
@@ -226,6 +232,7 @@ pub const JitDispatcher = struct {
             .{
                 .pgo = if (self.enable_pgo_branch_counters) &self.pgo_profiler else null,
                 .coverage = if (self.enable_jit_coverage) &self.coverage_generator else null,
+                .formal_export = if (self.enable_formal_export) &self.formal_exporter else null,
                 .policy = &self.neuro_policy,
                 .policy_mutex = &self.policy_mutex,
                 .verify_z3_passes = z3_verify,
@@ -459,6 +466,7 @@ pub const JitDispatcher = struct {
             .{
                 .pgo = if (self.enable_pgo_branch_counters) &self.pgo_profiler else null,
                 .coverage = if (self.enable_jit_coverage) &self.coverage_generator else null,
+                .formal_export = if (self.enable_formal_export) &self.formal_exporter else null,
                 .policy = &self.neuro_policy,
                 .policy_mutex = &self.policy_mutex,
                 .verify_z3_passes = z3_verify,

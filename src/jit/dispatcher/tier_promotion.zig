@@ -225,7 +225,7 @@ pub fn compileBaselineFunction(self: *JitDispatcher, store: *Store, func_idx: u3
         store.constant_time,
         store.tsan_enabled,
         0,
-        .{ .pgo = if (self.enable_pgo_branch_counters) &self.pgo_profiler else null, .coverage = if (self.enable_jit_coverage) &self.coverage_generator else null },
+        .{ .pgo = if (self.enable_pgo_branch_counters) &self.pgo_profiler else null, .coverage = if (self.enable_jit_coverage) &self.coverage_generator else null, .formal_export = if (self.enable_formal_export) &self.formal_exporter else null },
         &osr_entries,
     );
     defer freeDeoptMetadata(&compile_res.deopt_metadata);
