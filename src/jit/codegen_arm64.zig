@@ -623,10 +623,7 @@ pub const Arm64Encoder = struct {
                 const word: u32 = 0x1e21c000 | (ftype << 22) | (@as(u32, instr.rn) << 5) | @as(u32, instr.rd);
                 try self.emitWord(word);
             },
-            .f_copysign => {
-                const word: u32 = 0x6e201c00 | (@as(u32, instr.rm) << 16) | (@as(u32, instr.rn) << 5) | @as(u32, instr.rd);
-                try self.emitWord(word);
-            },
+            .f_copysign => try @import("arm64_helpers.zig").emitCopysignArm64(self, instr),
             .simd_i8x16_swizzle_helper, .relaxed_swizzle_helper => {
                 const word: u32 = 0x4e000000 | (@as(u32, instr.rm) << 16) | (@as(u32, instr.rn) << 5) | @as(u32, instr.rd);
                 try self.emitWord(word);

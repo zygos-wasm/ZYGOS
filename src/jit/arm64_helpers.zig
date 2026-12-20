@@ -492,3 +492,40 @@ pub fn emitCoverageBlockEntry(encoder: anytype, bb_idx: u32) !void {
     const imm19: u32 = @as(u32, @bitCast(offset_words)) & 0x7FFFF;
     try encoder.emitWord(0x35000000 | (imm19 << 5) | 15);
 }
+
+/// Emit a scalar floating-point copysign: the result carries the
+/// magnitude bits of rn and the sign bit of rm. The baseline selector
+/// holds scalar float operands as raw bits in general-purpose
+/// registers, so the composition runs in that domain: the sign of rm
+/// is isolated in the encoder scratch register x17 with a shift
+/// pair, rn is masked down to its magnitude bits with a logical
+/// immediate, and the two parts merge with an OR. rm is consumed
+/// before rd is written and rn is read by the masking instruction,
+/// so rd may alias rn or rm. The composition matches the one the
+/// interpreter applies for f32.copysign and f64.copysign.
+pub fn emitCopysignArm64(encoder: anytype, instr: anytype) !void {
+    const rd: u32 = @as(u32, @as(u5, @intCast(instr.rd & 31)));
+    const rn: u32 = @as(u32, @as(u5, @intCast(instr.rn & 31)));
+    const rm: u32 = @as(u32, @as(u5, @intCast(instr.rm & 31)));
+    if (instr.op_size == 64) {
+        // MOV X17, X(rm)
+        try encoder.emitWord(0xAA0003E0 | (rm << 16) | 17);
+        // LSR X17, X17, #63 / LSL X17, X17, #63
+        try encoder.emitWord(0xD3400000 | (63 << 16) | (63 << 10) | (17 << 5) | 17);
+        try encoder.emitWord(0xD3400000 | (1 << 16) | (17 << 5) | 17);
+        // AND X(rd), X(rn), #0x7fffffffffffffff
+        try encoder.emitWord(0x92400000 | (62 << 10) | (rn << 5) | rd);
+        // ORR X(rd), X(rd), X17
+        try encoder.emitWord(0xAA000000 | (17 << 16) | (rd << 5) | rd);
+    } else {
+        // MOV W17, W(rm)
+        try encoder.emitWord(0x2A0003E0 | (rm << 16) | 17);
+        // LSR W17, W17, #31 / LSL W17, W17, #31
+        try encoder.emitWord(0x53000000 | (31 << 16) | (31 << 10) | (17 << 5) | 17);
+        try encoder.emitWord(0x53000000 | (1 << 16) | (17 << 5) | 17);
+        // AND W(rd), W(rn), #0x7fffffff
+        try encoder.emitWord(0x12000000 | (30 << 10) | (rn << 5) | rd);
+        // ORR W(rd), W(rd), W17
+        try encoder.emitWord(0x2A000000 | (17 << 16) | (rd << 5) | rd);
+    }
+}
