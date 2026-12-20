@@ -188,57 +188,84 @@ test "coverage entry: exported counts match the hand-derived oracle" {
     addInto(&cumulative, &oracle_run7);
     try expectCounts(&h, &cumulative);
 
-    // The LCOV export carries the same counts. Five blocks share
-    // offset 0, so DA lines are compared as a multiset of
-    // (offset, count) pairs rather than keyed by offset.
-    var lcov_aw: std.Io.Writer.Allocating = .init(allocator);
-    defer lcov_aw.deinit();
-    try h.disp.coverage_generator.exportLcov(&lcov_aw.writer);
-    const out = lcov_aw.written();
+    // The exported report carries the same counts in its exact
+    // per-block ZB lines, keyed by block id, so the five blocks that
+    // share offset 0 stay distinct (the old DA-only export merged
+    // them by offset).
+    var report_aw: std.Io.Writer.Allocating = .init(allocator);
+    defer report_aw.deinit();
+    try h.disp.coverage_generator.exportReport(&report_aw.writer, "fixture.wasm");
+    const out = report_aw.written();
 
-    const Pair = struct { offset: u32, count: u64 };
-    const pairLess = struct {
-        fn lt(_: void, a: Pair, b: Pair) bool {
-            if (a.offset != b.offset) return a.offset < b.offset;
-            return a.count < b.count;
-        }
-    }.lt;
+    try std.testing.expect(std.mem.containsAtLeast(u8, out, 1, "# zygos-jit-coverage format=1\n"));
+    try std.testing.expect(std.mem.containsAtLeast(u8, out, 1, "# module=fixture.wasm\n"));
+    try std.testing.expect(std.mem.containsAtLeast(u8, out, 1, "# functions=1 blocks=12 hit-blocks=10\n"));
+    try std.testing.expect(std.mem.containsAtLeast(u8, out, 1, "# orphan-hits=0 zero-offset-blocks=5\n"));
+    try std.testing.expect(std.mem.containsAtLeast(u8, out, 1, "# promoted-functions=0\n"));
+    try std.testing.expect(std.mem.containsAtLeast(u8, out, 1, "SF:fixture.wasm:func 0\n"));
+    try std.testing.expect(std.mem.containsAtLeast(u8, out, 1, "ZP:0\n"));
+    try std.testing.expect(std.mem.containsAtLeast(u8, out, 1, "LF:12\n"));
+    try std.testing.expect(std.mem.containsAtLeast(u8, out, 1, "LH:10\n"));
 
-    var got_pairs: [12]Pair = undefined;
-    var n_pairs: usize = 0;
+    var zb_count: usize = 0;
     var lines = std.mem.splitScalar(u8, out, '\n');
-    var lh: ?u64 = null;
-    var lf: ?u64 = null;
     while (lines.next()) |line| {
-        if (std.mem.startsWith(u8, line, "DA:")) {
-            const rest = line[3..];
-            const comma = std.mem.indexOfScalar(u8, rest, ',').?;
-            got_pairs[n_pairs] = .{
-                .offset = try std.fmt.parseInt(u32, rest[0..comma], 10),
-                .count = try std.fmt.parseInt(u64, rest[comma + 1 ..], 10),
-            };
-            n_pairs += 1;
-        } else if (std.mem.startsWith(u8, line, "LH:")) {
-            lh = try std.fmt.parseInt(u64, line[3..], 10);
-        } else if (std.mem.startsWith(u8, line, "LF:")) {
-            lf = try std.fmt.parseInt(u64, line[3..], 10);
-        }
+        if (!std.mem.startsWith(u8, line, "ZB:")) continue;
+        const rest = line[3..];
+        const c1 = std.mem.indexOfScalar(u8, rest, ',').?;
+        const rest2 = rest[c1 + 1 ..];
+        const c2 = std.mem.indexOfScalar(u8, rest2, ',').?;
+        const bb = try std.fmt.parseInt(u32, rest[0..c1], 10);
+        const off = try std.fmt.parseInt(u32, rest2[0..c2], 10);
+        const cnt = try std.fmt.parseInt(u64, rest2[c2 + 1 ..], 10);
+        try std.testing.expectEqual(block_offsets[bb], off);
+        try std.testing.expectEqual(cumulative[bb], cnt);
+        zb_count += 1;
     }
-    try std.testing.expectEqual(@as(usize, 12), n_pairs);
-    var exp_pairs: [12]Pair = undefined;
-    for (block_offsets, cumulative, 0..) |off, cnt, i| {
-        exp_pairs[i] = .{ .offset = off, .count = cnt };
+    try std.testing.expectEqual(@as(usize, 12), zb_count);
+
+    // FNDA carries the function's total entry count.
+    var total: u64 = 0;
+    for (cumulative) |c| total += c;
+    var fnda_buf: [64]u8 = undefined;
+    const fnda = try std.fmt.bufPrint(&fnda_buf, "FNDA:{d},func 0\n", .{total});
+    try std.testing.expect(std.mem.containsAtLeast(u8, out, 1, fnda));
+}
+
+test "coverage promotion: the report marks the function and its counts freeze" {
+    if (skipUnavailable()) return;
+    const allocator = std.testing.allocator;
+
+    var h: Harness = undefined;
+    try h.init(allocator, true);
+    defer h.deinit(allocator);
+    if (h.disp.jit_mem.interpreter_fallback) return;
+
+    try std.testing.expectEqual(@as(i64, 5), try h.disp.invoke(&h.store, 0, &.{7}));
+    var before: [12]u64 = @splat(0);
+    for (&before, 0..) |*b, bb| {
+        b.* = h.disp.coverage_generator.getBlockCount(0, @intCast(bb)).?;
     }
-    std.mem.sort(Pair, got_pairs[0..n_pairs], {}, pairLess);
-    std.mem.sort(Pair, &exp_pairs, {}, pairLess);
-    for (exp_pairs, got_pairs) |e, g| {
-        try std.testing.expectEqual(e.offset, g.offset);
-        try std.testing.expectEqual(e.count, g.count);
+    try std.testing.expect(!h.disp.coverage_generator.isFunctionPromoted(0));
+
+    try h.disp.optimizeFunction(&h.store, 0);
+    try std.testing.expect(h.disp.coverage_generator.isFunctionPromoted(0));
+
+    // Execution continues after promotion and returns the same
+    // result, but no block count moves: the optimizing tier emits
+    // no entry increments, which is exactly the freeze the U2 bench
+    // measured in long runs (counts stopping at 30 calls x 999).
+    try std.testing.expectEqual(@as(i64, 5), try h.disp.invoke(&h.store, 0, &.{7}));
+    for (before, 0..) |exp, bb| {
+        try std.testing.expectEqual(@as(?u64, exp), h.disp.coverage_generator.getBlockCount(0, @intCast(bb)));
     }
-    // Every block except the never-taken guard arm (4) and the
-    // unreachable block (7) was hit.
-    try std.testing.expectEqual(@as(?u64, 10), lh);
-    try std.testing.expectEqual(@as(?u64, 12), lf);
+
+    var report_aw: std.Io.Writer.Allocating = .init(allocator);
+    defer report_aw.deinit();
+    try h.disp.coverage_generator.exportReport(&report_aw.writer, "fixture.wasm");
+    const out = report_aw.written();
+    try std.testing.expect(std.mem.containsAtLeast(u8, out, 1, "# promoted-functions=1\n"));
+    try std.testing.expect(std.mem.containsAtLeast(u8, out, 1, "ZP:1\n"));
 }
 
 test "coverage off: emitted bytes are identical to the plain compile" {
@@ -409,4 +436,24 @@ test "coverage entry cost: baseline on vs off (printed samples, no timing assert
         std.debug.print("[coverage-bench] rep {d}: on={d} ns/call off={d} ns/call\n", .{ rep, on_samples[rep], off_samples[rep] });
     }
     std.debug.print("[coverage-bench] median on={d} ns/call off={d} ns/call delta={d} ns/call\n", .{ on_med, off_med, @as(i64, @intCast(on_med)) - @as(i64, @intCast(off_med)) });
+}
+
+test "coverage export: two exports of the same state are byte-identical" {
+    if (skipUnavailable()) return;
+    const allocator = std.testing.allocator;
+
+    var h: Harness = undefined;
+    try h.init(allocator, true);
+    defer h.deinit(allocator);
+    if (h.disp.jit_mem.interpreter_fallback) return;
+
+    _ = try h.disp.invoke(&h.store, 0, &.{7});
+
+    var first: std.Io.Writer.Allocating = .init(allocator);
+    defer first.deinit();
+    try h.disp.coverage_generator.exportReport(&first.writer, "fixture.wasm");
+    var second: std.Io.Writer.Allocating = .init(allocator);
+    defer second.deinit();
+    try h.disp.coverage_generator.exportReport(&second.writer, "fixture.wasm");
+    try std.testing.expectEqualSlices(u8, first.written(), second.written());
 }

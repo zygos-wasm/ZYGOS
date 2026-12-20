@@ -325,6 +325,7 @@ fn runWasmCommand(allocator: std.mem.Allocator, io: std.Io, args: []const []cons
     var simd_offload = false;
     var checkpoint_in: ?[]const u8 = null;
     var checkpoint_out: ?[]const u8 = null;
+    var coverage_out: ?[]const u8 = null;
     var migration: cli_migration.MigrationFlags = .{};
     var invoke: zygos.cli_component.InvokeRequest = .{};
     defer invoke.deinit(allocator);
@@ -369,6 +370,11 @@ fn runWasmCommand(allocator: std.mem.Allocator, io: std.Io, args: []const []cons
             idx += 1;
             if (idx >= args.len) return error.InvalidCliArguments;
             checkpoint_out = args[idx];
+        } else if (std.mem.eql(u8, arg, "--coverage")) {
+            if (coverage_out != null) return error.InvalidCliArguments;
+            idx += 1;
+            if (idx >= args.len) return error.InvalidCliArguments;
+            coverage_out = args[idx];
         } else if (cli_migration.isMigrationFlag(arg)) {
             cli_migration.consumeMigrationFlag(args, &idx, &migration) catch
                 return error.InvalidCliArguments;
@@ -386,6 +392,10 @@ fn runWasmCommand(allocator: std.mem.Allocator, io: std.Io, args: []const []cons
     }
     cli_hooks.runBootDiagnostics(trace_mode);
     if (disable_jit and lazy_jit) return error.InvalidCliArguments;
+    // Coverage needs the eager JIT path: the lazy compiler has no
+    // coverage entry point, and with the JIT disabled there is no
+    // compiled code to instrument.
+    if (coverage_out != null and (disable_jit or lazy_jit)) return error.InvalidCliArguments;
     const wp = wasm_path orelse {
         std.debug.print("Error: run requires a .wasm or .zygos_mod file path\n", .{});
         return error.InvalidCliArguments;
@@ -437,6 +447,8 @@ fn runWasmCommand(allocator: std.mem.Allocator, io: std.Io, args: []const []cons
     if (comptime zygos.has_native_jit) if (!disable_jit) {
         jit_disp = if (lazy_jit)
             zygos.jit.impl.call_bridge.compileModuleJitLazy(allocator, module, store.constant_time) catch null
+        else if (coverage_out != null)
+            zygos.jit.impl.call_bridge.compileModuleJitWithCoverage(allocator, module, store.constant_time, true) catch null
         else
             zygos.jit.compileModuleJit(allocator, module, store.constant_time) catch null;
     };
@@ -499,5 +511,15 @@ fn runWasmCommand(allocator: std.mem.Allocator, io: std.Io, args: []const []cons
     if (migration.migrate_out) |mig_path| {
         const sent = try cli_migration.migrateOut(allocator, &store, mig_path, try migration.key());
         std.debug.print("[Migration] mode={s} connections={d} direction=out\n", .{ cli_migration.migrationModeName(), sent });
+    }
+    if (coverage_out) |cov_path| {
+        const disp = jit_disp orelse return error.JitUnavailable;
+        var report: std.Io.Writer.Allocating = .init(allocator);
+        defer report.deinit();
+        try disp.coverage_generator.exportReport(&report.writer, std.fs.path.basename(wp));
+        const cov_file = try std.Io.Dir.cwd().createFile(io, cov_path, .{});
+        defer cov_file.close(io);
+        try cov_file.writeStreamingAll(io, report.written());
+        if (trace_mode) std.debug.print("[Coverage] report written to {s}\n", .{cov_path});
     }
 }

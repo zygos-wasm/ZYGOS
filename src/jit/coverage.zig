@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const module_pkg = @import("../module.zig");
 const ir = @import("ir.zig");
 
@@ -42,12 +43,19 @@ pub const JitCodeCoverageGenerator = struct {
     /// BasicBlock.wasm_pc, so registrations there are counted by name
     /// instead of being silently trusted as located offsets.
     zero_offset_blocks: u64 = 0,
+    /// Functions that were promoted off the baseline tier. Promotion
+    /// replaces the instrumented baseline body, so a promoted
+    /// function's counters stop advancing while the function keeps
+    /// running; the export carries the state per function instead of
+    /// letting frozen counts read as full coverage.
+    promoted_functions: std.AutoHashMap(u32, void),
 
     pub fn init(allocator: std.mem.Allocator) JitCodeCoverageGenerator {
         return .{
             .allocator = allocator,
             .blocks = std.AutoHashMap(u64, BlockCoverage).init(allocator),
             .counters = std.AutoHashMap(u64, *BlockHitCounter).init(allocator),
+            .promoted_functions = std.AutoHashMap(u32, void).init(allocator),
         };
     }
 
@@ -142,6 +150,138 @@ pub const JitCodeCoverageGenerator = struct {
         return counter.load();
     }
 
+    /// Records that a function left the baseline tier, so its
+    /// counters no longer advance. Infallible by design: losing the
+    /// marker under allocation failure degrades the export's
+    /// promotion lines, never the program being measured.
+    pub fn markFunctionPromoted(self: *JitCodeCoverageGenerator, func_idx: u32) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+
+        self.promoted_functions.put(func_idx, {}) catch {};
+    }
+
+    /// Whether the function was promoted off the baseline tier (see
+    /// markFunctionPromoted).
+    pub fn isFunctionPromoted(self: *JitCodeCoverageGenerator, func_idx: u32) bool {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+
+        return self.promoted_functions.contains(func_idx);
+    }
+
+    /// Number of functions marked promoted so far.
+    pub fn promotedFunctionCount(self: *JitCodeCoverageGenerator) u32 {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+
+        return self.promoted_functions.count();
+    }
+
+    const ExportEntry = struct {
+        block: BlockCoverage,
+        count: u64,
+
+        fn lessThan(_: void, a: ExportEntry, b: ExportEntry) bool {
+            if (a.block.function_index != b.block.function_index)
+                return a.block.function_index < b.block.function_index;
+            return a.block.basic_block_id < b.block.basic_block_id;
+        }
+    };
+
+    /// Exports the versioned coverage report. The header declares the
+    /// format version, the module, the target architecture and the
+    /// aggregate counts; each function then gets one record keyed by
+    /// block id, so blocks that share a wasm offset stay distinct
+    /// (the defect the legacy LCOV export cannot express). ZB is the
+    /// exact per-block record; DA is the legacy line view, in which
+    /// blocks sharing an offset merge into one line. Output order is
+    /// fully sorted, so two exports of the same state are
+    /// byte-identical.
+    pub fn exportReport(self: *JitCodeCoverageGenerator, writer: anytype, module_name: []const u8) !void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+
+        var entries: std.ArrayList(ExportEntry) = .empty;
+        defer entries.deinit(self.allocator);
+
+        var it = self.blocks.iterator();
+        while (it.next()) |entry| {
+            const count: u64 = if (self.counters.get(entry.key_ptr.*)) |counter| counter.load() else 0;
+            try entries.append(self.allocator, .{ .block = entry.value_ptr.*, .count = count });
+        }
+        std.mem.sort(ExportEntry, entries.items, {}, ExportEntry.lessThan);
+
+        var function_count: u64 = 0;
+        var hit_blocks: u64 = 0;
+        var prev_func: ?u32 = null;
+        for (entries.items) |e| {
+            if (prev_func == null or prev_func.? != e.block.function_index) {
+                function_count += 1;
+                prev_func = e.block.function_index;
+            }
+            if (e.count > 0) hit_blocks += 1;
+        }
+
+        try writer.print("# zygos-jit-coverage format=1\n", .{});
+        try writer.print("# module={s}\n", .{module_name});
+        try writer.print("# arch={s}\n", .{@tagName(builtin.cpu.arch)});
+        try writer.print("# functions={d} blocks={d} hit-blocks={d}\n", .{ function_count, entries.items.len, hit_blocks });
+        try writer.print("# orphan-hits={d} zero-offset-blocks={d}\n", .{ self.orphan_hits, self.zero_offset_blocks });
+        try writer.print("# promoted-functions={d}\n", .{self.promoted_functions.count()});
+        try writer.writeAll("# ZB is the exact per-block record: ZB:<block id>,<wasm offset>,<hits>.\n");
+        try writer.writeAll("# DA is the legacy line view: blocks sharing a wasm offset merge into one DA line.\n");
+        try writer.writeAll("TN:ZYGOS_JIT_COVERAGE\n");
+
+        var idx: usize = 0;
+        while (idx < entries.items.len) {
+            const func_idx = entries.items[idx].block.function_index;
+            const func_start = idx;
+            while (idx < entries.items.len and entries.items[idx].block.function_index == func_idx) idx += 1;
+            const func_entries = entries.items[func_start..idx];
+
+            try writer.print("SF:{s}:func {d}\n", .{ module_name, func_idx });
+            try writer.print("ZP:{d}\n", .{@intFromBool(self.promoted_functions.contains(func_idx))});
+            var total: u64 = 0;
+            var func_hit: u64 = 0;
+            for (func_entries) |e| {
+                try writer.print("ZB:{d},{d},{d}\n", .{ e.block.basic_block_id, e.block.bytecode_offset, e.count });
+                total += e.count;
+                if (e.count > 0) func_hit += 1;
+            }
+            // Legacy line view: merge this function's blocks by
+            // offset and print the offsets ascending.
+            var merged: std.ArrayList(ExportEntry) = .empty;
+            defer merged.deinit(self.allocator);
+            for (func_entries) |e| {
+                var found: ?*ExportEntry = null;
+                for (merged.items) |*m| {
+                    if (m.block.bytecode_offset == e.block.bytecode_offset) {
+                        found = m;
+                        break;
+                    }
+                }
+                if (found) |m| {
+                    m.count += e.count;
+                } else {
+                    try merged.append(self.allocator, e);
+                }
+            }
+            std.mem.sort(ExportEntry, merged.items, {}, struct {
+                fn byOffset(_: void, a: ExportEntry, b: ExportEntry) bool {
+                    return a.block.bytecode_offset < b.block.bytecode_offset;
+                }
+            }.byOffset);
+            for (merged.items) |m| {
+                try writer.print("DA:{d},{d}\n", .{ m.block.bytecode_offset, m.count });
+            }
+            try writer.print("FNDA:{d},func {d}\n", .{ total, func_idx });
+            try writer.print("LF:{d}\n", .{func_entries.len});
+            try writer.print("LH:{d}\n", .{func_hit});
+            try writer.writeAll("end_of_record\n");
+        }
+    }
+
     /// Exports coverage report in LCOV (.info) format
     pub fn exportLcov(self: *JitCodeCoverageGenerator, writer: anytype) !void {
         self.mutex.lock();
@@ -172,6 +312,7 @@ pub const JitCodeCoverageGenerator = struct {
         }
         self.counters.deinit();
         self.blocks.deinit();
+        self.promoted_functions.deinit();
     }
 };
 

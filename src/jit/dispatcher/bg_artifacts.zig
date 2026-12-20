@@ -616,6 +616,7 @@ pub fn dispatchOptimizeLlvm(dispatcher: *tramp.JitDispatcher, store: *@import(".
         dispatcher.jit_code_ptrs[func_idx].store(@intFromPtr(stub_res.ptr), .release);
     }
     dispatcher.recordPerfMapSymbol(func_idx, @intFromPtr(stub_res.ptr), 64, .tier3);
+    if (dispatcher.enable_jit_coverage) dispatcher.coverage_generator.markFunctionPromoted(func_idx);
 }
 
 pub fn appendWindowsUnwindTable(

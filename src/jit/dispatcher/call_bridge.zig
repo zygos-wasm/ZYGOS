@@ -600,6 +600,7 @@ pub fn compileFunctionJitFull(
         encoder.reg_map = encode_reg_map;
         encoder.cfg = encode_cfg;
         encoder.func_idx = func_idx;
+        encoder.coverage_generator = if (tier == .baseline) neuro_ctx.coverage else null;
         defer encoder.deinit();
 
         if (comptime builtin.cpu.arch == .aarch64) {

@@ -592,6 +592,7 @@ pub const JitDispatcher = struct {
             }
             self.recordPerfMapSymbol(f.func_idx, opt_entry_addr, f.code_size, f.tier);
 
+            if (self.enable_jit_coverage) self.coverage_generator.markFunctionPromoted(func_idx);
             bg_artifacts.installDeoptMetadata(self.allocator, &self.deopt_metadata, &cloned_deopt, func_idx);
             cloned_deopt.deinit();
         }

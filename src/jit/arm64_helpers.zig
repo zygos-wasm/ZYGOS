@@ -460,3 +460,35 @@ fn emitArm64MarkDirtyPage(encoder: anytype, instr: MachInstr) !void {
     try emitLdpOffset(encoder, 9, 10, 31, 0);
     try encoder.emitWord(0x910103FF); // ADD SP, SP, #64
 }
+
+/// Emits the coverage entry increment for one basic block: an
+/// atomic +1 on the block's heap counter through an LDXR/STXR
+/// loop, so the sequence runs on every ARMv8.0 part (the LDADDAL
+/// form would also work here, but it needs FEAT_LSE; the guest
+/// atomic path already relies on LSE where it is used, and the
+/// coverage sequence does not widen that requirement). X16 holds
+/// the counter address, X17 the value, W15 the STXR status; all
+/// three are encoder scratch (the allocator pool is X0-X7,
+/// X9-X12 and X19-X28) and the guest's flags are untouched.
+/// Eight words, always: four to materialize the address, four
+/// for the retry loop.
+pub fn emitCoverageBlockEntry(encoder: anytype, bb_idx: u32) !void {
+    const gen = encoder.coverage_generator orelse return;
+    const counter = gen.counterFor(encoder.func_idx, bb_idx) orelse return;
+    const addr: u64 = @intFromPtr(&counter.hits);
+    try encoder.emitMovz(16, @truncate(addr), 0, true);
+    try encoder.emitMovk(16, @truncate(addr >> 16), 1, true);
+    try encoder.emitMovk(16, @truncate(addr >> 32), 2, true);
+    try encoder.emitMovk(16, @truncate(addr >> 48), 3, true);
+    const loop_pos = encoder.code.items.len;
+    // LDXR X17, [X16]
+    try encoder.emitWord(0xC85F7C00 | (16 << 5) | 17);
+    // ADD X17, X17, #1
+    try encoder.emitWord(0x91000000 | (1 << 10) | (17 << 5) | 17);
+    // STXR W15, X17, [X16]
+    try encoder.emitWord(0xC8007C00 | (15 << 16) | (16 << 5) | 17);
+    // CBNZ W15, loop_pos (three words back)
+    const offset_words: i32 = @intCast(@divExact(@as(i64, @intCast(loop_pos)) - @as(i64, @intCast(encoder.code.items.len)), 4));
+    const imm19: u32 = @as(u32, @bitCast(offset_words)) & 0x7FFFF;
+    try encoder.emitWord(0x35000000 | (imm19 << 5) | 15);
+}

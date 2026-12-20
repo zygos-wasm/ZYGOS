@@ -271,7 +271,16 @@ pub fn encodeRiscV64Op(e: *RiscV64Encoder, instr: MachInstr) !void {
     const is64 = instr.op_size == 64;
 
     switch (instr.kind) {
-        .label => try e.label_offsets.put(instr.jump_target, e.code.items.len),
+        .label => {
+            try e.label_offsets.put(instr.jump_target, e.code.items.len);
+            // Basic-block labels carry the block index; internal
+            // labels are allocated from 0x80000000 up and never reach
+            // the increment (their counter lookup would miss anyway).
+            // The increment goes after the label offset is recorded,
+            // so branches and exception landings that target the
+            // block pass through it, as on x86_64.
+            if (instr.jump_target < 100000) try e.emitCoverageBlockEntry(instr.jump_target);
+        },
         .mov_imm, .mov_imm64 => {
             const val: i64 = if (instr.kind == .mov_imm and !is64) @as(i32, @truncate(instr.imm)) else instr.imm;
             if (isFpReg(instr.rd)) {

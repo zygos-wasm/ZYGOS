@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const jit = @import("../../jit_impl.zig");
 const gc_sp = @import("../gc_statepoints.zig");
+const coverage = @import("../coverage.zig");
 const emit_ops = @import("emit_ops.zig");
 
 const ArrayList = jit.ArrayList;
@@ -39,6 +40,12 @@ pub const RiscV64Encoder = struct {
     reg_map: []const u8 = &.{},
     cfg: ?*const ControlFlowGraph = null,
     func_idx: u32 = 0,
+    /// JIT block coverage generator (359a). Set only for baseline
+    /// compiles with coverage on; the .label case emits one entry
+    /// increment per basic block. Optimizing tiers encode an SSA
+    /// graph whose blocks are a different namespace, so they leave
+    /// this null.
+    coverage_generator: ?*coverage.JitCodeCoverageGenerator = null,
     last_cmp_is_64: bool = true,
     last_cmp_is_float: bool = false,
     enable_zbb: bool = default_has_zbb,
@@ -270,6 +277,24 @@ pub const RiscV64Encoder = struct {
     }
 
     /// Materializes an arbitrary signed 64-bit immediate into `rd`.
+    /// Emits the coverage entry increment for one basic block: an
+    /// AMOADD.D.AQRL of +1 on the block's heap counter, the same
+    /// atomic add the call-ref PIC path uses for its hit counters.
+    /// The address is materialized in T6 with the general immediate
+    /// loader (which writes only its destination), the +1 in T0 and
+    /// the discarded old value lands in T1; T0, T1 and T6 are all
+    /// reserved encoder scratch, outside the allocator pools
+    /// (a0-a7, t3-t4, s1-s11). The length varies with the address
+    /// because the immediate loader does.
+    pub fn emitCoverageBlockEntry(self: *RiscV64Encoder, bb_idx: u32) !void {
+        const gen = self.coverage_generator orelse return;
+        const counter = gen.counterFor(self.func_idx, bb_idx) orelse return;
+        const addr: i64 = @intCast(@intFromPtr(&counter.hits));
+        try self.emitLoadImm(RV_T6, addr);
+        try self.emitI(0x13, RV_T0, 0b000, 0, 1);
+        try self.emitR(0x2F, RV_T1, 0b011, RV_T6, RV_T0, 0x03);
+    }
+
     pub fn emitLoadImm(self: *RiscV64Encoder, rd: u5, imm: i64) !void {
         if (rd == 0) return;
         if (imm >= -2048 and imm <= 2047) {

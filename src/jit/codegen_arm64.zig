@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const traps = @import("../vm/traps.zig");
+const coverage = @import("coverage.zig");
 
 // Facade imports
 const jit = @import("../jit_impl.zig");
@@ -24,6 +25,10 @@ pub const Arm64Encoder = struct {
     cfg: ?*const ControlFlowGraph = null,
     deopt_metadata: ArrayList(jit.DeoptMetadata),
     func_idx: u32 = 0,
+    /// JIT block coverage generator (359a): set only for baseline
+    /// compiles with coverage on. Optimizing tiers encode an SSA
+    /// graph in a different block namespace and leave this null.
+    coverage_generator: ?*coverage.JitCodeCoverageGenerator = null,
     num_params: u32 = 0,
     is_leaf_no_frame: bool = false,
     /// GC statepoint sites emitted while encoding this function, and
@@ -451,6 +456,14 @@ pub const Arm64Encoder = struct {
         switch (instr.kind) {
             .label => {
                 try self.label_offsets.put(instr.jump_target, self.code.items.len);
+                // Basic-block labels carry the block index; internal
+                // labels are allocated from 0x80000000 up and never
+                // reach the increment (their counter lookup would
+                // miss anyway). The increment goes after the label
+                // offset is recorded, so branches, OSR entries and
+                // exception landings that target the block pass
+                // through it, as on x86_64.
+                if (instr.jump_target < 100000) try @import("arm64_helpers.zig").emitCoverageBlockEntry(self, instr.jump_target);
             },
             .mov_imm, .mov_imm64 => {
                 try self.emitMovImm(@intCast(instr.rd), instr.imm, instr.op_size == 64);
