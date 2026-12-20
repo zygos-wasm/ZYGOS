@@ -48,6 +48,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/coverage_registration_test.zig", .step_name = "coverage-registration-test", .step_desc = "Run JIT coverage registration tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/coverage_entry_test.zig", .step_name = "coverage-entry-test", .step_desc = "Run JIT coverage entry instrumentation tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/coverage_cross_arch_test.zig", .step_name = "coverage-cross-arch-test", .step_desc = "Run JIT coverage entry instrumentation tests for aarch64 and riscv64", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/aot_arm64_cross_arch_test.zig", .step_name = "aot-arm64-cross-arch-test", .step_desc = "Run AOT cross-architecture battery against the interpreter oracle", .install_bin = true, .in_test_step = true },
     .{ .file = "tests/wasi_preview2_test.zig", .step_name = "wasi-p2-unit-test", .step_desc = "Run WASI Preview 2 unit tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/async_wasi_test.zig", .step_name = "async-wasi-test", .step_desc = "Run Async WASI, Poll & Socket Isolation tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi_net_test.zig", .step_name = "wasi-net-test", .step_desc = "Run WASI Networking & Loopback HTTP Server tests", .install_bin = false, .in_test_step = true },
