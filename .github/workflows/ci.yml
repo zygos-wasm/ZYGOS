@@ -100,7 +100,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
+        os: [ubuntu-24.04, macos-15]
 
     steps:
       - name: Checkout Source Code
@@ -114,14 +114,6 @@ jobs:
       - name: Install Z3 SMT Solver (Ubuntu)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y z3 libz3-dev
-
-      - name: Install Z3 SMT Solver (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Invoke-WebRequest -Uri "https://github.com/Z3Prover/z3/releases/download/z3-4.13.0/z3-4.13.0-x64-win.zip" -OutFile "z3-win.zip"
-          Expand-Archive -Path "z3-win.zip" -DestinationPath "z3_win"
-          Remove-Item "z3-win.zip"
 
       - name: Install Z3 SMT Solver (macOS)
         if: runner.os == 'macOS'
@@ -141,16 +133,6 @@ jobs:
           sh elan-init.sh -y --default-toolchain leanprover/lean4:v4.33.1
           rm -f elan-init.sh
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          "$HOME/.elan/bin/lean" --version
-
-      - name: Setup Lean 4 Prover (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
-          sh elan-init.sh -y --default-toolchain leanprover/lean4:v4.33.1
-          rm -f elan-init.sh
-          echo "$(cygpath -w "$HOME/.elan/bin")" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
 
       - name: Setup Lean 4 Prover (macOS)
@@ -241,17 +223,90 @@ jobs:
           BUILD_RC=${PIPESTATUS[0]}
           exit "$BUILD_RC"
 
+      - name: Build Production Release Binaries
+        run: zig build -Doptimize=ReleaseFast --summary all
+
+  # The Windows suite and the Windows ReleaseFast build run as dedicated
+  # jobs instead of test-matrix legs: the suite alone outgrew the shared
+  # 60-minute ceiling of the combined job, so each one now has its own
+  # job and its own ceiling, and neither waits for the other.
+  test-windows:
+    name: Test Suite (windows-2022)
+    runs-on: windows-2022
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
+      - name: Install Z3 SMT Solver (Windows)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/Z3Prover/z3/releases/download/z3-4.13.0/z3-4.13.0-x64-win.zip" -OutFile "z3-win.zip"
+          Expand-Archive -Path "z3-win.zip" -DestinationPath "z3_win"
+          Remove-Item "z3-win.zip"
+
+      - name: Setup Lean 4 Prover (Windows)
+        shell: bash
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain leanprover/lean4:v4.33.1
+          rm -f elan-init.sh
+          echo "$(cygpath -w "$HOME/.elan/bin")" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+
+      - name: Run Full ZYGOS Test Suite
+        run: zig build test --summary all
+
+  releasefast-windows:
+    name: ReleaseFast Build & Validation (windows-2022)
+    runs-on: windows-2022
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
+      - name: Build Production Release Binaries
+        run: zig build -Doptimize=ReleaseFast --summary all
+
+  # The GDB end-to-end check runs as its own job so that a suite failure
+  # or timeout in test-matrix no longer skips it. The step below is the
+  # one that used to run inside the Ubuntu test-matrix leg.
+  gdb-e2e:
+    name: GDB E2E with Real gdb Client (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
       - name: GDB E2E with Real gdb Client (Ubuntu)
-        if: runner.os == 'Linux'
         timeout-minutes: 10
         shell: bash
         run: |
           sudo apt-get update && sudo apt-get install -y gdb
           zig build gdb-e2e-host --summary all
           bash tools/gdb-e2e/run.sh
-
-      - name: Build Production Release Binaries
-        run: zig build -Doptimize=ReleaseFast --summary all
 
   formal-verification:
     name: Formal Verification (Lean 4 & Z3 SMT)
