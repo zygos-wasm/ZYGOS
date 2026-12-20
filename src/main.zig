@@ -513,13 +513,19 @@ fn runWasmCommand(allocator: std.mem.Allocator, io: std.Io, args: []const []cons
         std.debug.print("[Migration] mode={s} connections={d} direction=out\n", .{ cli_migration.migrationModeName(), sent });
     }
     if (coverage_out) |cov_path| {
-        const disp = jit_disp orelse return error.JitUnavailable;
-        var report: std.Io.Writer.Allocating = .init(allocator);
-        defer report.deinit();
-        try disp.coverage_generator.exportReport(&report.writer, std.fs.path.basename(wp));
-        const cov_file = try std.Io.Dir.cwd().createFile(io, cov_path, .{});
-        defer cov_file.close(io);
-        try cov_file.writeStreamingAll(io, report.written());
-        if (trace_mode) std.debug.print("[Coverage] report written to {s}\n", .{cov_path});
+        // The coverage generator is a field of the native dispatcher
+        // only: without a native JIT the dispatcher is a stub without
+        // that field and no compiled code exists to instrument, so the
+        // request fails by name instead of writing an empty report.
+        if (comptime zygos.has_native_jit) {
+            const disp = jit_disp orelse return error.JitUnavailable;
+            var report: std.Io.Writer.Allocating = .init(allocator);
+            defer report.deinit();
+            try disp.coverage_generator.exportReport(&report.writer, std.fs.path.basename(wp));
+            const cov_file = try std.Io.Dir.cwd().createFile(io, cov_path, .{});
+            defer cov_file.close(io);
+            try cov_file.writeStreamingAll(io, report.written());
+            if (trace_mode) std.debug.print("[Coverage] report written to {s}\n", .{cov_path});
+        } else return error.JitUnavailable;
     }
 }
