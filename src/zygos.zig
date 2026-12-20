@@ -52,6 +52,7 @@ pub const metrics = if (!is_minimal_profile) struct {
 pub const prometheus = if (!is_minimal_profile) @import("metrics/prometheus.zig") else struct {};
 
 pub const wasi_nn_accel = if (has_native_jit) @import("jit/wasi_nn_accel.zig") else struct {};
+pub const wasi_nn_partition = if (has_native_jit) @import("jit/wasi_nn_partition.zig") else struct {};
 pub const webgpu = @import("wasi/webgpu.zig");
 pub const vulkan_compute = @import("wasi/vulkan_compute.zig");
 pub const dx12_cache = if (!is_minimal_profile) @import("wasi/dx12_cache.zig") else struct {};
