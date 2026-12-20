@@ -1,5 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const atomic64 = @import("../sync/atomic64.zig");
+const AtomicU64 = atomic64.AtomicU64;
 
 /// Hardware Inference Acceleration Target
 pub const ExecutionTarget = enum {
@@ -519,7 +521,7 @@ pub const MultidimensionalTensorOps = struct {
     /// Read by tests to prove the fused path ran; a call rejected by the
     /// shared buffer validation does not count, matching `gemm`, which
     /// also returns without writing in that case.
-    pub var fused_gemm_dispatches: std.atomic.Value(u64) = .init(0);
+    pub var fused_gemm_dispatches: AtomicU64 = .init(0);
 
     /// Fused GEMM + epilogue: out = act(A * B + bias) in a single pass.
     ///

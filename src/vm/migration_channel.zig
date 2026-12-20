@@ -92,7 +92,7 @@ pub const MigrationChannel = struct {
             const cmsg: *std.c.cmsghdr = @ptrCast(@alignCast(&control));
             cmsg.level = @intCast(std.posix.SOL.SOCKET);
             cmsg.type = 0x01; // SCM_RIGHTS
-            cmsg.len = cmsgLen(@sizeOf(std.posix.fd_t));
+            cmsg.len = @intCast(cmsgLen(@sizeOf(std.posix.fd_t))); // cmsghdr.len is usize in the glibc layout, socklen_t in the musl one
             const data_ptr: *std.posix.fd_t = @ptrFromInt(@intFromPtr(&control) + cmsgAlign(@sizeOf(std.c.cmsghdr)));
             data_ptr.* = attach;
         }

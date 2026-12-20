@@ -73,9 +73,24 @@ pub fn buildMigrationTrust(allocator: std.mem.Allocator, key: [32]u8) !live.Node
     return trust;
 }
 
-fn sleepMs(ms: i64) void {
-    var req = std.c.timespec{ .sec = @divTrunc(ms, 1000), .nsec = @rem(ms, 1000) * std.time.ns_per_ms };
-    _ = std.c.nanosleep(&req, null);
+fn sleepMs(ms: u32) void {
+    if (comptime builtin.os.tag == .windows) {
+        const kernel32 = struct {
+            pub extern "kernel32" fn Sleep(dwMilliseconds: u32) callconv(.winapi) void;
+        };
+        kernel32.Sleep(ms);
+    } else {
+        // std.c.timespec has no single portable shape: the field types
+        // follow the target (isize on 32-bit Linux; on Windows time_t is
+        // void in this std version, so the fields cannot hold a value at
+        // all). Convert through the destination field type instead of
+        // assuming i64, with the field names the target actually has.
+        const ts: std.c.timespec = if (comptime @hasField(std.c.timespec, "sec"))
+            .{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * std.time.ns_per_ms) }
+        else
+            .{ .tv_sec = @intCast(ms / 1000), .tv_nsec = @intCast((ms % 1000) * std.time.ns_per_ms) };
+        _ = std.c.nanosleep(&ts, null);
+    }
 }
 
 fn runSourceHandshake(
@@ -289,7 +304,20 @@ fn connectBlocking(socket: *async_net.AsyncSocket, ipv4: [4]u8, port: u16) !void
     defer socket.setBlocking(false) catch {};
     var addr = SockaddrIn{ .port = std.mem.nativeToBig(u16, port) };
     addr.addr = @bitCast(ipv4);
-    if (std.c.connect(socket.fd, @ptrCast(&addr), @sizeOf(SockaddrIn)) != 0) {
+    if (comptime builtin.os.tag == .windows) {
+        // Winsock's connect cannot be used under its own name here:
+        // std.c.connect materializes the undecorated C symbol in this
+        // unit, which absorbs every other declaration named `connect`,
+        // and on 32-bit Windows ws2_32 only exports the decorated
+        // stdcall form, so the link fails. WSAConnect has no C
+        // namesake; with no provider data or QoS it is a plain connect.
+        const winsock = struct {
+            extern "ws2_32" fn WSAConnect(s: usize, name: *const anyopaque, namelen: i32, caller_data: ?*anyopaque, callee_data: ?*anyopaque, sqos: ?*anyopaque, gqos: ?*anyopaque) callconv(.winapi) i32;
+        };
+        if (winsock.WSAConnect(@intFromPtr(socket.fd), @ptrCast(&addr), @sizeOf(SockaddrIn), null, null, null, null) != 0) {
+            return error.MigrationReconnectFailed;
+        }
+    } else if (std.c.connect(socket.fd, @ptrCast(&addr), @sizeOf(SockaddrIn)) != 0) {
         return error.MigrationReconnectFailed;
     }
     socket.state = .connected;
