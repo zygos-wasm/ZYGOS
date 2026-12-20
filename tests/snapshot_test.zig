@@ -28,6 +28,7 @@ test "Instant Dirty Page Snapshot Restoration <5 Microseconds" {
     };
     dummy_inst.mem_addrs[0] = 0;
     defer allocator.free(dummy_inst.mem_addrs);
+    store.active_instance = &dummy_inst;
 
     // Warm-up run for CPU cache and page table preparation
     mem_instance.data[10] = 0x55;
@@ -174,15 +175,15 @@ test "Incremental Dirty-Page Restoration Exclusivity & InstancePool Sub-5us Rese
     const baseline = try allocator.dupe(u8, mem.data);
     defer allocator.free(baseline);
 
-    const snap = try store.snapshot(allocator, inst);
+    const snap = try store.snapshot(allocator);
     defer snap.deinit();
 
-    var pool = try zygos.InstancePool.init(allocator, snap, 4);
+    var pool = try zygos.InstancePool.init(allocator, snap, null, null, 4);
     defer pool.deinit();
-    try pool.release(inst);
+    try pool.releaseInstance(inst);
 
     // 1. Acquire from pool, execute WASM writes on pages 0 and 2, and inject an untracked sentinel on clean page 4.
-    const acquired1 = try pool.acquire(&store);
+    const acquired1 = try pool.acquireInstance(&store);
     const res1 = try acquired1.invokeFunctionName(allocator, &store, "write", &.{});
     allocator.free(res1);
     try std.testing.expectEqual(@as(usize, 2), mem.dirtyPageCount());
@@ -200,18 +201,18 @@ test "Incremental Dirty-Page Restoration Exclusivity & InstancePool Sub-5us Rese
 
     // Restore sentinel before returning to pool and verify InstancePool.acquire incremental reset.
     mem.data[untracked_offset] = 0x33;
-    try pool.release(acquired1);
+    try pool.releaseInstance(acquired1);
 
-    const acquired2 = try pool.acquire(&store);
+    const acquired2 = try pool.acquireInstance(&store);
     const res2 = try acquired2.invokeFunctionName(allocator, &store, "write", &.{});
     allocator.free(res2);
     try std.testing.expectEqual(@as(u8, 0xAB), mem.data[0]);
-    try pool.release(acquired2);
+    try pool.releaseInstance(acquired2);
 
-    const acquired3 = try pool.acquire(&store);
+    const acquired3 = try pool.acquireInstance(&store);
     try std.testing.expectEqual(@as(u8, 0x33), mem.data[0]);
     try std.testing.expectEqual(@as(u8, 0x33), mem.data[131072]);
-    try pool.release(acquired3);
+    try pool.releaseInstance(acquired3);
 
     // 2. Measure real incremental restoration latency for a small 1-page working set.
     mem.data[64] = 0xEE;
@@ -277,7 +278,7 @@ test "Incremental CoW snapshot capture copies only dirty pages" {
     try std.testing.expect(mem.dirty_bitset.isDirty(0));
     try std.testing.expect(mem.dirty_bitset.isDirty(2));
 
-    const snap_full = try store.snapshot(allocator, inst);
+    const snap_full = try store.snapshot(allocator);
     defer snap_full.deinit();
     try std.testing.expectEqual(@as(usize, 8), snap_full.last_capture_copied_pages);
     try std.testing.expectEqual(@as(usize, 0), mem.dirtyPageCount());
@@ -292,7 +293,7 @@ test "Incremental CoW snapshot capture copies only dirty pages" {
     try std.testing.expectEqual(@as(usize, 1), snap_inc.last_capture_copied_pages);
     try std.testing.expectEqual(@as(usize, 0), mem.dirtyPageCount());
 
-    const snap_check = try store.snapshot(allocator, inst);
+    const snap_check = try store.snapshot(allocator);
     defer snap_check.deinit();
     try std.testing.expectEqual(@as(usize, 8), snap_check.last_capture_copied_pages);
 
@@ -326,6 +327,7 @@ test "Incremental CoW snapshot capture timing" {
     };
     dummy_inst.mem_addrs[0] = 0;
     defer allocator.free(dummy_inst.mem_addrs);
+    store.active_instance = &dummy_inst;
 
     @memset(mem_instance.data, 0x44);
 
@@ -343,10 +345,11 @@ test "Incremental CoW snapshot capture timing" {
     };
     dummy_inst2.mem_addrs[0] = 0;
     defer allocator.free(dummy_inst2.mem_addrs);
+    store2.active_instance = &dummy_inst2;
     @memset(mem2.data, 0x44);
     var min_case_ns: u64 = std.math.maxInt(u64);
     for (0..12) |i| {
-        const parent = try store2.snapshot(allocator, &dummy_inst2);
+        const parent = try store2.snapshot(allocator);
         defer parent.deinit();
         const off = 65536 * 5 + 7;
         mem2.data[off] = @intCast(0x70 + i);
@@ -366,7 +369,7 @@ test "Incremental CoW snapshot capture timing" {
     var min_full_ns: u64 = std.math.maxInt(u64);
     for (0..12) |i| {
         const full_start_ns = zygos.debug.telemetry.getNsTimestamp();
-        const parent = try store.snapshot(allocator, &dummy_inst);
+        const parent = try store.snapshot(allocator);
         min_full_ns = @min(min_full_ns, zygos.debug.telemetry.getNsTimestamp() - full_start_ns);
         defer parent.deinit();
         try std.testing.expectEqual(@as(usize, 256), parent.last_capture_copied_pages);
@@ -384,11 +387,11 @@ test "Incremental CoW snapshot capture timing" {
 
     // Large dirty set: 128 pages of 256, same fresh-parent setup. A dedicated
     // full parent is kept alive for the stale-parent check at the end.
-    const stale_parent = try store.snapshot(allocator, &dummy_inst);
+    const stale_parent = try store.snapshot(allocator);
     defer stale_parent.deinit();
     var min_large_ns: u64 = std.math.maxInt(u64);
     for (0..12) |i| {
-        const parent = try store.snapshot(allocator, &dummy_inst);
+        const parent = try store.snapshot(allocator);
         var page: usize = 0;
         while (page < 256) : (page += 2) {
             const offset = page * 65536 + 13;

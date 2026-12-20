@@ -373,8 +373,15 @@ pub const Store = struct {
         }
     }
 
-    pub fn snapshot(self: *Store, allocator: std.mem.Allocator, instance: *Instance) !*@import("../snapshot.zig").Snapshot {
-        return try @import("../snapshot.zig").Snapshot.create(allocator, self, instance);
+    /// Snapshots the store's current state: the active instance's
+    /// memory and globals when one is registered, an empty snapshot
+    /// when the store has not run anything yet. Callers that hold a
+    /// specific instance use Snapshot.create directly.
+    pub fn snapshot(self: *Store, allocator: std.mem.Allocator) !*@import("../snapshot.zig").Snapshot {
+        if (self.active_instance) |inst| {
+            return try @import("../snapshot.zig").Snapshot.create(allocator, self, inst);
+        }
+        return try @import("../snapshot.zig").Snapshot.createEmpty(allocator);
     }
 
     pub fn snapshotIncremental(self: *Store, allocator: std.mem.Allocator, instance: *Instance, parent: *const @import("../snapshot.zig").Snapshot) !*@import("../snapshot.zig").Snapshot {

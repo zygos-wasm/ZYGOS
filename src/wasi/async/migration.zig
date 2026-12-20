@@ -12,7 +12,13 @@ const tls_mod = @import("tls.zig");
 const TlsConnection = tls_mod.TlsConnection;
 const TLSSecretsState = tls_mod.TLSSecretsState;
 
-pub fn serializeMigration(self: *AsyncSocket, allocator: std.mem.Allocator, migration_key: ?[32]u8) ![]const u8 {
+/// Serializes socket state (buffers, TLS session secrets) for
+/// migration, always encrypted under `migration_key` with
+/// AES-256-GCM. The key is a required value, not an option: an
+/// earlier form of this function returned the state in plaintext
+/// when no key was given, which put live TLS secrets on the wire in
+/// the clear. There is no plaintext form anymore.
+pub fn serializeMigration(self: *AsyncSocket, allocator: std.mem.Allocator, migration_key: [32]u8) ![]const u8 {
     self.lock();
     defer self.unlock();
 
@@ -91,7 +97,8 @@ pub fn serializeMigration(self: *AsyncSocket, allocator: std.mem.Allocator, migr
         offset += 1;
     }
 
-    if (migration_key) |key| {
+    {
+        const key = migration_key;
         const Aes256Gcm = std.crypto.aead.aes_gcm.Aes256Gcm;
 
         // Allocate final encrypted buffer: 12 bytes nonce + 16 bytes tag + ciphertext
@@ -118,15 +125,13 @@ pub fn serializeMigration(self: *AsyncSocket, allocator: std.mem.Allocator, migr
         raw_buf_freed = true;
         return enc_buf;
     }
-
-    return raw_buf;
 }
 
 pub fn deserializeMigration(
     allocator: std.mem.Allocator,
     raw_data: []const u8,
     override_fd: ?std.posix.socket_t,
-    migration_key: ?[32]u8,
+    migration_key: [32]u8,
 ) !*AsyncSocket {
     const Aes256Gcm = std.crypto.aead.aes_gcm.Aes256Gcm;
 
@@ -136,7 +141,8 @@ pub fn deserializeMigration(
         allocator.free(dh);
     };
 
-    const data = if (migration_key) |key| blk: {
+    const data = blk: {
+        const key = migration_key;
         if (raw_data.len < Aes256Gcm.nonce_length + Aes256Gcm.tag_length) return error.MalformedMigrationData;
 
         const nonce = raw_data[0..Aes256Gcm.nonce_length];
@@ -160,7 +166,7 @@ pub fn deserializeMigration(
 
         data_holder = plaintext;
         break :blk plaintext;
-    } else raw_data;
+    };
 
     var offset: usize = 0;
 

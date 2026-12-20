@@ -2,6 +2,7 @@ const std = @import("std");
 const vm = @import("../vm.zig");
 const types = @import("../types.zig");
 const Snapshot = @import("snapshot.zig").Snapshot;
+const FullStateCheckpoint = @import("full_state_checkpoint.zig").FullStateCheckpoint;
 const WASM_PAGE_SIZE: usize = @import("dirty_pages.zig").WASM_PAGE_SIZE;
 pub const live_migration = @import("live_migration.zig");
 pub const migration_session = @import("migration_session.zig");
@@ -83,86 +84,47 @@ pub const MigrationManager = struct {
         self.trusted_keystore = ks;
     }
 
-    /// Serializes full instance state (PC, stack, locals) and signs via Ed25519.
-    pub fn freezeAndSign(self: *MigrationManager, store: *vm.Store, instance: *vm.Instance, secret_key: [64]u8) !MigrationPackage {
-        var buffer: std.ArrayList(u8) = .empty;
-        defer buffer.deinit(self.allocator);
-
-        // 1. Linear memory snapshot (CoW)
-        const snap = try store.snapshot(self.allocator, instance);
-        defer snap.deinit();
-
-        // 2. Serialize snapshot globals count
-        var count_buf: [4]u8 = undefined;
-        std.mem.writeInt(u32, &count_buf, @intCast(snap.globals.len), .little);
-        try buffer.appendSlice(self.allocator, &count_buf);
-
-        for (snap.globals) |g| {
-            const tag = @backingInt(g);
-            try buffer.append(self.allocator, tag);
-            switch (g) {
-                .v128 => |v| {
-                    var val_buf: [16]u8 = undefined;
-                    std.mem.writeInt(u128, &val_buf, v, .little);
-                    try buffer.appendSlice(self.allocator, &val_buf);
-                },
-                else => {
-                    const val_bits: u64 = switch (g) {
-                        .i32 => |v| @as(u64, @bitCast(@as(i64, v))),
-                        .i64 => |v| @bitCast(v),
-                        .f32 => |v| @as(u64, @as(u32, @bitCast(v))),
-                        .f64 => |v| @bitCast(v),
-                        .funcref => |v| if (v) |x| x else 0,
-                        .externref => |v| if (v) |x| x else 0,
-                        .anyref => |v| if (v != null) return error.UnsupportedGcReferenceMigration else 0,
-                        .eqref => |v| if (v != null) return error.UnsupportedGcReferenceMigration else 0,
-                        .i31ref => |v| v,
-                        .structref => |v| if (v != null) return error.UnsupportedGcReferenceMigration else 0,
-                        .arrayref => |v| if (v != null) return error.UnsupportedGcReferenceMigration else 0,
-                        .contref => |v| if (v != null) return error.UnsupportedGcReferenceMigration else 0,
-                        .v128 => unreachable,
-                    };
-                    var val_buf: [8]u8 = undefined;
-                    std.mem.writeInt(u64, &val_buf, val_bits, .little);
-                    try buffer.appendSlice(self.allocator, &val_buf);
-                },
+    /// Refuses to freeze state the single record format cannot carry
+    /// exactly. The format stores reference values by index or as
+    /// null, so a non-null heap reference in a global, on the
+    /// suspended interpreter's stack, or in a suspended frame's locals
+    /// would be silently written as null; freezing refuses by name
+    /// instead, preserving the contract this manager has always kept:
+    /// migrate exactly, or refuse.
+    fn refuseNonNullHeapRefs(store: *vm.Store, instance: *vm.Instance) !void {
+        for (instance.global_addrs) |addr| {
+            if (addr >= store.globals.items.len) return error.MigrationMismatch;
+            if (FullStateCheckpoint.containsNonNullHeapRef(store.globals.items[addr].value)) {
+                return error.UnsupportedGcReferenceMigration;
             }
         }
-
-        // 3. Serialize suspended PC
-        var pc_buf: [8]u8 = undefined;
         if (store.suspended_interpreter) |interp| {
-            std.mem.writeInt(u64, &pc_buf, interp.suspended_pc, .little);
-        } else {
-            std.mem.writeInt(u64, &pc_buf, 0, .little);
-        }
-        try buffer.appendSlice(self.allocator, &pc_buf);
-
-        // 4. Serialize primary linear memory if attached (LZ4 block compressed)
-        var mem_len_buf: [4]u8 = undefined;
-        if (instance.mem_addrs.len > 0 and instance.mem_addrs[0] < store.mems.items.len) {
-            const mem_bytes = store.mems.items[instance.mem_addrs[0]].data;
-            const mem_len = std.math.cast(u32, mem_bytes.len) orelse return error.MigrationMismatch;
-            std.mem.writeInt(u32, &mem_len_buf, mem_len, .little);
-            try buffer.appendSlice(self.allocator, &mem_len_buf);
-            if (mem_len > 0) {
-                const compressed = try @import("../live_migration.zig").Lz4Block.compress(self.allocator, mem_bytes);
-                defer self.allocator.free(compressed);
-                const comp_len = std.math.cast(u32, compressed.len) orelse return error.MigrationMismatch;
-                var comp_len_buf: [4]u8 = undefined;
-                std.mem.writeInt(u32, &comp_len_buf, comp_len, .little);
-                try buffer.appendSlice(self.allocator, &comp_len_buf);
-                try buffer.appendSlice(self.allocator, compressed);
+            for (interp.stack.values.items) |v| {
+                if (FullStateCheckpoint.containsNonNullHeapRef(v)) {
+                    return error.UnsupportedGcReferenceMigration;
+                }
             }
-        } else {
-            std.mem.writeInt(u32, &mem_len_buf, 0, .little);
-            try buffer.appendSlice(self.allocator, &mem_len_buf);
+            for (interp.frame_stack.frames.items) |frame| {
+                for (frame.locals) |v| {
+                    if (FullStateCheckpoint.containsNonNullHeapRef(v)) {
+                        return error.UnsupportedGcReferenceMigration;
+                    }
+                }
+            }
         }
+    }
 
-        const state_data = try self.allocator.dupe(u8, buffer.items);
+    /// Serializes full instance state as a migration-state record of
+    /// the single state format (FullStateCheckpoint) and signs the
+    /// record bytes via Ed25519. The record carries memories, globals,
+    /// tables, fuel/epoch and the suspended interpreter wholesale; the
+    /// manager adds no serialization of its own.
+    pub fn freezeAndSign(self: *MigrationManager, store: *vm.Store, instance: *vm.Instance, secret_key: [64]u8) !MigrationPackage {
+        try refuseNonNullHeapRefs(store, instance);
+
+        const state_data = try FullStateCheckpoint.captureMigrationState(self.allocator, store, instance, null);
         errdefer self.allocator.free(state_data);
 
-        // 4. Sign via Ed25519
         const pair = try std.crypto.sign.Ed25519.KeyPair.fromSecretKey(.{ .bytes = secret_key });
         const sig = try pair.sign(state_data, null);
 
@@ -173,7 +135,11 @@ pub const MigrationManager = struct {
         };
     }
 
-    /// Verifies signature and restores state in a new Store.
+    /// Verifies the package (trusted signer, Ed25519 signature) and
+    /// restores its state record into the target store and instance.
+    /// The record itself is verified again on the way in: kind must be
+    /// migration_state and the format's BLAKE3 trailer must match, so
+    /// a tampered record fails even under a valid signature.
     pub fn verifyAndRestore(self: *MigrationManager, pkg: MigrationPackage, store: *vm.Store, instance: *vm.Instance) !void {
         // 1. Verify key against TrustedKeyStore
         if (self.trusted_keystore) |ks| {
@@ -189,79 +155,8 @@ pub const MigrationManager = struct {
         const sig = std.crypto.sign.Ed25519.Signature.fromBytes(pkg.signature);
         try sig.verify(pkg.state_data, pub_key);
 
-        var cursor: usize = 0;
-        if (cursor + 4 > pkg.state_data.len) return error.MigrationMismatch;
-        const num_globals = std.mem.readInt(u32, pkg.state_data[cursor..][0..4], .little);
-        cursor += 4;
-
-        if (num_globals != instance.global_addrs.len) return error.MigrationMismatch;
-
-        for (instance.global_addrs) |addr| {
-            if (addr >= store.globals.items.len) return error.MigrationMismatch;
-            if (cursor + 1 > pkg.state_data.len) return error.MigrationMismatch;
-            const tag_val = pkg.state_data[cursor];
-            cursor += 1;
-            const tag = std.enums.fromInt(std.meta.Tag(types.Value), tag_val) orelse return error.MigrationMismatch;
-            if (tag == .v128) {
-                if (cursor + 16 > pkg.state_data.len) return error.MigrationMismatch;
-                const v_val = std.mem.readInt(u128, pkg.state_data[cursor..][0..16], .little);
-                cursor += 16;
-                store.globals.items[addr].value = .{ .v128 = v_val };
-            } else {
-                if (cursor + 8 > pkg.state_data.len) return error.MigrationMismatch;
-                const val_bits = std.mem.readInt(u64, pkg.state_data[cursor..][0..8], .little);
-                cursor += 8;
-
-                store.globals.items[addr].value = switch (tag) {
-                    .i32 => .{ .i32 = @truncate(@as(i64, @bitCast(val_bits))) },
-                    .i64 => .{ .i64 = @bitCast(val_bits) },
-                    .f32 => .{ .f32 = @bitCast(@as(u32, @truncate(val_bits))) },
-                    .f64 => .{ .f64 = @bitCast(val_bits) },
-                    .v128 => unreachable,
-                    .funcref => .{ .funcref = if (val_bits == 0) null else @as(u32, @truncate(val_bits)) },
-                    .externref => .{ .externref = if (val_bits == 0) null else @as(u32, @truncate(val_bits)) },
-                    .anyref => if (val_bits == 0) .{ .anyref = null } else return error.UnsupportedGcReferenceMigration,
-                    .eqref => if (val_bits == 0) .{ .eqref = null } else return error.UnsupportedGcReferenceMigration,
-                    .i31ref => .{ .i31ref = @as(u31, @truncate(val_bits)) },
-                    .structref => if (val_bits == 0) .{ .structref = null } else return error.UnsupportedGcReferenceMigration,
-                    .arrayref => if (val_bits == 0) .{ .arrayref = null } else return error.UnsupportedGcReferenceMigration,
-                    .contref => if (val_bits == 0) .{ .contref = null } else return error.UnsupportedGcReferenceMigration,
-                };
-            }
-        }
-
-        if (cursor + 8 > pkg.state_data.len) return error.MigrationMismatch;
-        const pc_u64 = std.mem.readInt(u64, pkg.state_data[cursor..][0..8], .little);
-        cursor += 8;
-        if (store.suspended_interpreter) |interp| {
-            interp.suspended_pc = std.math.cast(usize, pc_u64) orelse return error.MigrationMismatch;
-        }
-
-        if (cursor + 4 > pkg.state_data.len) return error.MigrationMismatch;
-        const mem_len = std.mem.readInt(u32, pkg.state_data[cursor..][0..4], .little);
-        cursor += 4;
-        if (mem_len > 0) {
-            if (cursor + 4 > pkg.state_data.len) return error.MigrationMismatch;
-            const comp_len = std.mem.readInt(u32, pkg.state_data[cursor..][0..4], .little);
-            cursor += 4;
-            const end_cursor = std.math.add(usize, cursor, comp_len) catch return error.MigrationMismatch;
-            if (end_cursor > pkg.state_data.len) return error.MigrationMismatch;
-
-            if (instance.mem_addrs.len == 0 or instance.mem_addrs[0] >= store.mems.items.len) {
-                return error.MigrationMismatch;
-            }
-            const target_mem = &store.mems.items[instance.mem_addrs[0]];
-            if (target_mem.data.len < mem_len) return error.MigrationMismatch;
-
-            const decompressed = @import("../live_migration.zig").Lz4Block.decompress(
-                self.allocator,
-                pkg.state_data[cursor..end_cursor],
-                mem_len,
-            ) catch return error.MigrationMismatch;
-            defer self.allocator.free(decompressed);
-            @memcpy(target_mem.data[0..mem_len], decompressed);
-            target_mem.markMemoryWrite(0, mem_len);
-        }
+        // 3. Restore the single-format record.
+        try FullStateCheckpoint.restoreMigrationState(self.allocator, pkg.state_data, store, instance, null);
     }
 
     /// Live producer of an incremental migration delta between two real

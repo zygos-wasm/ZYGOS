@@ -79,7 +79,7 @@ test "Snapshot delta producer carries exactly the pages written between two capt
     try std.testing.expectEqual(@as(usize, 2), mem.dirtyPageCount());
 
     // S1: full parent capture; closes the dirty epoch.
-    const parent = try store.snapshot(allocator, inst);
+    const parent = try store.snapshot(allocator);
     defer parent.deinit();
     try std.testing.expectEqual(@as(usize, 0), mem.dirtyPageCount());
     const parent_image = snapshotImage(parent, mem.data.len);

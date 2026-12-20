@@ -432,6 +432,12 @@ pub fn instantiate(
         tel.logInstanceCreate(instance.id, "anonymous-module");
     }
 
+    // The store's active instance is the one it most recently
+    // instantiated. Execution paths save and restore the field around
+    // calls, so this is the value a between-executions reader (a
+    // snapshot, a checkpoint) observes; before this, nothing set it
+    // outside a call and such readers always saw no instance.
+    store.active_instance = instance;
     store.updateTelemetryHeap();
     store.updateTelemetryLinearMem();
     if (comptime !@import("build_options").wasm_freestanding_minimal) {

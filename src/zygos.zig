@@ -113,6 +113,7 @@ pub const preview2 = if (has_native_jit) @import("wasi/preview2.zig") else struc
 pub const telemetry = @import("debug/telemetry.zig");
 pub const data_race_detector = @import("debug/data_race_detector.zig");
 pub const async_net = if (has_native_jit) @import("wasi/async.zig") else struct {};
+pub const cli_migration = if (has_native_jit) @import("cli_migration.zig") else struct {};
 pub const canonical_abi = @import("wasi/canonical_abi.zig");
 pub const oci = if (has_native_jit) @import("oci/shim.zig") else struct {
     pub const OciManager = struct {

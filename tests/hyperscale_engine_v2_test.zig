@@ -200,10 +200,10 @@ test "Hyperscale InstancePool 100,000 Concurrent Instances Scalability" {
     const base_mem = &store.mems.items[baseline_inst.mem_addrs[0]];
     std.mem.writeInt(i32, base_mem.data[0..4], 100, .little);
 
-    const snap = try store.snapshot(allocator, baseline_inst);
+    const snap = try store.snapshot(allocator);
     defer snap.deinit();
 
-    var pool = try zygos.vm.snapshot.InstancePool.init(allocator, snap, 100_000);
+    var pool = try zygos.vm.snapshot.InstancePool.init(allocator, snap, null, null, 100_000);
     defer pool.deinit();
 
     try std.testing.expectEqual(@as(usize, 100_000), pool.totalSlotCount());
@@ -255,12 +255,12 @@ test "Hyperscale InstancePool 100,000 Concurrent Instances Scalability" {
 
     // Bind instantiated WASM execution instance into the pool and verify CoW execution cycles
     const pooled = try zygos.instantiate(allocator, &store, &mod, &linker);
-    try pool.release(pooled);
+    try pool.releaseInstance(pooled);
     try std.testing.expectEqual(@as(usize, 1), pool.available.items.len);
 
     const cycles: usize = 1_000;
     for (0..cycles) |_| {
-        const inst = try pool.acquire(&store);
+        const inst = try pool.acquireInstance(&store);
         const mem = &store.mems.items[inst.mem_addrs[0]];
 
         // Verify clean CoW snapshot state before execution
@@ -273,7 +273,7 @@ test "Hyperscale InstancePool 100,000 Concurrent Instances Scalability" {
         try std.testing.expectEqual(@as(i32, 101), std.mem.readInt(i32, mem.data[0..4], .little));
         try std.testing.expectEqual(@as(i32, 11), store.globals.items[inst.global_addrs[0]].value.i32);
 
-        try pool.release(inst);
+        try pool.releaseInstance(inst);
     }
     try std.testing.expectEqual(@as(usize, 1), pool.available.items.len);
 

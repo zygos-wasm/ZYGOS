@@ -223,7 +223,7 @@ pub const AsyncSocket = struct {
         return sock_ops.getSocketOption(self, level, optname, optval);
     }
 
-    pub fn serializeMigration(self: *AsyncSocket, allocator: std.mem.Allocator, migration_key: ?[32]u8) ![]const u8 {
+    pub fn serializeMigration(self: *AsyncSocket, allocator: std.mem.Allocator, migration_key: [32]u8) ![]const u8 {
         return migration.serializeMigration(self, allocator, migration_key);
     }
 
@@ -231,8 +231,34 @@ pub const AsyncSocket = struct {
         allocator: std.mem.Allocator,
         data: []const u8,
         override_fd: ?std.posix.socket_t,
-        migration_key: ?[32]u8,
+        migration_key: [32]u8,
     ) !*AsyncSocket {
         return migration.deserializeMigration(allocator, data, override_fd, migration_key);
+    }
+
+    /// Wraps an already-connected OS descriptor in a new AsyncSocket
+    /// that owns it. Used to give a connection rebuilt by a live
+    /// migration (or adopted from another process) back to the socket
+    /// layer without opening a new connection.
+    pub fn wrapConnectedFd(allocator: std.mem.Allocator, fd: std.posix.socket_t, sock_type: SocketType) !*AsyncSocket {
+        if (comptime is_unsupported) return error.Unsupported;
+        const self = try allocator.create(AsyncSocket);
+        errdefer allocator.destroy(self);
+        const read_buf = try allocator.alloc(u8, 4096);
+        errdefer allocator.free(read_buf);
+        const write_buf = try allocator.alloc(u8, 4096);
+        errdefer allocator.free(write_buf);
+        self.* = .{
+            .allocator = allocator,
+            .fd = fd,
+            .state = .connected,
+            .sock_type = sock_type,
+            .read_buf = read_buf,
+            .write_buf = write_buf,
+            .overlapped = undefined,
+            .tls_conn = null,
+        };
+        try self.setNonBlocking();
+        return self;
     }
 };

@@ -35,6 +35,22 @@ pub const MigrationChannel = struct {
         };
     }
 
+    /// Connects to a listening channel at a filesystem path (see
+    /// MigrationListener). This is the rendezvous between two
+    /// independent processes: the destination listens, the source
+    /// connects. A missing listener is error.MigrationChannelFailed.
+    pub fn connectTo(path: []const u8) !MigrationChannel {
+        if (builtin.os.tag != .linux) return error.MigrationChannelUnsupportedPlatform;
+        const addr = try unixAddress(path);
+        const fd = std.c.socket(@intCast(std.posix.AF.UNIX), @intCast(std.posix.SOCK.SEQPACKET), 0);
+        if (fd < 0) return error.MigrationChannelFailed;
+        errdefer closeFd(fd);
+        if (std.c.connect(fd, @ptrCast(&addr), @sizeOf(SockaddrUn)) != 0) {
+            return error.MigrationChannelFailed;
+        }
+        return .{ .fd = fd };
+    }
+
     pub fn deinit(self: *MigrationChannel) void {
         self.closePending();
         closeFd(self.fd);
@@ -122,6 +138,67 @@ fn closeFd(fd: std.posix.fd_t) void {
     _ = std.c.close(fd);
 }
 
+fn unlinkQuiet(path: []const u8) void {
+    var buf: [108]u8 = undefined;
+    if (path.len >= buf.len) return;
+    @memcpy(buf[0..path.len], path);
+    buf[path.len] = 0;
+    _ = std.c.unlink(@as([*:0]const u8, @ptrCast(&buf)));
+}
+
+const SockaddrUn = extern struct {
+    family: u16 = 1, // AF_UNIX
+    path: [108]u8 = @splat(0),
+};
+
+fn unixAddress(path: []const u8) !SockaddrUn {
+    if (path.len == 0 or path.len >= 108) return error.MigrationChannelPathTooLong;
+    var addr = SockaddrUn{};
+    @memcpy(addr.path[0..path.len], path);
+    return addr;
+}
+
+/// Listening side of a path rendezvous: binds a SEQPACKET socket at
+/// `path` (removing a stale socket file first) and accepts one
+/// channel from it. The path is the rendezvous name the two processes
+/// agree on; it carries no authentication of its own — the migration
+/// session handshake over the accepted channel is what authenticates
+/// the peer.
+pub const MigrationListener = struct {
+    fd: std.posix.fd_t,
+    path_buf: [108]u8 = @splat(0),
+    path_len: usize = 0,
+
+    pub fn listenAt(path: []const u8) !MigrationListener {
+        if (builtin.os.tag != .linux) return error.MigrationChannelUnsupportedPlatform;
+        const addr = try unixAddress(path);
+        unlinkQuiet(path);
+        const fd = std.c.socket(@intCast(std.posix.AF.UNIX), @intCast(std.posix.SOCK.SEQPACKET), 0);
+        if (fd < 0) return error.MigrationChannelFailed;
+        errdefer closeFd(fd);
+        if (std.c.bind(fd, @ptrCast(&addr), @sizeOf(SockaddrUn)) != 0) {
+            return error.MigrationChannelFailed;
+        }
+        errdefer unlinkQuiet(path);
+        if (std.c.listen(fd, 1) != 0) return error.MigrationChannelFailed;
+        var self = MigrationListener{ .fd = fd };
+        @memcpy(self.path_buf[0..path.len], path);
+        self.path_len = path.len;
+        return self;
+    }
+
+    pub fn accept(self: *MigrationListener) !MigrationChannel {
+        const fd = std.c.accept(self.fd, null, null);
+        if (fd < 0) return error.MigrationChannelFailed;
+        return .{ .fd = fd };
+    }
+
+    pub fn deinit(self: *MigrationListener) void {
+        closeFd(self.fd);
+        unlinkQuiet(self.path_buf[0..self.path_len]);
+    }
+};
+
 const MSG_NOSIGNAL_FLAG: i32 = 0x4000;
 const MSG_TRUNC_FLAG: u32 = 0x20;
 const MSG_CTRUNC_FLAG: u32 = 0x8;
@@ -195,4 +272,41 @@ pub fn migrateConnectionIn(
     const live_fd = try repair.restoreConnection(&state);
     session.expected_rx_seq = opened.header.seq + 1;
     return live_fd;
+}
+
+/// Announces how many connection handoffs follow on this channel, as
+/// a fast-handoff packet whose delta payload is the count (u64,
+/// little-endian). The packet is authenticated by the session like
+/// every other packet on the channel; it carries no descriptor.
+pub fn sendConnectionCount(
+    session: *session_mod.MigrationChannelSession,
+    channel: *MigrationChannel,
+    count: u32,
+) !void {
+    var delta: [8]u8 = undefined;
+    std.mem.writeInt(u64, &delta, count, .little);
+    var packet_buf: [512]u8 = undefined;
+    const packet = try session.sealFastHandoffInto(&packet_buf, &delta, .{});
+    try channel.sendPacket(packet, null);
+}
+
+/// Receives and verifies a connection-count packet. The packet is
+/// committed (its sequence consumed) only after verification, the
+/// same discipline as a connection handoff; a descriptor attached to
+/// it is a protocol violation and is never adopted.
+pub fn receiveConnectionCount(
+    session: *session_mod.MigrationChannelSession,
+    channel: *MigrationChannel,
+) !u32 {
+    var packet_buf: [512]u8 = undefined;
+    const packet = try channel.receivePacket(&packet_buf);
+    if (channel.pendingFd() != null) {
+        channel.closePending();
+        return error.UnexpectedMigrationDescriptor;
+    }
+    const opened = try session.openFastHandoff(packet);
+    if (opened.delta.len != 8) return error.MigrationCountMalformed;
+    const count = std.mem.readInt(u64, opened.delta[0..8], .little);
+    session.expected_rx_seq = opened.header.seq + 1;
+    return std.math.cast(u32, count) orelse error.MigrationCountMalformed;
 }

@@ -2,10 +2,27 @@ const std = @import("std");
 const vm = @import("../vm.zig");
 const types = @import("../types.zig");
 
-/// Deterministic Full-State VM Checkpoint (Version + Linear Memory + Globals + Tables + Call Frames + BLAKE3).
+/// The single versioned state record of the runtime: one magic, one
+/// format version, one BLAKE3 integrity trailer, and a record kind that
+/// says what the body carries. Checkpoints, snapshot images and
+/// migration state are all records of this format; there is no second
+/// state serialization anywhere in the tree.
+///
+/// Layout: MAGIC (8) | FORMAT_VERSION u32 | kind u32 | body | BLAKE3 (32).
+/// The checkpoint and migration-state bodies are identical (full store
+/// state for one instance); the snapshot body carries a memory image
+/// plus globals. Version 2 introduced the kind field; version 1 records
+/// are refused by name.
 pub const FullStateCheckpoint = struct {
     pub const MAGIC: [8]u8 = "ZYGOSCKP".*;
-    pub const FORMAT_VERSION: u32 = 1;
+    pub const FORMAT_VERSION: u32 = 2;
+
+    pub const RecordKind = enum(u32) {
+        checkpoint = 0,
+        snapshot = 1,
+        migration_state = 2,
+    };
+
     const Blake3 = std.crypto.hash.Blake3;
 
     pub fn verifyIntegrity(bytes: []const u8) ![32]u8 {
@@ -15,6 +32,25 @@ pub const FullStateCheckpoint = struct {
         Blake3.hash(bytes[0 .. bytes.len - 32], &actual, .{});
         if (!std.mem.eql(u8, &actual, bytes[bytes.len - 32 ..][0..32])) return error.CheckpointIntegrityMismatch;
         return actual;
+    }
+
+    /// Reads the kind of a record without verifying its integrity.
+    pub fn recordKind(bytes: []const u8) !RecordKind {
+        if (bytes.len < 48 or !std.mem.eql(u8, bytes[0..8], &MAGIC)) return error.InvalidCheckpointFormat;
+        return std.enums.fromInt(RecordKind, std.mem.readInt(u32, bytes[12..16], .little)) orelse
+            return error.InvalidCheckpointFormat;
+    }
+
+    /// True when a value is a non-null heap reference (anyref, eqref,
+    /// structref, arrayref, contref). The record format stores reference
+    /// values by index or not at all: a non-null heap reference has no
+    /// representation and must be refused by the producer instead of
+    /// being silently written as null.
+    pub fn containsNonNullHeapRef(val: types.Value) bool {
+        return switch (val) {
+            .anyref, .eqref, .structref, .arrayref, .contref => |p| p != null,
+            else => false,
+        };
     }
 
     fn normalizeFuncAddr(inst: *const vm.Instance, func_addr: u32) u32 {
@@ -72,7 +108,72 @@ pub const FullStateCheckpoint = struct {
         };
     }
 
+    /// Writes a value without an instance to resolve against: funcref
+    /// payloads are the raw function addresses. Used by the snapshot
+    /// record, whose globals are plain values with no owning instance.
+    fn writeValueRaw(w: *std.Io.Writer, val: types.Value) !void {
+        const tag: u8 = switch (val) {
+            .i32 => 0,
+            .i64 => 1,
+            .f32 => 2,
+            .f64 => 3,
+            .v128 => 4,
+            .funcref => 5,
+            .externref => 6,
+            .i31ref => 7,
+            else => 8,
+        };
+        try w.writeByte(tag);
+        switch (val) {
+            .i32 => |v| try w.writeInt(i32, v, .little),
+            .i64 => |v| try w.writeInt(i64, v, .little),
+            .f32 => |v| try w.writeInt(u32, @bitCast(v), .little),
+            .f64 => |v| try w.writeInt(u64, @bitCast(v), .little),
+            .v128 => |v| try w.writeInt(u128, v, .little),
+            .funcref => |a| try w.writeInt(u32, a orelse std.math.maxInt(u32), .little),
+            .externref => |idx| try w.writeInt(u32, idx orelse std.math.maxInt(u32), .little),
+            .i31ref => |v| try w.writeInt(u32, v, .little),
+            else => try w.writeInt(u32, 0, .little),
+        }
+    }
+
+    fn readValueRaw(r: *std.Io.Reader) !types.Value {
+        return switch (try r.takeByte()) {
+            0 => .{ .i32 = try r.takeInt(i32, .little) },
+            1 => .{ .i64 = try r.takeInt(i64, .little) },
+            2 => .{ .f32 = @bitCast(try r.takeInt(u32, .little)) },
+            3 => .{ .f64 = @bitCast(try r.takeInt(u64, .little)) },
+            4 => .{ .v128 = try r.takeInt(u128, .little) },
+            5 => blk: {
+                const idx = try r.takeInt(u32, .little);
+                break :blk .{ .funcref = if (idx == std.math.maxInt(u32)) null else idx };
+            },
+            6 => blk: {
+                const idx = try r.takeInt(u32, .little);
+                break :blk .{ .externref = if (idx == std.math.maxInt(u32)) null else idx };
+            },
+            7 => .{ .i31ref = @truncate(try r.takeInt(u32, .little)) },
+            8 => blk: {
+                _ = try r.takeInt(u32, .little);
+                break :blk .{ .anyref = null };
+            },
+            else => error.InvalidCheckpointFormat,
+        };
+    }
+
     pub fn capture(allocator: std.mem.Allocator, store: *const vm.Store, inst: *const vm.Instance, opt_interp: ?*const vm.Interpreter) ![]u8 {
+        return captureRecord(allocator, store, inst, opt_interp, .checkpoint);
+    }
+
+    /// Captures the same full state as `capture`, tagged as a migration
+    /// record. This is the only state payload a migration package
+    /// carries; `MigrationManager` signs it and `restoreMigrationState`
+    /// is the only way back.
+    pub fn captureMigrationState(allocator: std.mem.Allocator, store: *const vm.Store, inst: *const vm.Instance, opt_interp: ?*const vm.Interpreter) ![]u8 {
+        return captureRecord(allocator, store, inst, opt_interp, .migration_state);
+    }
+
+    fn captureRecord(allocator: std.mem.Allocator, store: *const vm.Store, inst: *const vm.Instance, opt_interp: ?*const vm.Interpreter, kind: RecordKind) ![]u8 {
         const interp = opt_interp orelse store.suspended_interpreter;
         var aw: std.Io.Writer.Allocating = .init(allocator);
         errdefer aw.deinit();
@@ -80,7 +181,7 @@ pub const FullStateCheckpoint = struct {
 
         try w.writeAll(&MAGIC);
         try w.writeInt(u32, FORMAT_VERSION, .little);
-        try w.writeInt(u32, @intFromBool(interp != null), .little);
+        try w.writeInt(u32, @backingInt(kind), .little);
 
         try w.writeInt(u32, @intCast(inst.mem_addrs.len), .little);
         for (inst.mem_addrs) |m_addr| {
@@ -151,7 +252,20 @@ pub const FullStateCheckpoint = struct {
     }
 
     pub fn restore(allocator: std.mem.Allocator, bytes: []const u8, store: *vm.Store, inst: *vm.Instance, opt_interp: ?*vm.Interpreter) !void {
+        return restoreRecord(allocator, bytes, store, inst, opt_interp, .checkpoint);
+    }
+
+    /// Restores a record captured by `captureMigrationState`. A record
+    /// of any other kind is refused: the kinds share a body layout but
+    /// not a purpose, and accepting one in place of the other would let
+    /// a checkpoint file pose as a migration package.
+    pub fn restoreMigrationState(allocator: std.mem.Allocator, bytes: []const u8, store: *vm.Store, inst: *vm.Instance, opt_interp: ?*vm.Interpreter) !void {
+        return restoreRecord(allocator, bytes, store, inst, opt_interp, .migration_state);
+    }
+
+    fn restoreRecord(allocator: std.mem.Allocator, bytes: []const u8, store: *vm.Store, inst: *vm.Instance, opt_interp: ?*vm.Interpreter, expected_kind: RecordKind) !void {
         _ = try verifyIntegrity(bytes);
+        if ((try recordKind(bytes)) != expected_kind) return error.CheckpointKindMismatch;
         var r = std.Io.Reader.fixed(bytes[16 .. bytes.len - 32]);
 
         if ((try r.takeInt(u32, .little)) != inst.mem_addrs.len) return error.CheckpointLayoutMismatch;
@@ -256,5 +370,64 @@ pub const FullStateCheckpoint = struct {
                 try ip.control_frames.appendSlice(ip.allocator, r_cfs.items);
             }
         }
+    }
+
+    /// The payload of a snapshot record: one memory image and the
+    /// snapshot's global values. Owned by the caller.
+    pub const SnapshotImage = struct {
+        memory: []u8,
+        globals: []types.Value,
+
+        pub fn deinit(self: *SnapshotImage, allocator: std.mem.Allocator) void {
+            allocator.free(self.memory);
+            allocator.free(self.globals);
+        }
+    };
+
+    /// Serializes a snapshot memory image and its globals as a snapshot
+    /// record. A global holding a non-null heap reference has no
+    /// representation in the format and is refused by name instead of
+    /// being silently written as null.
+    pub fn captureSnapshotImage(allocator: std.mem.Allocator, memory_image: []const u8, globals: []const types.Value) ![]u8 {
+        for (globals) |g| {
+            if (containsNonNullHeapRef(g)) return error.UnserializableHeapReference;
+        }
+        var aw: std.Io.Writer.Allocating = .init(allocator);
+        errdefer aw.deinit();
+        const w = &aw.writer;
+
+        try w.writeAll(&MAGIC);
+        try w.writeInt(u32, FORMAT_VERSION, .little);
+        try w.writeInt(u32, @backingInt(RecordKind.snapshot), .little);
+        try w.writeInt(u64, @intCast(memory_image.len), .little);
+        try w.writeAll(memory_image);
+        try w.writeInt(u32, @intCast(globals.len), .little);
+        for (globals) |g| try writeValueRaw(w, g);
+
+        var digest: [32]u8 = undefined;
+        Blake3.hash(aw.written(), &digest, .{});
+        try w.writeAll(&digest);
+        return try aw.toOwnedSlice();
+    }
+
+    /// Parses a snapshot record back into its memory image and globals.
+    /// Integrity is verified before anything is allocated from the
+    /// record's claims, and the record must be of snapshot kind.
+    pub fn parseSnapshotImage(allocator: std.mem.Allocator, bytes: []const u8) !SnapshotImage {
+        _ = try verifyIntegrity(bytes);
+        if ((try recordKind(bytes)) != .snapshot) return error.CheckpointKindMismatch;
+        var r = std.Io.Reader.fixed(bytes[16 .. bytes.len - 32]);
+
+        const mem_len: usize = @intCast(try r.takeInt(u64, .little));
+        if (mem_len > r.end - r.seek) return error.InvalidCheckpointFormat;
+        const memory = try allocator.dupe(u8, try r.take(mem_len));
+        errdefer allocator.free(memory);
+
+        const global_count: usize = @intCast(try r.takeInt(u32, .little));
+        const globals = try allocator.alloc(types.Value, global_count);
+        errdefer allocator.free(globals);
+        for (globals) |*g| g.* = try readValueRaw(&r);
+
+        return .{ .memory = memory, .globals = globals };
     }
 };

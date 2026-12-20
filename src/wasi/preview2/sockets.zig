@@ -150,6 +150,20 @@ pub fn sockConnectHostFn(userdata: ?*anyopaque, allocator: std.mem.Allocator, st
 }
 
 fn connectSocketInternal(self: *Preview2Context, host: []const u8, connect_host: []const u8, connect_port: u16, use_socks5: bool) !i32 {
+    // A connection adopted by live migration is claimed here: a
+    // connect to its recorded peer returns it instead of a new one.
+    // Policy checks already ran in the caller, so adoption never
+    // bypasses them.
+    if (!use_socks5) {
+        if (@import("socket_migration.zig").takeAdoptedSocket(self, host, connect_port)) |adopted| {
+            errdefer adopted.deinit();
+            try self.event_loop.register(adopted);
+            errdefer self.event_loop.unregister(adopted);
+            const adopted_handle = try pushSocketResource(self, adopted, true, true);
+            _ = @import("../../oci/shim.zig").active_connections.fetchAdd(1, .release);
+            return adopted_handle;
+        }
+    }
     const socket = try async_net.AsyncSocket.init(self.allocator, .tcp);
     errdefer socket.deinit();
 

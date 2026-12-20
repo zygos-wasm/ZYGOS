@@ -24,12 +24,80 @@ pub const Snapshot = struct {
         return createWithParent(allocator, store, instance, null);
     }
 
-    /// Captures a snapshot whose memory image is the parent snapshot's image
-    /// with only the pages marked dirty since the parent's capture copied
-    /// from live memory. Clean pages are read through the parent's copy-on-write
-    /// backing. Falls back to a full capture when the parent cannot serve as
-    /// the base image. Like create(), a successful capture closes the dirty
-    /// epoch: the memory dirty bitset is cleared before returning.
+    /// An empty snapshot: no memory image, no globals. The snapshot
+    /// of a store with no live instance.
+    pub fn createEmpty(allocator: std.mem.Allocator) !*Snapshot {
+        const self = try allocator.create(Snapshot);
+        self.* = .{
+            .allocator = allocator,
+            .globals = try allocator.alloc(types.Value, 0),
+            .cow_manager = virtual_mem_cow.CowMemoryManager.init(allocator),
+        };
+        return self;
+    }
+
+    /// The captured memory image: the baseline view when one exists
+    /// (exact captured length), else the CoW snapshot bytes.
+    pub fn memoryImage(self: *const Snapshot) ?[]const u8 {
+        if (self.baseline_view) |bv| return bv;
+        if (self.cow_snapshot) |*cs| return cs.base_ptr[0..cs.size];
+        return null;
+    }
+
+    /// Serializes this snapshot as a snapshot record of the single
+    /// state format (see FullStateCheckpoint), sealed with its BLAKE3
+    /// integrity trailer. A global holding a non-null heap reference
+    /// is refused by name instead of being written as null.
+    pub fn serialize(self: *const Snapshot, writer: *std.Io.Writer) !void {
+        const image = self.memoryImage() orelse &.{};
+        const bytes = try FullStateCheckpoint.captureSnapshotImage(self.allocator, image, self.globals);
+        defer self.allocator.free(bytes);
+        try writer.writeAll(bytes);
+    }
+
+    /// Rebuilds a snapshot from a record produced by `serialize`; the
+    /// record's integrity is verified first. The result owns a plain
+    /// allocation as its baseline plus a CoW snapshot over the same
+    /// image, so it serves restores and pool construction like a
+    /// captured snapshot; cloneCowReplica is unavailable on it.
+    pub fn deserialize(allocator: std.mem.Allocator, bytes: []const u8) !*Snapshot {
+        var img = try FullStateCheckpoint.parseSnapshotImage(allocator, bytes);
+        // Field ownership moves into the snapshot; free the shells the
+        // image arrived in only on the error paths below.
+        var img_consumed = false;
+        defer if (!img_consumed) img.deinit(allocator);
+
+        const self = try allocator.create(Snapshot);
+        errdefer allocator.destroy(self);
+        var cow_mgr = virtual_mem_cow.CowMemoryManager.init(allocator);
+        var cow_snap: ?virtual_mem_cow.CowSnapshot = null;
+        errdefer if (cow_snap) |*cs| cs.deinit();
+        if (img.memory.len > 0) {
+            const page_count = (img.memory.len + 65535) / 65536;
+            var cs = try cow_mgr.createSnapshot(page_count);
+            @memcpy(cs.base_ptr[0..img.memory.len], img.memory);
+            if (cs.size > img.memory.len) @memset(cs.base_ptr[img.memory.len..cs.size], 0);
+            cow_snap = cs;
+        }
+
+        self.* = .{
+            .allocator = allocator,
+            .memory_backing = null,
+            .baseline_view = if (img.memory.len > 0) img.memory else null,
+            .owns_baseline_alloc = img.memory.len > 0,
+            .globals = img.globals,
+            .cow_manager = cow_mgr,
+            .cow_snapshot = cow_snap,
+        };
+        if (img.memory.len == 0) allocator.free(img.memory);
+        img_consumed = true;
+        return self;
+    }
+
+    /// Captures a snapshot whose image is the parent's image with only
+    /// the pages dirtied since the parent's capture copied from live
+    /// memory; clean pages read through the parent's CoW backing. Falls
+    /// back to a full capture when the parent cannot serve as the base.
     pub fn createIncremental(allocator: std.mem.Allocator, store: *vm.Store, instance: *vm.Instance, parent: *const Snapshot) !*Snapshot {
         return createWithParent(allocator, store, instance, parent);
     }
@@ -386,6 +454,16 @@ pub const PoolSlot = struct {
 pub const InstancePool = struct {
     allocator: std.mem.Allocator,
     snapshot: *const Snapshot,
+    /// Module and linker handed to the pool at init: `acquire` (the
+    /// store form) instantiates them into each fresh warm store. Null
+    /// when the pool only serves the instance form (`acquireInstance`).
+    module: ?*const vm.Module = null,
+    linker: ?*const vm.Linker = null,
+    /// How many warm stores the pool may hold at once (the count given
+    /// at init): checked-out plus idle stores never exceed it.
+    warm_capacity: usize = 0,
+    warm_stores: std.ArrayList(WarmStore) = .empty,
+    checked_out_stores: std.ArrayList(WarmStore) = .empty,
     available: std.ArrayList(*vm.Instance) = .empty,
     cow_mgr: virtual_mem_cow.CowMemoryManager,
     slots: std.ArrayList(PoolSlot) = .empty,
@@ -398,12 +476,22 @@ pub const InstancePool = struct {
     lazy_slot_pages: std.AutoHashMapUnmanaged(u32, std.ArrayListUnmanaged(LazyDirtyEntry)) = .empty,
     mutex: @import("../module.zig").BlockingMutex = .{},
 
-    pub fn init(allocator: std.mem.Allocator, snap: *const Snapshot, count: usize) !*InstancePool {
+    /// A store the pool created for the store form of acquire, with
+    /// the instance that carries the snapshot state inside it.
+    pub const WarmStore = struct {
+        store: *vm.Store,
+        instance: *vm.Instance,
+    };
+
+    pub fn init(allocator: std.mem.Allocator, snap: *const Snapshot, module: ?*const vm.Module, linker: ?*const vm.Linker, count: usize) !*InstancePool {
         const self = try allocator.create(InstancePool);
         errdefer allocator.destroy(self);
         self.* = .{
             .allocator = allocator,
             .snapshot = snap,
+            .module = module,
+            .linker = linker,
+            .warm_capacity = count,
             .available = .empty,
             .cow_mgr = virtual_mem_cow.CowMemoryManager.init(allocator),
             .slots = .empty,
@@ -561,43 +649,130 @@ pub const InstancePool = struct {
         try self.free_slot_ids.append(self.allocator, slot_id);
     }
 
-    pub fn acquire(self: *InstancePool, store: *vm.Store) !*vm.Instance {
+    /// Resets one instance inside `store` to the snapshot state:
+    /// memory restored, globals rewritten, dynamic Preview2 resources
+    /// dropped. Shared by both acquire forms.
+    fn resetInstanceState(self: *InstancePool, store: *vm.Store, inst: *vm.Instance) !void {
+        if (inst.mem_addrs.len > 0 and inst.mem_addrs[0] < store.mems.items.len) {
+            const mem = &store.mems.items[inst.mem_addrs[0]];
+            try self.snapshot.restoreMemoryFromCow(mem);
+        }
+
+        const globals_len = @min(inst.global_addrs.len, self.snapshot.globals.len);
+        for (inst.global_addrs[0..globals_len], 0..) |addr, i| {
+            store.globals.items[addr].value = self.snapshot.globals[i];
+        }
+
+        if (store.wasi_ctx) |ctx_ptr| if (store.wasi_version == 2) {
+            const Preview2Context = @import("../wasi/preview2.zig").Preview2Context;
+            @as(*Preview2Context, @ptrCast(@alignCast(ctx_ptr))).resources.clearDynamicResources();
+        };
+    }
+
+    pub fn acquireInstance(self: *InstancePool, store: *vm.Store) !*vm.Instance {
         self.mutex.lock();
         const inst = if (self.available.items.len > 0) self.available.pop().? else null;
         self.mutex.unlock();
 
         if (inst) |pooled_inst| {
-            if (pooled_inst.mem_addrs.len > 0 and pooled_inst.mem_addrs[0] < store.mems.items.len) {
-                const mem = &store.mems.items[pooled_inst.mem_addrs[0]];
-                try self.snapshot.restoreMemoryFromCow(mem);
-            }
-
-            const globals_len = @min(pooled_inst.global_addrs.len, self.snapshot.globals.len);
-            for (pooled_inst.global_addrs[0..globals_len], 0..) |addr, i| {
-                store.globals.items[addr].value = self.snapshot.globals[i];
-            }
-
-            if (store.wasi_ctx) |ctx_ptr| {
-                if (store.wasi_version == 2) {
-                    const Preview2Context = @import("../wasi/preview2.zig").Preview2Context;
-                    const ctx = @as(*Preview2Context, @ptrCast(@alignCast(ctx_ptr)));
-                    ctx.resources.clearDynamicResources();
-                }
-            }
-
+            try self.resetInstanceState(store, pooled_inst);
             return pooled_inst;
         }
         return error.PoolEmpty;
     }
 
-    pub fn release(self: *InstancePool, inst: *vm.Instance) !void {
+    pub fn releaseInstance(self: *InstancePool, inst: *vm.Instance) !void {
         self.mutex.lock();
         defer self.mutex.unlock();
         try self.available.append(self.allocator, inst);
     }
 
+    /// Lays the snapshot state onto a freshly instantiated instance:
+    /// the image copied whole, the globals written. A layout that does
+    /// not match the instance's is refused by name.
+    fn applySnapshotToFresh(self: *InstancePool, store: *vm.Store, inst: *vm.Instance) !void {
+        if (self.snapshot.memoryImage()) |image| {
+            if (inst.mem_addrs.len == 0) return error.SnapshotLayoutMismatch;
+            const mem = &store.mems.items[inst.mem_addrs[0]];
+            if (mem.data.len != image.len) return error.SnapshotLayoutMismatch;
+            @memcpy(mem.data, image);
+            mem.dirty_bitset.clear();
+        }
+        if (self.snapshot.globals.len > 0 and self.snapshot.globals.len != inst.global_addrs.len) return error.SnapshotLayoutMismatch;
+        const globals_len = @min(inst.global_addrs.len, self.snapshot.globals.len);
+        for (inst.global_addrs[0..globals_len], 0..) |addr, i| {
+            store.globals.items[addr].value = self.snapshot.globals[i];
+        }
+    }
+
+    /// Acquires a warm store: a store holding an instance of the
+    /// pool's module, pre-initialized to the snapshot state. Idle
+    /// stores are reset before being handed out again; stores are
+    /// created lazily up to the init count (beyond it, PoolEmpty).
+    pub fn acquire(self: *InstancePool) !*vm.Store {
+        const module = self.module orelse return error.PoolNotConfigured;
+        const linker = self.linker orelse return error.PoolNotConfigured;
+
+        self.mutex.lock();
+        const idle = if (self.warm_stores.items.len > 0) self.warm_stores.pop() else null;
+        const total = self.warm_stores.items.len + self.checked_out_stores.items.len;
+        self.mutex.unlock();
+
+        if (idle) |w| {
+            try self.resetInstanceState(w.store, w.instance);
+            self.mutex.lock();
+            defer self.mutex.unlock();
+            try self.checked_out_stores.append(self.allocator, w);
+            return w.store;
+        }
+        if (total >= self.warm_capacity) return error.PoolEmpty;
+
+        const store = try self.allocator.create(vm.Store);
+        errdefer self.allocator.destroy(store);
+        store.* = vm.Store.init(self.allocator);
+        errdefer store.deinit();
+        const inst = try vm.instantiate(self.allocator, store, module, linker);
+        errdefer inst.deinit();
+        try self.applySnapshotToFresh(store, inst);
+
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        try self.checked_out_stores.append(self.allocator, .{ .store = store, .instance = inst });
+        return store;
+    }
+
+    /// Returns a warm store to the pool (reset on the next acquire,
+    /// not here). Releasing a store the pool did not hand out is
+    /// error.StoreNotFromPool.
+    pub fn release(self: *InstancePool, store: *vm.Store) !void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        for (self.checked_out_stores.items, 0..) |w, i| {
+            if (w.store == store) {
+                _ = self.checked_out_stores.swapRemove(i);
+                try self.warm_stores.append(self.allocator, w);
+                return;
+            }
+        }
+        return error.StoreNotFromPool;
+    }
+
     pub fn deinit(self: *InstancePool) void {
         self.mutex.lock();
+        // Warm stores are torn down whether idle or still checked out:
+        // the pool created them and owns them end to end.
+        for (self.warm_stores.items) |w| {
+            w.instance.deinit();
+            w.store.deinit();
+            self.allocator.destroy(w.store);
+        }
+        self.warm_stores.deinit(self.allocator);
+        for (self.checked_out_stores.items) |w| {
+            w.instance.deinit();
+            w.store.deinit();
+            self.allocator.destroy(w.store);
+        }
+        self.checked_out_stores.deinit(self.allocator);
         for (self.available.items) |inst| {
             inst.deinit();
         }

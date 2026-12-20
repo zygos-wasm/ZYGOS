@@ -559,6 +559,16 @@ pub const WasiSocketCapabilities = struct {
     max_sockets: usize = 1024,
 };
 
+/// A connection that arrived by live migration and waits to be
+/// claimed: when the guest connects to the recorded peer endpoint,
+/// the connect returns this socket instead of a new connection (the
+/// shape of socket activation).
+pub const AdoptedSocket = struct {
+    socket: *async_net.AsyncSocket,
+    peer_ipv4: [4]u8,
+    peer_port: u16,
+};
+
 pub const Preview2Context = struct {
     allocator: std.mem.Allocator,
     event_loop: *async_net.EventLoop,
@@ -574,6 +584,10 @@ pub const Preview2Context = struct {
     capability_guard: ?@import("preview3/capability.zig").WasiCapabilityGuard = null,
     ebpf_offload_prog_fd: ?i32 = null,
     ebpf_verified_insns: usize = 0,
+    /// Connections adopted by live migration, waiting for the guest's
+    /// matching connect call. Owned by the context; unclaimed sockets
+    /// are closed at deinit.
+    adopted_sockets: std.ArrayList(AdoptedSocket) = .empty,
 
     pub fn init(allocator: std.mem.Allocator, el: *async_net.EventLoop, fw: *async_net.Firewall) Preview2Context {
         return .{
@@ -589,6 +603,8 @@ pub const Preview2Context = struct {
     }
 
     pub fn deinit(self: *Preview2Context) void {
+        for (self.adopted_sockets.items) |adopted| adopted.socket.deinit();
+        self.adopted_sockets.deinit(self.allocator);
         self.nn_engine.deinit();
         self.resources.deinit();
         self.event_loop.reset();
