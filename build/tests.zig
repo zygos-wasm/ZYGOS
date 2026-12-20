@@ -140,6 +140,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/webgpu_wgsl_compiler_test.zig", .step_name = "webgpu-wgsl-compiler-test", .step_desc = "Run WGSL compiler and SPIR-V 1.5 compute tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi_nn_inference_test.zig", .step_name = "wasi-nn-inference-test", .step_desc = "Run WASI-NN Multidimensional Inference, GEMM, Conv2D, and AMX tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi_nn_partition_test.zig", .step_name = "wasi-nn-partition-test", .step_desc = "Run WASI-NN row-partitioned kernel tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/wasi_nn_partition_wiring_test.zig", .step_name = "wasi-nn-partition-wiring-test", .step_desc = "Run WASI-NN partitioned kernel engine wiring tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi_http_real_network_test.zig", .step_name = "wasi-http-real-network-test", .step_desc = "Run WASI-HTTP real network, streaming, io_uring, and socket tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/jit_inliner_ssa_test.zig", .step_name = "jit-inliner-ssa-test", .step_desc = "Run JIT SSA Inliner & Loop Expansion tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasmfx_stack_switching_test.zig", .step_name = "wasmfx-stack-switching-test", .step_desc = "Run WasmFX Quantum Continuation & Stack Switching tests", .install_bin = false, .in_test_step = true },

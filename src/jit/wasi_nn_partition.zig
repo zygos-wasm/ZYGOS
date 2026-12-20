@@ -1,6 +1,9 @@
 //! Row-partitioned variants of the WASI-NN tensor kernels in
-//! `wasi_nn_accel.zig`. This module is the kernels only; nothing in the
-//! engine calls it yet.
+//! `wasi_nn_accel.zig`, plus the dedicated executor they run on. The
+//! engine in `wasi_nn.zig` routes its native CPU kernels through the
+//! partitioned variants behind its opt-in switch and computes the
+//! independent inputs of one task through `runIndexParallel`; with the
+//! switch off, nothing in this module is called.
 //!
 //! Each output row of `gemm`, `fuseGemm` and `softmax` depends only on
 //! that row of the inputs, and the reduction over k inside one element
@@ -139,6 +142,80 @@ fn SliceRunner(comptime Ctx: type, comptime runSlice: fn (Ctx, usize, usize) voi
             }
         }
     };
+}
+
+/// Maximum number of threads one `runIndexParallel` call spawns.
+pub const max_index_workers: usize = 8;
+
+/// Runs `work(ctx, index)` exactly once for every index in
+/// `0..count`, on the same dedicated executor as the row slices:
+/// threads spawned for the call, held behind a start gate until every
+/// spawn has been attempted, and joined before return. The calling
+/// thread runs index 0, then any index whose spawn failed, then any
+/// index past the spawn cap. Nothing is submitted to the engine task
+/// queue, for the reason given at the top of this module.
+///
+/// When `thread_ids` is given it must hold at least `count` slots;
+/// slot `i` receives the id of the thread that ran index `i`, written
+/// by that thread before it starts and read by the caller only after
+/// every spawned thread has joined.
+pub fn runIndexParallel(
+    comptime Ctx: type,
+    comptime work: fn (Ctx, usize) void,
+    ctx: Ctx,
+    count: usize,
+    thread_ids: ?[]std.Thread.Id,
+) void {
+    if (count == 0) return;
+    const spawned = @min(count - 1, max_index_workers);
+    if (spawned == 0) {
+        for (0..count) |i| {
+            if (thread_ids) |ids| ids[i] = std.Thread.getCurrentId();
+            work(ctx, i);
+        }
+        return;
+    }
+
+    const Shared = struct {
+        ctx: Ctx,
+        gate: std.atomic.Value(u32) = .init(0),
+
+        fn worker(shared: *@This(), index: usize, ids: ?[]std.Thread.Id) void {
+            while (shared.gate.load(.acquire) == 0) {
+                std.atomic.spinLoopHint();
+            }
+            if (ids) |t| t[index] = std.Thread.getCurrentId();
+            work(shared.ctx, index);
+        }
+    };
+
+    var shared = Shared{ .ctx = ctx };
+    var handles: [max_index_workers]?std.Thread = @splat(null);
+    var inline_indices: [max_index_workers]usize = undefined;
+    var inline_count: usize = 0;
+
+    for (1..spawned + 1) |i| {
+        handles[i - 1] = std.Thread.spawn(.{}, Shared.worker, .{ &shared, i, thread_ids }) catch null;
+        if (handles[i - 1] == null) {
+            inline_indices[inline_count] = i;
+            inline_count += 1;
+        }
+    }
+    shared.gate.store(1, .release);
+
+    if (thread_ids) |ids| ids[0] = std.Thread.getCurrentId();
+    work(ctx, 0);
+    for (inline_indices[0..inline_count]) |i| {
+        if (thread_ids) |ids| ids[i] = std.Thread.getCurrentId();
+        work(ctx, i);
+    }
+    for (handles) |h| {
+        if (h) |th| th.join();
+    }
+    for (spawned + 1..count) |i| {
+        if (thread_ids) |ids| ids[i] = std.Thread.getCurrentId();
+        work(ctx, i);
+    }
 }
 
 /// Mirrors the buffer validation `gemm` and `fuseGemm` share in
