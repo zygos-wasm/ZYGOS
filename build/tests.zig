@@ -145,6 +145,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/spectre_mitigation_test.zig", .step_name = "spectre-mitigation-test", .step_desc = "Run Spectre v1/v2 mitigation and retpoline tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/webgpu_wgsl_compiler_test.zig", .step_name = "webgpu-wgsl-compiler-test", .step_desc = "Run WGSL compiler and SPIR-V 1.5 compute tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi_nn_inference_test.zig", .step_name = "wasi-nn-inference-test", .step_desc = "Run WASI-NN Multidimensional Inference, GEMM, Conv2D, and AMX tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/wasi_nn_amx_guard_test.zig", .step_name = "wasi-nn-amx-guard-test", .step_desc = "Run WASI-NN AMX capability guard tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi_nn_partition_test.zig", .step_name = "wasi-nn-partition-test", .step_desc = "Run WASI-NN row-partitioned kernel tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi_nn_partition_wiring_test.zig", .step_name = "wasi-nn-partition-wiring-test", .step_desc = "Run WASI-NN partitioned kernel engine wiring tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi_http_real_network_test.zig", .step_name = "wasi-http-real-network-test", .step_desc = "Run WASI-HTTP real network, streaming, io_uring, and socket tests", .install_bin = false, .in_test_step = true },

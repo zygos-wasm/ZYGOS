@@ -370,7 +370,7 @@ pub const PartitionedTensorOps = struct {
         participation: ?*Participation,
     ) void {
         if (!gemmBuffersValid(m, n, k, a, b, c, bias)) return;
-        if (accel.IntelAmxEngine.isAmxSupported()) {
+        if (accel.IntelAmxEngine.hardwarePathUsable()) {
             // The AMX path is one tiled call, not row loops; keep the
             // sequential entry so its behavior is preserved exactly, and
             // record the single slice it runs on this thread.

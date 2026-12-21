@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const atomic64 = @import("../sync/atomic64.zig");
+pub const amx_capability = @import("amx_capability.zig");
 const AtomicU64 = atomic64.AtomicU64;
 
 /// Hardware Inference Acceleration Target
@@ -193,35 +194,26 @@ pub const IntelAmxEngine = struct {
     pub const XFEATURE_XTILECFG: c_ulong = 17;
     pub const XFEATURE_XTILEDATA: c_ulong = 18;
 
-    /// Checks host CPUID support for Intel AMX-TILE, AMX-INT8, and AMX-BF16
+    pub const CpuFeatures = amx_capability.CpuFeatures;
+    pub const Capability = amx_capability.Capability;
+
+    /// Raw CPUID predicate for AMX-TILE only. This is one layer of the
+    /// capability decision, never a licence to execute AMX instructions;
+    /// `hardwarePathUsable` is the gate for that.
     pub fn isAmxSupported() bool {
-        if (comptime builtin.cpu.arch == .x86_64) {
-            var eax: u32 = undefined;
-            var ebx: u32 = undefined;
-            var ecx: u32 = undefined;
-            var edx: u32 = undefined;
-            asm volatile ("cpuid"
-                : [eax] "={eax}" (eax),
-                  [ebx] "={ebx}" (ebx),
-                  [ecx] "={ecx}" (ecx),
-                  [edx] "={edx}" (edx),
-                : [leaf] "{eax}" (@as(u32, 7)),
-                  [subleaf] "{ecx}" (@as(u32, 0)),
-            );
-            // Check bit 24 (AMX-TILE), bit 25 (AMX-INT8), bit 22 (AMX-BF16)
-            const has_amx_tile = (edx & (1 << 24)) != 0;
-            return has_amx_tile;
-        }
-        return false;
+        return amx_capability.detectCpuFeatures().tile;
+    }
+
+    /// True when every capability layer the AMX instructions need is
+    /// present on this host (CPU features, OS-enabled tile state and OS
+    /// permission; see `amx_capability.Capability.usable`).
+    pub fn hardwarePathUsable() bool {
+        return amx_capability.detect().usable();
     }
 
     /// Requests kernel permission for AMX instructions via Linux arch_prctl
     pub fn enableAmxPermission() bool {
-        if (comptime builtin.os.tag == .linux and builtin.cpu.arch == .x86_64) {
-            const res = std.os.linux.syscall2(.arch_prctl, ARCH_REQ_XCOMP_PERM, XFEATURE_XTILEDATA);
-            return (res == 0);
-        }
-        return false;
+        return amx_capability.requestOsPermission();
     }
 
     extern fn zygosAmxLoadTileConfig(config: *const AmxTileConfig) callconv(.c) void;
@@ -242,21 +234,39 @@ pub const IntelAmxEngine = struct {
         return @truncate(rounded >> 16);
     }
 
-    /// Loads 64-byte tile configuration using ldtilecfg
+    /// Loads 64-byte tile configuration using ldtilecfg. Gated on the
+    /// full capability decision: the instruction faults when the OS has
+    /// not enabled tile state, whatever CPUID advertises.
     pub fn loadTileConfig(config: *const AmxTileConfig) void {
         if (comptime builtin.cpu.arch == .x86_64) {
-            if (isAmxSupported()) {
+            if (hardwarePathUsable()) {
                 zygosAmxLoadTileConfig(config);
             }
+        }
+    }
+
+    /// Tile config load for a caller that already holds a usable
+    /// capability decision for this call.
+    fn loadTileConfigUnchecked(config: *const AmxTileConfig) void {
+        if (comptime builtin.cpu.arch == .x86_64) {
+            zygosAmxLoadTileConfig(config);
         }
     }
 
     /// Releases tile registers using tilerelease
     pub fn releaseTiles() void {
         if (comptime builtin.cpu.arch == .x86_64) {
-            if (isAmxSupported()) {
+            if (hardwarePathUsable()) {
                 zygosAmxReleaseTiles();
             }
+        }
+    }
+
+    /// Tile release for a caller that already holds a usable capability
+    /// decision for this call.
+    fn releaseTilesUnchecked() void {
+        if (comptime builtin.cpu.arch == .x86_64) {
+            zygosAmxReleaseTiles();
         }
     }
 
@@ -290,27 +300,44 @@ pub const IntelAmxEngine = struct {
         c: []align(1) f32,
         bias: ?[]align(1) const f32,
     ) void {
-        if (!gemmBuffersValid(m, n, k, a, b, c, bias)) return;
-        var tile_cfg = AmxTileConfig{};
-        // Tile 0 (C accumulator): 16 rows, 64 bytes (16x16 f32)
-        tile_cfg.rows[0] = 16;
-        tile_cfg.colsb[0] = 64;
-        // Tile 1 (A operand): 16 rows, 64 bytes
-        tile_cfg.rows[1] = 16;
-        tile_cfg.colsb[1] = 64;
-        // Tile 2 (B operand): 16 rows, 64 bytes
-        tile_cfg.rows[2] = 16;
-        tile_cfg.colsb[2] = 64;
+        executeAmxGemmWithCapability(amx_capability.detect(), m, n, k, a, b, c, bias);
+    }
 
-        loadTileConfig(&tile_cfg);
-        defer releaseTiles();
+    /// `executeAmxGemm` under an explicit capability decision. The AMX
+    /// instructions (ldtilecfg, the tile GEMM, tilerelease) execute only
+    /// when `cap` is usable; otherwise the tiled scalar fallback below
+    /// computes the result and no AMX instruction is issued.
+    pub fn executeAmxGemmWithCapability(
+        cap: Capability,
+        m: usize,
+        n: usize,
+        k: usize,
+        a: []align(1) const f32,
+        b: []align(1) const f32,
+        c: []align(1) f32,
+        bias: ?[]align(1) const f32,
+    ) void {
+        if (!gemmBuffersValid(m, n, k, a, b, c, bias)) return;
 
         // Tiled block GEMM computation: C = A * B + bias (executes hardware tdpbf16ps when OS grants XTILEDATA)
         const block_m = 16;
         const block_n = 16;
         const block_k = 16;
-        const use_hw_amx = isAmxSupported() and enableAmxPermission() and k > 0;
+        const use_hw_amx = cap.usable() and k > 0;
         if (use_hw_amx and comptime builtin.cpu.arch == .x86_64) {
+            var tile_cfg = AmxTileConfig{};
+            // Tile 0 (C accumulator): 16 rows, 64 bytes (16x16 f32)
+            tile_cfg.rows[0] = 16;
+            tile_cfg.colsb[0] = 64;
+            // Tile 1 (A operand): 16 rows, 64 bytes
+            tile_cfg.rows[1] = 16;
+            tile_cfg.colsb[1] = 64;
+            // Tile 2 (B operand): 16 rows, 64 bytes
+            tile_cfg.rows[2] = 16;
+            tile_cfg.colsb[2] = 64;
+
+            loadTileConfigUnchecked(&tile_cfg);
+            defer releaseTilesUnchecked();
             var i_hw: usize = 0;
             while (i_hw < m) : (i_hw += block_m) {
                 const imax = @min(i_hw + block_m, m);
@@ -406,7 +433,7 @@ pub const MultidimensionalTensorOps = struct {
         bias: ?[]align(1) const f32,
     ) void {
         if (!IntelAmxEngine.gemmBuffersValid(m, n, k, a, b, c, bias)) return;
-        if (IntelAmxEngine.isAmxSupported()) {
+        if (IntelAmxEngine.hardwarePathUsable()) {
             IntelAmxEngine.executeAmxGemm(m, n, k, a, b, c, bias);
             return;
         }
