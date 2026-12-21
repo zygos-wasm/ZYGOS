@@ -171,6 +171,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/cold_startup_bench.zig", .step_name = "cold-startup-test", .step_desc = "Run >10MB Cold Startup Decode & Parallel Validation tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/compactor.zig", .step_name = "compactor-rss-test", .step_desc = "Run Compactor Long-Duration RSS Memory Stability Test Suite", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/oom_teardown_test.zig", .step_name = "oom-teardown-test", .step_desc = "Run OOM instantiation teardown sweep tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/oom_fuzz.zig", .step_name = "oom-fuzz-test", .step_desc = "Run OOM allocation failure fuzz tests", .install_bin = false, .in_test_step = true },
 };
 
 pub fn registerTests(

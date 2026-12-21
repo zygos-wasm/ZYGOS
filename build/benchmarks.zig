@@ -64,23 +64,6 @@ pub fn registerBenchmarks(
         const diff_fuzz_step = b.step("fuzz", "Run basic differential fuzzing");
         diff_fuzz_step.dependOn(&run_diff_fuzz.step);
 
-        const oom_fuzz_exe = b.addExecutable(.{
-            .name = "oom_fuzz",
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("tests/oom_fuzz.zig"),
-                .target = target,
-                .optimize = optimize,
-            }),
-        });
-        oom_fuzz_exe.root_module.addOptions("build_options", build_options);
-        oom_fuzz_exe.root_module.link_libc = true;
-        oom_fuzz_exe.root_module.addImport("zygos", zygos_module);
-        b.installArtifact(oom_fuzz_exe);
-
-        const run_oom_fuzz = b.addRunArtifact(oom_fuzz_exe);
-        const oom_fuzz_step = b.step("oom-fuzz", "Run OOM resilience fuzzing");
-        oom_fuzz_step.dependOn(&run_oom_fuzz.step);
-
         const osr_test_exe = b.addExecutable(.{
             .name = "osr_test",
             .root_module = b.createModule(.{
