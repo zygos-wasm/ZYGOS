@@ -260,12 +260,14 @@ pub fn instantiate(
         var table_inst = try TableInstance.init(allocator, t.ref_type, t.limits);
         table_inst.ref_meta = types.RefMeta.resolve(t.ref_type.toValType(), t.ref_meta);
         table_inst.owner_types = instance.types;
-        errdefer table_inst.deinit(allocator);
+        var table_transferred = false;
+        errdefer if (!table_transferred) table_inst.deinit(allocator);
         if (store.tenant_quota) |tq| {
             table_inst.tenant_quota = tq.ref();
         }
         const addr = @as(u32, @intCast(store.tables.items.len));
         try store.tables.append(allocator, table_inst);
+        table_transferred = true;
         try allocated_tables.append(allocator, addr);
     }
     if (allocated_tables.items.len > 0) {
@@ -283,12 +285,14 @@ pub fn instantiate(
         }
         errdefer if (store.tenant_quota) |tq| tq.releaseMemory(initial_bytes);
         var mem_inst = try MemoryInstance.init(allocator, m.limits);
-        errdefer mem_inst.deinit(allocator);
+        var mem_transferred = false;
+        errdefer if (!mem_transferred) mem_inst.deinit(allocator);
         if (store.tenant_quota) |tq| {
             mem_inst.tenant_quota = tq.ref();
         }
         const addr = @as(u32, @intCast(store.mems.items.len));
         try store.mems.append(allocator, mem_inst);
+        mem_transferred = true;
         try allocated_mems.append(allocator, addr);
     }
     if (allocated_mems.items.len > 0) {
@@ -315,9 +319,11 @@ pub fn instantiate(
             else => return error.ValidationError,
         };
         var cloned_type = try cloneFuncType(allocator, ft);
-        errdefer cloned_type.deinit(allocator);
+        var func_transferred = false;
+        errdefer if (!func_transferred) cloned_type.deinit(allocator);
 
-        const jump_table = try buildJumpTable(allocator, code.code, cloned_type);
+        var jump_table = try buildJumpTable(allocator, code.code, cloned_type);
+        errdefer if (!func_transferred) jump_table.deinit();
         const func_inst = FunctionInstance{
             .wasm = .{
                 .type = cloned_type,
@@ -329,6 +335,7 @@ pub fn instantiate(
         };
         const addr = @as(u32, @intCast(store.funcs.items.len));
         try store.funcs.append(allocator, func_inst);
+        func_transferred = true;
         try allocated_funcs.append(allocator, addr);
     }
     if (allocated_funcs.items.len > 0) {
@@ -380,10 +387,12 @@ pub fn instantiate(
             else => return error.ValidationError,
         };
         var cloned_ft = try cloneFuncType(allocator, ft);
-        errdefer cloned_ft.deinit(allocator);
+        var tag_transferred = false;
+        errdefer if (!tag_transferred) cloned_ft.deinit(allocator);
         const tag_inst = TagInstance{ .type = tag.type, .func_type = cloned_ft };
         const addr = @as(u32, @intCast(store.tags.items.len));
         try store.tags.append(allocator, tag_inst);
+        tag_transferred = true;
         try allocated_tags.append(allocator, addr);
     }
     if (allocated_tags.items.len > 0) {
