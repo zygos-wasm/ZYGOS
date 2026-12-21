@@ -260,6 +260,53 @@ fn snapshotMappingBreakdown(vmem: *zygos.vm.virtual_mem.VirtualMemory) ?MappingB
     }
 }
 
+var maps_scratch: [64 * 1024]u8 = undefined;
+var exe_path_scratch: [1024]u8 = undefined;
+var fault_in_sink: u8 = 0;
+
+const readlink_io = struct {
+    extern "c" fn readlink(path: [*:0]const u8, buf: [*]u8, bufsiz: usize) isize;
+};
+
+// Fault in every page of this process's own writable file-backed
+// mappings -- the test binary's writable load segment -- so the
+// baseline below is sampled with that segment fully resident. The
+// per-mapping breakdown recorded on the failing runner (cycle 91)
+// put the whole measured excess in this one mapping: it stood at
+// 737,280 of 5,697,536 bytes resident at the baseline and reached
+// full residency inside the measured window, while the VM region,
+// anonymous, heap and stack categories did not move. The cycle
+// warm-up cannot absorb that growth: the cycles never touch the
+// segment, so whether its pages arrive before or after the baseline
+// depends on the environment, not on the number of passes (the
+// post-reinforcement census: 21 failures in 57 preserved runs at the
+// full ten passes). Touching the pages directly removes the
+// dependence: after this call the segment has no page left to fault
+// in during the measured window. Linux-only, like the breakdown
+// above; on other platforms the call is a no-op. The bound, the
+// sampling and the reclaim procedure under test are unchanged.
+fn faultInOwnWritablePages() void {
+    if (comptime builtin.os.tag != .linux) return;
+    const n_raw = readlink_io.readlink("/proc/self/exe", &exe_path_scratch, exe_path_scratch.len);
+    if (n_raw <= 0) return;
+    const exe_path = exe_path_scratch[0..@intCast(n_raw)];
+    const data = readProcSelfFile("/proc/self/maps", &maps_scratch) orelse return;
+    var lines = std.mem.splitScalar(u8, data, '\n');
+    while (lines.next()) |line| {
+        if (!isSmapsHeader(line)) continue;
+        const sp = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
+        if (sp + 2 >= line.len or line[sp + 2] != 'w') continue;
+        if (!std.mem.eql(u8, recoverPathname(line), exe_path)) continue;
+        const dash = std.mem.indexOfScalar(u8, line, '-').?;
+        const start = std.fmt.parseInt(usize, line[0..dash], 16) catch continue;
+        const end = std.fmt.parseInt(usize, line[dash + 1 .. sp], 16) catch continue;
+        var addr = start;
+        while (addr < end) : (addr += std.heap.page_size_min) {
+            fault_in_sink +%= @as(*const volatile u8, @ptrFromInt(addr)).*;
+        }
+    }
+}
+
 fn printMappingCats(label: []const u8, cats: MappingCats) void {
     std.debug.print("compactor RSS mapping breakdown {s} (bytes): vmregion={d} anon={d} heap={d} stack={d} file_self={d} file_libc={d} file_other={d} special={d} total={d}\n", .{ label, cats.vmregion, cats.anon, cats.heap, cats.stack, cats.file_self, cats.file_libc, cats.file_other, cats.special, cats.total() });
 }
@@ -318,12 +365,17 @@ test "Long-Duration RSS Memory Stability & Zero Degradation Test" {
     // stood at 692 KiB resident right after the reclaim and reached
     // full residency only at the end of the ten cycles -- a late step
     // of 4,880 KiB that one warm-up pass did not absorb on every run.
-    // Ten passes sample the baseline where that series shows the
-    // growth complete and its source fully resident, so the segment
-    // cannot grow further; any smaller count samples inside the
-    // interval where the step was still pending or still firing.
-    // Only the sampling point moves; the bound and the reclaim
-    // procedure under test are unchanged.
+    // The passes absorb the growth the cycle work itself drives,
+    // but the census taken after this warm-up reached full length
+    // falsified the passes as the whole cure: the segment's
+    // residency is not driven by the cycles (they never touch it),
+    // so on some runs it still arrived inside the measured window
+    // (21 failures in 57 preserved runs; the cycle-91 breakdown put
+    // the whole excess in that one mapping). The directed fault-in
+    // after the passes settles the segment before the baseline
+    // the bound is judged against, instead of relying on the
+    // passes to settle it. The bound and
+    // the reclaim procedure under test are unchanged.
     var warm_up: usize = 0;
     while (warm_up < 10) : (warm_up += 1) {
         try dirtyAndReclaimCycle(mem_instance, vmem, 0);
@@ -333,10 +385,17 @@ test "Long-Duration RSS Memory Stability & Zero Degradation Test" {
     // touches (its buffer and code) then belong to the baseline
     // instead of being charged to the measured window. The success
     // path stays silent -- the breakdown is printed only by the
-    // failure branch below, next to the poll trace.
-    const mapping_baseline = snapshotMappingBreakdown(vmem);
-    const rss_after_reclaim = getCurrentRssBytes() orelse return error.SkipZigTest;
+    // failure branch below, next to the poll trace. Both records
+    // are re-taken after the fault-in below, so the baseline the
+    // bound is judged against is the settled one; this first pair
+    // serves the peak check that follows it, taken before the
+    // fault-in raises the baseline it is compared against.
+    var mapping_baseline = snapshotMappingBreakdown(vmem);
+    var rss_after_reclaim = getCurrentRssBytes() orelse return error.SkipZigTest;
     try std.testing.expect(rss_after_reclaim < rss_peak - 8 * 1024 * 1024);
+    faultInOwnWritablePages();
+    mapping_baseline = snapshotMappingBreakdown(vmem);
+    rss_after_reclaim = getCurrentRssBytes() orelse return error.SkipZigTest;
 
     // Repeat dirty + reclaim cycles and ensure RSS does not drift upwards
     var cycle: usize = 0;
