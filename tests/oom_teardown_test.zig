@@ -3,8 +3,12 @@
 // must end clean: a graceful error or success, no panic (a double free
 // under the safety-checked backing allocator aborts the child) and no
 // leak (the test runner fails the child when the backing allocator
-// reports one). The driver test below spawns the child entry for
-// every fixture and every failure point and collects the failures.
+// reports one). A failed instantiation must also leave the store as
+// it found it: the child compares the store's entity census from
+// before the call with the census after a failed call and reports a
+// residue failure when they differ. The driver test below spawns the
+// child entry for every fixture and every failure point and collects
+// the failures.
 //
 // Fixtures: A is a valid module (types, functions, table, memory,
 // globals, exports, active element and data segments). B is A with an
@@ -26,6 +30,49 @@ const MOD_C = [_]u8{ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x13,
 // the clone observable under the sweep.
 const MOD_D = [_]u8{ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x13, 0x04, 0x60, 0x00, 0x00, 0x60, 0x03, 0x7f, 0x7e, 0x7d, 0x01, 0x7f, 0x60, 0x01, 0x7f, 0x00, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x04, 0x03, 0x01, 0x00, 0x03, 0x04, 0x04, 0x01, 0x70, 0x00, 0x04, 0x05, 0x04, 0x01, 0x01, 0x02, 0x0a, 0x0d, 0x03, 0x01, 0x00, 0x02, 0x06, 0x0b, 0x02, 0x7f, 0x00, 0x41, 0x2a, 0x0b, 0x70, 0x00, 0xd2, 0x00, 0x0b, 0x07, 0x17, 0x04, 0x02, 0x66, 0x30, 0x00, 0x00, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x03, 0x74, 0x61, 0x62, 0x03, 0x00, 0x02, 0x67, 0x30, 0x01, 0x00, 0x09, 0x08, 0x01, 0x00, 0x41, 0x00, 0x0b, 0x02, 0x00, 0x01, 0x0a, 0x13, 0x03, 0x08, 0x02, 0x01, 0x7f, 0x02, 0x7e, 0x20, 0x00, 0x0b, 0x03, 0x00, 0x01, 0x0b, 0x04, 0x00, 0x41, 0x07, 0x0b, 0x0b, 0x11, 0x01, 0x00, 0x41, 0x00, 0x0b, 0x0b, 0x68, 0x65, 0x6c, 0x6c, 0x6f, 0x2d, 0x7a, 0x79, 0x67, 0x6f, 0x73 };
 
+// Module E imports one host function, defines one function that
+// calls it and then traps, and starts that function. The host
+// function instantiates module A into the same store, so when the
+// start function traps, entities appended by code outside the outer
+// instantiation sit above the outer call's own entities in the
+// store's lists.
+const MOD_E = [_]u8{ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x02, 0x09, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x01, 0x68, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x08, 0x01, 0x01, 0x0a, 0x07, 0x01, 0x05, 0x00, 0x10, 0x00, 0x00, 0x0b };
+
+// Module W defines and exports one table of one funcref slot and
+// nothing else; the escape fixtures below import that table.
+const MOD_W = [_]u8{ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01, 0x07, 0x05, 0x01, 0x01, 0x74, 0x01, 0x00 };
+
+// Module F-seg imports W's table, defines one function and one
+// memory, publishes its function into slot 0 of the imported table
+// through an active element segment, and then fails in an active
+// data segment whose offset is past the end of its memory.
+const MOD_F_SEG = [_]u8{ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x02, 0x09, 0x01, 0x01, 0x57, 0x01, 0x74, 0x01, 0x70, 0x00, 0x01, 0x03, 0x02, 0x01, 0x00, 0x05, 0x03, 0x01, 0x00, 0x01, 0x09, 0x07, 0x01, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b, 0x0b, 0x09, 0x01, 0x00, 0x41, 0xf0, 0xa2, 0x04, 0x0b, 0x01, 0xaa };
+
+// Module F-start imports W's table, defines a writer function and
+// a target function, and starts the writer, which stores the
+// target's address into slot 0 of the imported table and then
+// traps.
+const MOD_F_START = [_]u8{ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x02, 0x09, 0x01, 0x01, 0x57, 0x01, 0x74, 0x01, 0x70, 0x00, 0x01, 0x03, 0x03, 0x02, 0x00, 0x00, 0x07, 0x05, 0x01, 0x01, 0x67, 0x00, 0x01, 0x08, 0x01, 0x00, 0x0a, 0x0e, 0x02, 0x09, 0x00, 0x41, 0x00, 0xd2, 0x01, 0x26, 0x00, 0x00, 0x0b, 0x02, 0x00, 0x0b };
+
+const NestedStash = struct {
+    instance: ?*vm.Instance = null,
+    module: ?zygos.Module = null,
+};
+
+fn nestedHostFn(userdata: ?*anyopaque, allocator: std.mem.Allocator, store: *vm.Store, args: []const zygos.Value, results: []zygos.Value) zygos.WasmError!void {
+    _ = args;
+    _ = results;
+    const stash: *NestedStash = @ptrCast(@alignCast(userdata orelse return error.LinkError));
+    var linker = vm.Linker.init(allocator);
+    defer linker.deinit();
+    var dec = zygos.Decoder.init(&MOD_A);
+    var mod = try dec.decode(allocator);
+    errdefer mod.deinit();
+    const inst = try vm.instantiate(allocator, store, &mod, &linker);
+    stash.module = mod;
+    stash.instance = inst;
+}
+
 const Fixture = struct { name: []const u8, bytes: []const u8 };
 const fixtures = [_]Fixture{
     .{ .name = "A", .bytes = &MOD_A },
@@ -44,7 +91,32 @@ fn envOr(name: [:0]const u8) ?[]const u8 {
     return std.mem.span(v);
 }
 
-const Outcome = enum { decode_error, instantiate_error, ok };
+const Outcome = enum { decode_error, instantiate_error, residue, ok };
+
+const Census = struct {
+    funcs: usize,
+    tables: usize,
+    mems: usize,
+    globals: usize,
+    tags: usize,
+    retired: usize,
+};
+
+fn censusOf(store: *const vm.Store) Census {
+    return .{
+        .funcs = store.funcs.items.len,
+        .tables = store.tables.items.len,
+        .mems = store.mems.items.len,
+        .globals = store.globals.items.len,
+        .tags = store.tags.items.len,
+        .retired = store.retired_instances.items.len,
+    };
+}
+
+fn sameCensus(a: Census, b: Census) bool {
+    return a.funcs == b.funcs and a.tables == b.tables and a.mems == b.mems and
+        a.globals == b.globals and a.tags == b.tags and a.retired == b.retired;
+}
 
 fn runSequence(allocator: std.mem.Allocator, bytes: []const u8) Outcome {
     var store = vm.Store.init(allocator);
@@ -55,11 +127,24 @@ fn runSequence(allocator: std.mem.Allocator, bytes: []const u8) Outcome {
         linker.deinit();
         return .decode_error;
     };
+    const before = censusOf(&store);
     const inst = vm.instantiate(allocator, &store, &mod, &linker) catch {
+        const after = censusOf(&store);
+        const restored = sameCensus(before, after);
+        if (!restored) {
+            std.debug.print("RESIDUE funcs {d}->{d} tables {d}->{d} mems {d}->{d} globals {d}->{d} tags {d}->{d} retired {d}->{d}\n", .{
+                before.funcs,   after.funcs,
+                before.tables,  after.tables,
+                before.mems,    after.mems,
+                before.globals, after.globals,
+                before.tags,    after.tags,
+                before.retired, after.retired,
+            });
+        }
         mod.deinit();
         store.deinit();
         linker.deinit();
-        return .instantiate_error;
+        return if (restored) .instantiate_error else .residue;
     };
     inst.deinit();
     mod.deinit();
@@ -92,6 +177,7 @@ test "oom sweep point" {
     std.debug.print("SWEEP outcome={s} alloc_index={d} fail_index={d}\n", .{
         @tagName(outcome), failing.alloc_index, failing.fail_index,
     });
+    try std.testing.expect(outcome != .residue);
 }
 
 test "oom sweep driver" {
@@ -130,4 +216,164 @@ test "oom sweep driver" {
         }
     }
     try std.testing.expectEqual(@as(usize, 0), failures);
+}
+
+// The same census duty without failure injection: B fails inside the
+// active segments and C traps in its start function, both after the
+// instance attached its entities. After either failure the store
+// census must equal the census from before the call; A and D are the
+// success controls.
+test "oom residue census" {
+    if (envOr("ZYGOS_OOM_SWEEP_CHILD") != null) return;
+    const allocator = std.testing.allocator;
+    for (fixtures) |fx| {
+        var store = vm.Store.init(allocator);
+        defer store.deinit();
+        var linker = vm.Linker.init(allocator);
+        defer linker.deinit();
+        var dec = zygos.Decoder.init(fx.bytes);
+        var mod = try dec.decode(allocator);
+        defer mod.deinit();
+        const before = censusOf(&store);
+        if (vm.instantiate(allocator, &store, &mod, &linker)) |inst| {
+            inst.deinit();
+        } else |_| {
+            try std.testing.expect(sameCensus(before, censusOf(&store)));
+        }
+    }
+}
+
+// The fallback of the rollback: when the start function runs code
+// that appends entities of its own (here a nested instantiation of
+// A, driven by the imported host function), the failed outer
+// instantiation must not remove the tail of the store's lists. Its
+// own entities stay alive under the retired instance and the nested
+// instance is untouched.
+test "oom rollback fallback" {
+    if (envOr("ZYGOS_OOM_SWEEP_CHILD") != null) return;
+    const allocator = std.testing.allocator;
+    var store = vm.Store.init(allocator);
+    defer store.deinit();
+    var linker = vm.Linker.init(allocator);
+    defer linker.deinit();
+    var stash = NestedStash{};
+    const host_addr = try vm.createHostFunction(allocator, &store, .{ .params = &.{}, .results = &.{} }, nestedHostFn, &stash);
+    try linker.define("env", "h", .{ .func = host_addr });
+    var dec = zygos.Decoder.init(&MOD_E);
+    var mod = try dec.decode(allocator);
+    defer mod.deinit();
+    const before = censusOf(&store);
+    var failed = false;
+    if (vm.instantiate(allocator, &store, &mod, &linker)) |inst| {
+        inst.deinit();
+    } else |_| {
+        failed = true;
+    }
+    try std.testing.expect(failed);
+    const after = censusOf(&store);
+    try std.testing.expectEqual(before.funcs + 1 + 3, after.funcs);
+    try std.testing.expectEqual(before.tables + 1, after.tables);
+    try std.testing.expectEqual(before.mems + 1, after.mems);
+    try std.testing.expectEqual(before.globals + 2, after.globals);
+    try std.testing.expectEqual(before.tags, after.tags);
+    try std.testing.expectEqual(before.retired + 1, after.retired);
+    const nested = stash.instance orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(usize, 3), nested.func_addrs.len);
+    nested.deinit();
+    var nested_mod = stash.module orelse return error.TestUnexpectedResult;
+    nested_mod.deinit();
+}
+
+// Shared setup for the escape tests: instantiate W into a fresh
+// store and link its exported table under the name the fixtures
+// import. Returns the store, the linker and W's instance; the
+// caller deinits them in reverse order of dependence (instance,
+// linker, store).
+const EscapeSetup = struct {
+    store: vm.Store,
+    linker: vm.Linker,
+    w_instance: *vm.Instance,
+    w_module: zygos.Module,
+};
+
+fn escapeSetup(allocator: std.mem.Allocator) !EscapeSetup {
+    var store = vm.Store.init(allocator);
+    errdefer store.deinit();
+    var linker = vm.Linker.init(allocator);
+    errdefer linker.deinit();
+    var dec = zygos.Decoder.init(&MOD_W);
+    var mod = try dec.decode(allocator);
+    errdefer mod.deinit();
+    const w_inst = try vm.instantiate(allocator, &store, &mod, &linker);
+    for (w_inst.exports) |exp| {
+        if (std.mem.eql(u8, exp.name, "t")) {
+            try linker.define("W", "t", exp.value);
+        }
+    }
+    return .{ .store = store, .linker = linker, .w_instance = w_inst, .w_module = mod };
+}
+
+fn escapeTeardown(setup: *EscapeSetup) void {
+    setup.w_instance.deinit();
+    setup.w_module.deinit();
+    setup.linker.deinit();
+    setup.store.deinit();
+}
+
+// The escape guard for the segment phase: a failed instantiation
+// whose active element segment already published its function into
+// an imported table must not roll back. The published address has
+// to keep resolving, so the entities stay alive under the retired
+// instance even though nothing appended to the store meanwhile.
+test "oom rollback escape via element segment" {
+    if (envOr("ZYGOS_OOM_SWEEP_CHILD") != null) return;
+    const allocator = std.testing.allocator;
+    var setup = try escapeSetup(allocator);
+    defer escapeTeardown(&setup);
+    var dec = zygos.Decoder.init(&MOD_F_SEG);
+    var mod = try dec.decode(allocator);
+    defer mod.deinit();
+    var failed = false;
+    if (vm.instantiate(allocator, &setup.store, &mod, &setup.linker)) |inst| {
+        inst.deinit();
+    } else |_| {
+        failed = true;
+    }
+    try std.testing.expect(failed);
+    const after = censusOf(&setup.store);
+    try std.testing.expectEqual(@as(usize, 1), after.funcs);
+    try std.testing.expectEqual(@as(usize, 1), after.tables);
+    try std.testing.expectEqual(@as(usize, 1), after.mems);
+    try std.testing.expectEqual(@as(usize, 0), after.globals);
+    try std.testing.expectEqual(@as(usize, 0), after.tags);
+    try std.testing.expectEqual(@as(usize, 1), after.retired);
+    try std.testing.expectEqual(@as(?u32, 0), setup.store.tables.items[0].elements[0]);
+}
+
+// The escape guard for the start phase: a failed instantiation
+// whose start function already stored one of its function
+// addresses into an imported table must not roll back either.
+test "oom rollback escape via start function" {
+    if (envOr("ZYGOS_OOM_SWEEP_CHILD") != null) return;
+    const allocator = std.testing.allocator;
+    var setup = try escapeSetup(allocator);
+    defer escapeTeardown(&setup);
+    var dec = zygos.Decoder.init(&MOD_F_START);
+    var mod = try dec.decode(allocator);
+    defer mod.deinit();
+    var failed = false;
+    if (vm.instantiate(allocator, &setup.store, &mod, &setup.linker)) |inst| {
+        inst.deinit();
+    } else |_| {
+        failed = true;
+    }
+    try std.testing.expect(failed);
+    const after = censusOf(&setup.store);
+    try std.testing.expectEqual(@as(usize, 2), after.funcs);
+    try std.testing.expectEqual(@as(usize, 1), after.tables);
+    try std.testing.expectEqual(@as(usize, 0), after.mems);
+    try std.testing.expectEqual(@as(usize, 0), after.globals);
+    try std.testing.expectEqual(@as(usize, 0), after.tags);
+    try std.testing.expectEqual(@as(usize, 1), after.retired);
+    try std.testing.expectEqual(@as(?u32, 1), setup.store.tables.items[0].elements[0]);
 }

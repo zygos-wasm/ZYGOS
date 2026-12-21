@@ -211,6 +211,48 @@ pub fn instantiate(
         }
     }
 
+    // Census of the store's entity lists before this call attaches
+    // anything, with a count of what this call attaches, so a failed
+    // instantiation can remove exactly its own entities again (see
+    // the errdefer below). Nothing before this point in the call
+    // appends to the store's lists: the import loop only resolves.
+    const base = Attached{
+        .funcs = store.funcs.items.len,
+        .tables = store.tables.items.len,
+        .mems = store.mems.items.len,
+        .globals = store.globals.items.len,
+        .tags = store.tags.items.len,
+    };
+    var attached = Attached{};
+
+    // Escape channels: ways an address of this instance's entities
+    // can reach state owned by another instance before instantiation
+    // finishes. An active element segment writes this instance's
+    // function addresses into its target table, which may be an
+    // imported (shared) table. The start function can additionally
+    // write through any imported table or global, or hand a
+    // reference to any imported function it calls. Until such a
+    // channel has been exercised, no other instance can hold an
+    // address of the entities attached here.
+    var imports_table = false;
+    var imports_func_or_global = false;
+    for (module_val.imports) |imp| {
+        switch (imp.desc) {
+            .table => imports_table = true,
+            .func, .global => imports_func_or_global = true,
+            .memory, .tag => {},
+        }
+    }
+    var has_active_elem = false;
+    for (module_val.elements) |el| {
+        if (!el.passive and !el.declarative) {
+            has_active_elem = true;
+            break;
+        }
+    }
+    var segments_ran = false;
+    var start_ran = false;
+
     var instance = try allocator.create(Instance);
     instance.* = .{
         .store = store,
@@ -227,12 +269,28 @@ pub fn instantiate(
         .telemetry = store.telemetry,
     };
     transferred_quota = true;
-    var retire_on_err = false;
     errdefer {
-        if (retire_on_err) {
-            store.retired_instances.append(allocator, instance) catch instance.deinit();
-        } else {
+        const escaped = (segments_ran and imports_table and has_active_elem) or
+            (start_ran and (imports_table or imports_func_or_global));
+        if (!escaped and attachedCensusMatches(store, base, attached)) {
+            // Nothing outside this call appended to the store's
+            // lists while it ran and no escape channel was
+            // exercised, so the tail of every list is exactly what
+            // this call attached and nobody else can hold an
+            // address of it: destroy those entities and restore the
+            // lists to their pre-call lengths.
+            rollbackAttached(allocator, store, base);
             instance.deinit();
+        } else {
+            // Either code running under this call appended entities
+            // of its own above this call's (a host function reached
+            // from the start function), so the tail is not this
+            // call's to remove, or an address of this call's
+            // entities may already sit in another instance's table
+            // or global. Keep the entities alive and consistent
+            // under the retired instance instead; the store destroys
+            // them at teardown.
+            store.retired_instances.append(allocator, instance) catch instance.deinit();
         }
     }
 
@@ -268,6 +326,7 @@ pub fn instantiate(
         const addr = @as(u32, @intCast(store.tables.items.len));
         try store.tables.append(allocator, table_inst);
         table_transferred = true;
+        attached.tables += 1;
         try allocated_tables.append(allocator, addr);
     }
     if (allocated_tables.items.len > 0) {
@@ -293,6 +352,7 @@ pub fn instantiate(
         const addr = @as(u32, @intCast(store.mems.items.len));
         try store.mems.append(allocator, mem_inst);
         mem_transferred = true;
+        attached.mems += 1;
         try allocated_mems.append(allocator, addr);
     }
     if (allocated_mems.items.len > 0) {
@@ -336,6 +396,7 @@ pub fn instantiate(
         const addr = @as(u32, @intCast(store.funcs.items.len));
         try store.funcs.append(allocator, func_inst);
         func_transferred = true;
+        attached.funcs += 1;
         try allocated_funcs.append(allocator, addr);
     }
     if (allocated_funcs.items.len > 0) {
@@ -360,6 +421,7 @@ pub fn instantiate(
             global_inst.owner_types = instance.types;
             const addr = @as(u32, @intCast(store.globals.items.len));
             try store.globals.append(allocator, global_inst);
+            attached.globals += 1;
             full_slice[init_count] = addr;
             init_count += 1;
         }
@@ -393,6 +455,7 @@ pub fn instantiate(
         const addr = @as(u32, @intCast(store.tags.items.len));
         try store.tags.append(allocator, tag_inst);
         tag_transferred = true;
+        attached.tags += 1;
         try allocated_tags.append(allocator, addr);
     }
     if (allocated_tags.items.len > 0) {
@@ -425,9 +488,10 @@ pub fn instantiate(
     instance.exports = try exports_list.toOwnedSlice(allocator);
     exports_transferred = true;
 
-    retire_on_err = true;
+    segments_ran = true;
     try instance_store.initActiveSegments(allocator, store, instance, module_val);
 
+    start_ran = true;
     if (module_val.start) |start_idx| {
         if (start_idx >= instance.func_addrs.len) return error.InstantiationError;
         const start_addr = instance.func_addrs[start_idx];
@@ -455,4 +519,46 @@ pub fn instantiate(
         prometheus.global_metrics.instances_active.inc();
     }
     return instance;
+}
+
+/// Counts of entities in the store's lists, used to snapshot the
+/// store before an instantiation attaches its own entities and to
+/// recognize those entities again on the error path.
+const Attached = struct {
+    funcs: usize = 0,
+    tables: usize = 0,
+    mems: usize = 0,
+    globals: usize = 0,
+    tags: usize = 0,
+};
+
+fn attachedCensusMatches(store: *const Store, base: Attached, attached: Attached) bool {
+    return store.funcs.items.len == base.funcs + attached.funcs and
+        store.tables.items.len == base.tables + attached.tables and
+        store.mems.items.len == base.mems + attached.mems and
+        store.globals.items.len == base.globals + attached.globals and
+        store.tags.items.len == base.tags + attached.tags;
+}
+
+fn destroyTail(comptime T: type, list: *std.ArrayList(T), base_len: usize, allocator: std.mem.Allocator) void {
+    var i = list.items.len;
+    while (i > base_len) {
+        i -= 1;
+        list.items[i].deinit(allocator);
+    }
+    list.shrinkRetainingCapacity(base_len);
+}
+
+/// Destroys the entities an instantiation attached to the store and
+/// restores every entity list to its pre-instantiation length, in
+/// reverse order of attachment. Entity teardown does not read the
+/// owning instance, so the entities can be destroyed before the
+/// instance itself. Nothing here allocates, so the rollback cannot
+/// fail under the allocation failure that triggered it.
+fn rollbackAttached(allocator: std.mem.Allocator, store: *Store, base: Attached) void {
+    destroyTail(TagInstance, &store.tags, base.tags, allocator);
+    destroyTail(GlobalInstance, &store.globals, base.globals, allocator);
+    destroyTail(FunctionInstance, &store.funcs, base.funcs, allocator);
+    destroyTail(MemoryInstance, &store.mems, base.mems, allocator);
+    destroyTail(TableInstance, &store.tables, base.tables, allocator);
 }
