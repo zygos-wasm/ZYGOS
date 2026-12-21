@@ -260,6 +260,16 @@ pub const MemoryInstance = struct {
 
         if (use_software) {
             data = try allocator.alloc(u8, initial_bytes);
+            if (registered_quota) {
+                // The buffer is a plain allocation through the quota
+                // allocator, which already accounts for these bytes.
+                // Withdraw the manual registration made above so the
+                // initial bytes carry a single record, the one the
+                // allocator keeps and releases on free.
+                const qa: *QuotaAllocator = @ptrCast(@alignCast(allocator.ptr));
+                _ = qa.allocated_memory.fetchSub(initial_bytes, .monotonic);
+                registered_quota = false;
+            }
             if (initial_bytes > 0) {
                 @memset(data, 0);
             }

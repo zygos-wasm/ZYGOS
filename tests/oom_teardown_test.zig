@@ -377,3 +377,62 @@ test "oom rollback escape via start function" {
     try std.testing.expectEqual(@as(usize, 1), after.retired);
     try std.testing.expectEqual(@as(?u32, 1), setup.store.tables.items[0].elements[0]);
 }
+
+// Quota accounting symmetry: a memory created through a
+// QuotaAllocator is recorded exactly once while it lives, and
+// destroying it returns the counter to the value it had before
+// creation, in both backing modes. A virtual-backed memory never
+// passes its bytes through the allocator, so init and grow record
+// them through the manual registration and deinit subtracts them.
+// A software-backed memory is a plain allocation through the same
+// allocator, whose own accounting is the record. The test forces
+// each mode in turn and asserts the branch it meant to exercise is
+// the branch taken.
+test "oom quota accounting symmetry" {
+    if (envOr("ZYGOS_OOM_SWEEP_CHILD") != null) return;
+    const backing = std.testing.allocator;
+    const quota_max = 64 * 1024 * 1024;
+
+    // Software-backed arm.
+    vm.bounds_check.forceModeForTest(.software_explicit);
+    var qa_sw = vm.QuotaAllocator.init(backing, quota_max);
+    const sw_alloc = qa_sw.allocator();
+    const sw_before = qa_sw.allocated_memory.load(.monotonic);
+    var sw_mem = try vm.MemoryInstance.init(sw_alloc, .{ .min = 2, .max = 10 });
+    try std.testing.expect(sw_mem.virtual_mem == null);
+    const sw_after_init = qa_sw.allocated_memory.load(.monotonic);
+    try std.testing.expectEqual(@as(i64, 2), try sw_mem.grow(sw_alloc, 1));
+    const sw_after_grow = qa_sw.allocated_memory.load(.monotonic);
+    sw_mem.deinit(sw_alloc);
+    try std.testing.expectEqual(sw_before, qa_sw.allocated_memory.load(.monotonic));
+
+    // Virtual-backed arm (the control).
+    vm.bounds_check.forceModeForTest(.hardware_mmu);
+    var qa_hw = vm.QuotaAllocator.init(backing, quota_max);
+    const hw_alloc = qa_hw.allocator();
+    const hw_before = qa_hw.allocated_memory.load(.monotonic);
+    var hw_mem = try vm.MemoryInstance.init(hw_alloc, .{ .min = 2, .max = 10 });
+    try std.testing.expect(hw_mem.virtual_mem != null);
+    const hw_after_init = qa_hw.allocated_memory.load(.monotonic);
+    try std.testing.expectEqual(@as(i64, 2), try hw_mem.grow(hw_alloc, 1));
+    const hw_after_grow = qa_hw.allocated_memory.load(.monotonic);
+    hw_mem.deinit(hw_alloc);
+    try std.testing.expectEqual(hw_before, qa_hw.allocated_memory.load(.monotonic));
+
+    // Failure arm: when the allocation after the software buffer
+    // fails, the error path must also settle the counter exactly.
+    // The buffer's record is released by the free, and the withdrawn
+    // registration must not be subtracted a second time by the
+    // error defer that guards the rest of init.
+    vm.bounds_check.forceModeForTest(.software_explicit);
+    var failing = std.testing.FailingAllocator.init(backing, .{});
+    failing.fail_index = 1;
+    var qa_err = vm.QuotaAllocator.init(failing.allocator(), quota_max);
+    const err_alloc = qa_err.allocator();
+    try std.testing.expectError(error.OutOfMemory, vm.MemoryInstance.init(err_alloc, .{ .min = 2, .max = 10 }));
+    try std.testing.expectEqual(@as(usize, 0), qa_err.allocated_memory.load(.monotonic));
+
+    // Both modes record the same bytes for the same memory.
+    try std.testing.expectEqual(hw_after_init - hw_before, sw_after_init - sw_before);
+    try std.testing.expectEqual(hw_after_grow - hw_before, sw_after_grow - sw_before);
+}
