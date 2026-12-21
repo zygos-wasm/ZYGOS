@@ -7,10 +7,11 @@
 //! even when live memory is stable.
 //!
 //! Solution: A pluggable `MemoryCompactor` that:
-//!   1. Tracks allocation churn via an instrumented arena allocator wrapper.
+//!   1. Tracks live bytes: the pool it is attached to reports the linear
+//!      memory it manages on every release.
 //!   2. Detects fragmentation: (rss - live_bytes) / rss > threshold.
-//!   3. Triggers compaction: serializes all live Store state → frees old arena →
-//!      re-allocates fresh arena → deserializes state back.
+//!   3. Triggers compaction: resets the pool's idle stores to the snapshot
+//!      baseline, returning their dirty pages to the OS.
 //!   4. Integrates with `InstancePool.release()` to run compaction checks
 //!      periodically without blocking the hot path.
 
@@ -230,16 +231,54 @@ pub fn getCurrentRss() usize {
     return 0;
 }
 
-/// The primary compaction engine.
-/// Integrate with `InstancePool` to periodically compact host allocator state.
+/// The primary compaction engine. When a compactor is attached to an
+/// `InstancePool`, `InstancePool.release` runs its check through
+/// `onPoolRelease`, so idle stores are reset to the snapshot baseline
+/// under the configured policy.
 pub const MemoryCompactor = struct {
     policy: CompactionPolicy,
     stats: CompactionStats = .{},
     releases_since_check: u32 = 0,
     allocator: std.mem.Allocator,
+    /// Scratch list of the pool's idle stores, rebuilt by
+    /// `onPoolRelease` on each call so the release path does not
+    /// allocate on every release.
+    pool_scratch: std.ArrayList(*vm.Store) = .empty,
 
     pub fn init(allocator: std.mem.Allocator, policy: CompactionPolicy) MemoryCompactor {
         return .{ .policy = policy, .allocator = allocator };
+    }
+
+    /// Releases the scratch state kept for pool integration. The
+    /// compactor owns no other heap state.
+    pub fn deinit(self: *MemoryCompactor) void {
+        self.pool_scratch.deinit(self.allocator);
+    }
+
+    fn storeMemoryBytes(store: *const vm.Store) usize {
+        var total: usize = 0;
+        for (store.mems.items) |*mem| total += mem.data.len;
+        return total;
+    }
+
+    /// Pool integration entry point: `InstancePool.release` calls
+    /// this after a store returns to the pool, while the pool mutex
+    /// is held. Refreshes `live_bytes` from the linear memory the
+    /// pool actually manages, then runs the release check over the
+    /// pool's idle stores. Checked-out stores are serving live
+    /// guests and are never reset here. One compactor serves one
+    /// pool: the pool mutex is what serializes these calls.
+    pub fn onPoolRelease(self: *MemoryCompactor, pool: *snapshot.InstancePool) !void {
+        var live: usize = 0;
+        for (pool.warm_stores.items) |w| live += storeMemoryBytes(w.store);
+        for (pool.checked_out_stores.items) |w| live += storeMemoryBytes(w.store);
+        self.stats.live_bytes = live;
+
+        self.pool_scratch.clearRetainingCapacity();
+        for (pool.warm_stores.items) |w| {
+            try self.pool_scratch.append(self.allocator, w.store);
+        }
+        try self.onRelease(self.pool_scratch.items, pool.snapshot);
     }
 
     pub fn onRelease(
@@ -364,6 +403,7 @@ test "MemoryCompactor onRelease execution" {
     };
 
     var compactor_obj = MemoryCompactor.init(allocator, policy);
+    defer compactor_obj.deinit();
     compactor_obj.stats.live_bytes = 1024;
 
     var pool_stores = [_]*vm.Store{&store};

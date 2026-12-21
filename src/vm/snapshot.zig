@@ -475,6 +475,7 @@ pub const InstancePool = struct {
     lazy_arena: LazyPageArena = .{},
     lazy_slot_pages: std.AutoHashMapUnmanaged(u32, std.ArrayListUnmanaged(LazyDirtyEntry)) = .empty,
     mutex: @import("../module.zig").BlockingMutex = .{},
+    compactor: ?*@import("compactor.zig").MemoryCompactor = null,
 
     /// A store the pool created for the store form of acquire, with
     /// the instance that carries the snapshot state inside it.
@@ -741,9 +742,8 @@ pub const InstancePool = struct {
         return store;
     }
 
-    /// Returns a warm store to the pool (reset on the next acquire,
-    /// not here). Releasing a store the pool did not hand out is
-    /// error.StoreNotFromPool.
+    /// Returns a warm store to the pool (reset on the next acquire, not here) and
+    /// runs the attached compactor's check, if any; a foreign store is error.StoreNotFromPool.
     pub fn release(self: *InstancePool, store: *vm.Store) !void {
         self.mutex.lock();
         defer self.mutex.unlock();
@@ -751,6 +751,7 @@ pub const InstancePool = struct {
             if (w.store == store) {
                 _ = self.checked_out_stores.swapRemove(i);
                 try self.warm_stores.append(self.allocator, w);
+                if (self.compactor) |c| try c.onPoolRelease(self);
                 return;
             }
         }

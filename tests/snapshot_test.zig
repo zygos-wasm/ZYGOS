@@ -422,3 +422,107 @@ test "Incremental CoW snapshot capture timing" {
     std.debug.print("  [1 dirty page of 256]    : {d} ns ({d:.3} us)\n", .{ min_small_ns, @as(f64, @floatFromInt(min_small_ns)) / 1000.0 });
     std.debug.print("  [128 dirty pages of 256] : {d} ns ({d:.3} us)\n", .{ min_large_ns, @as(f64, @floatFromInt(min_large_ns)) / 1000.0 });
 }
+
+test "InstancePool release runs the attached MemoryCompactor check" {
+    const allocator = std.testing.allocator;
+
+    // Minimal module: one memory (1 page) and one immutable i32 global.
+    const wasm_bytes = &[_]u8{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic + version
+        0x05, 0x03, 0x01, 0x00, 0x01, // memory section: 1 memory, min 1 page
+        0x06, 0x06, 0x01, 0x7f, 0x00, 0x41, 0x07, 0x0b, // global section: i32 = 7
+    };
+
+    var module = try zygos.parseAndValidate(allocator, wasm_bytes);
+    defer module.deinit();
+    var linker = zygos.Linker.init(allocator);
+    defer linker.deinit();
+
+    // Source store with a live instance, filled with a known pattern:
+    // the snapshot taken from it carries the CoW backing handle the
+    // compaction cycle resets idle stores against.
+    var src_store = zygos.vm.Store.init(allocator);
+    defer src_store.deinit();
+    const src_inst = try zygos.instantiate(allocator, &src_store, &module, &linker);
+    defer src_inst.deinit();
+    const src_mem = &src_store.mems.items[src_inst.mem_addrs[0]];
+    @memset(src_mem.data, 0x33);
+
+    const snap = try src_store.snapshot(allocator);
+    defer snap.deinit();
+    // Fixture premise, executed: a snapshot of a virtual-memory-backed
+    // instance carries the backing the cycle maps from.
+    try std.testing.expect(snap.memory_backing != null);
+
+    // Arm 1: compactor attached, policy fires on the first release.
+    {
+        const pool = try zygos.InstancePool.init(allocator, snap, &module, &linker, 2);
+        defer pool.deinit();
+
+        var compactor = zygos.compactor.MemoryCompactor.init(allocator, .{
+            .fragmentation_threshold = 0.1,
+            .min_release_interval = 1,
+            .max_rss_bytes = 512 * 1024 * 1024,
+        });
+        defer compactor.deinit();
+        pool.compactor = &compactor;
+
+        const warm = try pool.acquire();
+        const mem = &warm.mems.items[0];
+        // Acquire laid the snapshot image down.
+        try std.testing.expectEqual(@as(u8, 0x33), mem.data[1234]);
+        mem.data[1234] = 0x77;
+
+        try pool.release(warm);
+
+        // The release itself ran the cycle: the returned store is back
+        // at the snapshot baseline before any re-acquire reset, and
+        // live_bytes was fed from the pool's real state (one warm store
+        // holding one 64 KiB page).
+        try std.testing.expectEqual(@as(usize, 1), compactor.stats.compaction_count);
+        try std.testing.expectEqual(@as(u8, 0x33), mem.data[1234]);
+        try std.testing.expectEqual(@as(usize, 65536), compactor.stats.live_bytes);
+    }
+
+    // Arm 2: compactor attached, but the policy interval has not been
+    // reached, so the gate holds and nothing is reset at release time.
+    {
+        const pool = try zygos.InstancePool.init(allocator, snap, &module, &linker, 2);
+        defer pool.deinit();
+
+        var compactor = zygos.compactor.MemoryCompactor.init(allocator, .{
+            .fragmentation_threshold = 0.1,
+            .min_release_interval = 1000,
+            .max_rss_bytes = 512 * 1024 * 1024,
+        });
+        defer compactor.deinit();
+        pool.compactor = &compactor;
+
+        const warm = try pool.acquire();
+        const mem = &warm.mems.items[0];
+        mem.data[1234] = 0x77;
+
+        try pool.release(warm);
+
+        try std.testing.expectEqual(@as(usize, 0), compactor.stats.compaction_count);
+        try std.testing.expectEqual(@as(u8, 0x77), mem.data[1234]);
+    }
+
+    // Arm 3: no compactor attached. Release alone does not reset; the
+    // reset still happens on the next acquire, exactly as before.
+    {
+        const pool = try zygos.InstancePool.init(allocator, snap, &module, &linker, 2);
+        defer pool.deinit();
+
+        const warm = try pool.acquire();
+        const mem = &warm.mems.items[0];
+        mem.data[1234] = 0x77;
+
+        try pool.release(warm);
+        try std.testing.expectEqual(@as(u8, 0x77), mem.data[1234]);
+
+        const again = try pool.acquire();
+        try std.testing.expectEqual(@as(u8, 0x33), again.mems.items[0].data[1234]);
+        try pool.release(again);
+    }
+}
