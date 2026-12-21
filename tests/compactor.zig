@@ -87,6 +87,198 @@ fn dirtyAndReclaimCycle(mem_instance: *zygos.vm.MemoryInstance, vmem: *zygos.vm.
     try vmem.reset_pages();
 }
 
+// Per-mapping RSS breakdown for the failure branch of the test below,
+// ported from the round-2 smaps probe (validated on the failing runner
+// by the A' run of that round): totals by mapping category plus the
+// largest resident mappings, read from /proc/self/smaps. The categories
+// are the probe's: the VM region by address range, anonymous, heap,
+// stack, the test binary's own file pages, libc file pages, other file
+// pages, and kernel-named special mappings. The test records the
+// breakdown at the baseline point and, only if the bound fails, again
+// at the failure point, and the failure branch prints both plus the
+// per-category delta -- the same record-silently, print-on-failure
+// pattern as the poll trace. Neither snapshot changes the sampling,
+// the bound, or the reclaim procedure under test.
+const MappingCats = struct {
+    vmregion: usize = 0,
+    anon: usize = 0,
+    heap: usize = 0,
+    stack: usize = 0,
+    file_self: usize = 0,
+    file_libc: usize = 0,
+    file_other: usize = 0,
+    special: usize = 0,
+
+    fn total(self: MappingCats) usize {
+        return self.vmregion + self.anon + self.heap + self.stack +
+            self.file_self + self.file_libc + self.file_other + self.special;
+    }
+};
+
+const LargestMapping = struct {
+    rss: usize = 0,
+    header: [160]u8 = undefined,
+    header_len: usize = 0,
+};
+
+const MappingBreakdown = struct {
+    cats: MappingCats = .{},
+    largest: [24]LargestMapping = undefined,
+    largest_count: usize = 0,
+};
+
+const proc_io = struct {
+    extern "c" fn open(path: [*:0]const u8, oflag: c_int, ...) c_int;
+    extern "c" fn read(fd: c_int, buf: [*]u8, count: usize) isize;
+    extern "c" fn close(fd: c_int) c_int;
+};
+
+fn readProcSelfFile(path: [*:0]const u8, buf: []u8) ?[]u8 {
+    const fd = proc_io.open(path, 0);
+    if (fd < 0) return null;
+    defer _ = proc_io.close(fd);
+    var total: usize = 0;
+    while (total < buf.len) {
+        const n_raw = proc_io.read(fd, buf[total..].ptr, buf.len - total);
+        if (n_raw < 0) return null;
+        if (n_raw == 0) break;
+        total += @intCast(n_raw);
+    }
+    return buf[0..total];
+}
+
+fn recoverPathname(line: []const u8) []const u8 {
+    // Header fields: addr perms offset dev inode pathname?
+    var i: usize = 0;
+    var fields: usize = 0;
+    while (i < line.len and fields < 5) {
+        while (i < line.len and (line[i] == ' ' or line[i] == '\t')) i += 1;
+        while (i < line.len and line[i] != ' ' and line[i] != '\t') i += 1;
+        fields += 1;
+    }
+    while (i < line.len and (line[i] == ' ' or line[i] == '\t')) i += 1;
+    if (i >= line.len) return "";
+    return line[i..];
+}
+
+fn isSmapsHeader(line: []const u8) bool {
+    // Header line: "<hex>-<hex> <perms4> <hex> <dev> <inode>  <pathname?>"
+    if (line.len < 20) return false;
+    const dash = std.mem.indexOfScalar(u8, line, '-') orelse return false;
+    if (dash == 0 or dash > 16) return false;
+    for (line[0..dash]) |ch| {
+        const ok = (ch >= '0' and ch <= '9') or (ch >= 'a' and ch <= 'f');
+        if (!ok) return false;
+    }
+    const sp = std.mem.indexOfScalar(u8, line, ' ') orelse return false;
+    if (sp + 5 > line.len) return false;
+    for (line[sp + 1 .. sp + 5]) |ch| {
+        if (std.mem.indexOfScalar(u8, "rwxps-", ch) == null) return false;
+    }
+    return true;
+}
+
+fn noteLargestMapping(out: *MappingBreakdown, rss: usize, header: []const u8) void {
+    if (rss == 0) return;
+    var pos: usize = 0;
+    while (pos < out.largest_count and out.largest[pos].rss >= rss) : (pos += 1) {}
+    if (pos >= out.largest.len) return;
+    const last: usize = if (out.largest_count < out.largest.len) out.largest_count else out.largest.len - 1;
+    var i: usize = last;
+    while (i > pos) : (i -= 1) {
+        out.largest[i] = out.largest[i - 1];
+    }
+    const n = @min(header.len, out.largest[pos].header.len);
+    @memcpy(out.largest[pos].header[0..n], header[0..n]);
+    out.largest[pos].header_len = n;
+    out.largest[pos].rss = rss;
+    if (out.largest_count < out.largest.len) out.largest_count += 1;
+}
+
+// Parse /proc/self/smaps held in `data`; sum the Rss: field of each
+// mapping into categories and keep the largest resident mappings.
+// vm_lo..vm_hi is the committed VM region range.
+fn parseSmapsBreakdown(data: []const u8, vm_lo: usize, vm_hi: usize) MappingBreakdown {
+    var out = MappingBreakdown{};
+    var cur_cat: *usize = &out.cats.anon; // scratch pointer, reset per mapping
+    var cur_header: []const u8 = "";
+    var cur_valid = false;
+    var lines = std.mem.splitScalar(u8, data, '\n');
+    while (lines.next()) |line| {
+        if (isSmapsHeader(line)) {
+            cur_valid = true;
+            cur_header = line;
+            const dash = std.mem.indexOfScalar(u8, line, '-').?;
+            const start = std.fmt.parseInt(usize, line[0..dash], 16) catch 0;
+            const path = recoverPathname(line);
+            if (start >= vm_lo and start < vm_hi) {
+                cur_cat = &out.cats.vmregion;
+            } else if (path.len == 0) {
+                cur_cat = &out.cats.anon;
+            } else if (std.mem.eql(u8, path, "[heap]")) {
+                cur_cat = &out.cats.heap;
+            } else if (std.mem.startsWith(u8, path, "[stack")) {
+                cur_cat = &out.cats.stack;
+            } else if (std.mem.startsWith(u8, path, "[")) {
+                cur_cat = &out.cats.special;
+            } else {
+                const base = std.fs.path.basename(path);
+                if (std.mem.indexOf(u8, base, "compactor") != null or std.mem.indexOf(u8, base, "test") != null) {
+                    cur_cat = &out.cats.file_self;
+                } else if (std.mem.startsWith(u8, base, "libc") or std.mem.startsWith(u8, base, "ld-") or std.mem.startsWith(u8, base, "libm") or std.mem.startsWith(u8, base, "libdl") or std.mem.startsWith(u8, base, "libpthread") or std.mem.startsWith(u8, base, "librt")) {
+                    cur_cat = &out.cats.file_libc;
+                } else {
+                    cur_cat = &out.cats.file_other;
+                }
+            }
+            continue;
+        }
+        if (cur_valid and std.mem.startsWith(u8, line, "Rss:")) {
+            var it = std.mem.tokenizeAny(u8, line["Rss:".len..], " \t");
+            const num = it.next() orelse continue;
+            const kb = std.fmt.parseInt(usize, num, 10) catch continue;
+            const bytes = kb * 1024;
+            cur_cat.* += bytes;
+            noteLargestMapping(&out, bytes, cur_header);
+        }
+    }
+    return out;
+}
+
+var smaps_scratch: [2 * 1024 * 1024]u8 = undefined;
+
+// Linux-only: on other platforms there is no /proc to read and the
+// breakdown stays absent (the caller treats null as "no breakdown").
+fn snapshotMappingBreakdown(vmem: *zygos.vm.virtual_mem.VirtualMemory) ?MappingBreakdown {
+    if (comptime builtin.os.tag == .linux) {
+        const data = readProcSelfFile("/proc/self/smaps", &smaps_scratch) orelse return null;
+        const vm_lo = @intFromPtr(vmem.base_ptr);
+        const vm_hi = vm_lo + vmem.committed_size;
+        return parseSmapsBreakdown(data, vm_lo, vm_hi);
+    } else {
+        return null;
+    }
+}
+
+fn printMappingCats(label: []const u8, cats: MappingCats) void {
+    std.debug.print("compactor RSS mapping breakdown {s} (bytes): vmregion={d} anon={d} heap={d} stack={d} file_self={d} file_libc={d} file_other={d} special={d} total={d}\n", .{ label, cats.vmregion, cats.anon, cats.heap, cats.stack, cats.file_self, cats.file_libc, cats.file_other, cats.special, cats.total() });
+}
+
+fn catDelta(fin: usize, base: usize) i64 {
+    return @as(i64, @intCast(fin)) - @as(i64, @intCast(base));
+}
+
+fn printMappingDelta(base: MappingCats, fin: MappingCats) void {
+    std.debug.print("compactor RSS mapping delta failure-minus-baseline (bytes): vmregion={d} anon={d} heap={d} stack={d} file_self={d} file_libc={d} file_other={d} special={d} total={d}\n", .{ catDelta(fin.vmregion, base.vmregion), catDelta(fin.anon, base.anon), catDelta(fin.heap, base.heap), catDelta(fin.stack, base.stack), catDelta(fin.file_self, base.file_self), catDelta(fin.file_libc, base.file_libc), catDelta(fin.file_other, base.file_other), catDelta(fin.special, base.special), catDelta(fin.total(), base.total()) });
+}
+
+fn printLargestMappings(label: []const u8, bd: MappingBreakdown) void {
+    std.debug.print("compactor RSS largest mappings {s}:\n", .{label});
+    for (bd.largest[0..bd.largest_count]) |entry| {
+        std.debug.print("compactor RSS mapping rss={d} {s}\n", .{ entry.rss, entry.header[0..entry.header_len] });
+    }
+}
+
 test "Long-Duration RSS Memory Stability & Zero Degradation Test" {
     const allocator = std.testing.allocator;
 
@@ -136,6 +328,13 @@ test "Long-Duration RSS Memory Stability & Zero Degradation Test" {
     while (warm_up < 10) : (warm_up += 1) {
         try dirtyAndReclaimCycle(mem_instance, vmem, 0);
     }
+    // Record the per-mapping breakdown at the baseline point, before
+    // the baseline sample below: the pages this diagnostic itself
+    // touches (its buffer and code) then belong to the baseline
+    // instead of being charged to the measured window. The success
+    // path stays silent -- the breakdown is printed only by the
+    // failure branch below, next to the poll trace.
+    const mapping_baseline = snapshotMappingBreakdown(vmem);
     const rss_after_reclaim = getCurrentRssBytes() orelse return error.SkipZigTest;
     try std.testing.expect(rss_after_reclaim < rss_peak - 8 * 1024 * 1024);
 
@@ -177,6 +376,17 @@ test "Long-Duration RSS Memory Stability & Zero Degradation Test" {
             std.debug.print(" {d}", .{sample});
         }
         std.debug.print("\n", .{});
+        if (mapping_baseline) |baseline| {
+            if (snapshotMappingBreakdown(vmem)) |failure_breakdown| {
+                printMappingCats("at baseline", baseline.cats);
+                printMappingCats("at failure", failure_breakdown.cats);
+                printMappingDelta(baseline.cats, failure_breakdown.cats);
+                printLargestMappings("at baseline", baseline);
+                printLargestMappings("at failure", failure_breakdown);
+            } else {
+                std.debug.print("compactor RSS mapping breakdown unavailable at the failure point (smaps read failed)\n", .{});
+            }
+        }
     }
     try std.testing.expect(rss_final <= rss_after_reclaim + 2 * 1024 * 1024);
 }
