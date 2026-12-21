@@ -177,14 +177,19 @@ pub const ArmDotProductEmitter = struct {
     }
 };
 
-/// Intel AMX (Advanced Matrix Extensions) TMM Tile Configuration (64 bytes, 64-byte aligned)
+/// Intel AMX (Advanced Matrix Extensions) TMM Tile Configuration (64 bytes, 64-byte aligned).
+/// The field offsets are the architectural TILECFG layout (Intel SDM,
+/// LDTILECFG): colsb at byte 16, rows at byte 48, and every reserved
+/// byte zero. An image that places the row counts anywhere else is an
+/// invalid configuration, and LDTILECFG faults on it with #GP.
 pub const AmxTileConfig = extern struct {
     palette_id: u8 align(64) = 1,
     start_row: u8 = 0,
     reserved: [14]u8 = @splat(0),
     colsb: [8]u16 = @splat(0), // bytes per row for tiles 0..7 (up to 64 bytes)
+    reserved2: [16]u8 = @splat(0),
     rows: [8]u8 = @splat(0), // number of rows for tiles 0..7 (up to 16 rows)
-    reserved2: [8]u8 = @splat(0),
+    reserved3: [8]u8 = @splat(0),
 };
 
 /// Intel AMX Acceleration Engine

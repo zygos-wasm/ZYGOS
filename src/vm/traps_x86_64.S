@@ -4,6 +4,7 @@
 .global zygosReadPkru
 .global zygosAmxLoadTileConfig
 .global zygosAmxReleaseTiles
+.global zygosAmxTileZero
 .global zygosAmxBf16GemmTile
 .global zygosSgxEnterAndScrub
 .global zygosSaveXmmRegs
@@ -80,6 +81,14 @@ zygosAmxReleaseTiles:
     ret
     .att_syntax
 .size zygosAmxReleaseTiles, .-zygosAmxReleaseTiles
+
+.type zygosAmxTileZero, @function
+zygosAmxTileZero:
+    .intel_syntax noprefix
+    .byte 0xc4, 0xe2, 0x7b, 0x49, 0xc0
+    ret
+    .att_syntax
+.size zygosAmxTileZero, .-zygosAmxTileZero
 
 .type zygosAmxBf16GemmTile, @function
 zygosAmxBf16GemmTile:
@@ -302,6 +311,11 @@ zygosAmxLoadTileConfig:
 zygosAmxReleaseTiles:
     .intel_syntax noprefix
     .byte 0xc4, 0xe2, 0x78, 0x49, 0xc0
+    ret
+
+zygosAmxTileZero:
+    .intel_syntax noprefix
+    .byte 0xc4, 0xe2, 0x7b, 0x49, 0xc0
     ret
 
 zygosAmxBf16GemmTile:
