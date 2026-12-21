@@ -68,8 +68,14 @@ const NativeCallArgs = extern struct {
 extern fn zygosAotInvokeNativeAbi(call_args: *NativeCallArgs) callconv(.c) void;
 
 fn invokeNativeAbi(call_args: *NativeCallArgs) void {
-    if (comptime builtin.cpu.arch != .x86_64) return;
-    zygosAotInvokeNativeAbi(call_args);
+    if (comptime builtin.cpu.arch == .x86_64) {
+        zygosAotInvokeNativeAbi(call_args);
+    } else if (comptime builtin.cpu.arch == .aarch64 and builtin.os.tag != .windows) {
+        // The AAPCS64 trampoline in src/vm/traps_aarch64.S. The
+        // Windows ARM64 ABI differs from AAPCS64 and stays without
+        // a trampoline, mirroring src/aot/instance.zig.
+        zygosAotInvokeNativeAbi(call_args);
+    }
 }
 
 fn isScalarType(t: types.ValType) bool {
@@ -100,20 +106,35 @@ fn valueBits(val: Value) u64 {
     };
 }
 
+/// Targets with a native-ABI trampoline for this route: x86_64
+/// (SysV and Win64 marshalling) and aarch64 outside Windows
+/// (AAPCS64 marshalling). Windows ARM64 stays refused: its ABI
+/// differs from AAPCS64 and has no trampoline, exactly as the AOT
+/// instance refuses it.
+fn routeSupported() bool {
+    return builtin.cpu.arch == .x86_64 or
+        (builtin.cpu.arch == .aarch64 and builtin.os.tag != .windows);
+}
+
 /// Calls a plain C host function (raw `c_func`, neither w3c nor FFI) with
 /// its real C signature and writes the converted result into `results`.
 ///
 /// The supported class is: any number of parameters of the scalar
 /// or handle-reference types (i32/i64/f32/f64/funcref/externref) and
-/// zero or one result of the same set, on x86_64. The descriptor
-/// stub also exists for AAPCS64, but this route's marshalling below
-/// is the SysV register layout (six integer registers), so the
-/// route stays x86_64-only until an AAPCS64 marshalling joins it.
-/// Every other case (a v128 or heap-reference parameter, a result
-/// outside the set, more than one result, or a non-x86_64 target)
-/// returns error.UnsupportedHostSignature and the function is NOT
-/// called: a named refusal instead of a wrong-convention call with
-/// a silently wrong result.
+/// zero or one result of the same set. The route runs where a
+/// native-ABI trampoline serves it: x86_64, with the Win64 and
+/// SysV marshallings, and aarch64 outside Windows, with the
+/// AAPCS64 marshalling (eight integer and eight float registers,
+/// independent counters, stack overflow in parameter order). The
+/// plain C callee takes exactly the wasm signature: unlike the
+/// AOT invokeGeneric path, whose compiled callee also takes the
+/// VmContext in the first integer register, this route's first
+/// register is the first parameter. Every other case (a v128 or
+/// heap-reference parameter, a result outside the set, more than
+/// one result, or a target without a trampoline, Windows ARM64
+/// among them) returns error.UnsupportedHostSignature and the
+/// function is NOT called: a named refusal instead of a
+/// wrong-convention call with a silently wrong result.
 pub fn callPlainCFunc(
     allocator: std.mem.Allocator,
     cf: *const anyopaque,
@@ -128,7 +149,7 @@ pub fn callPlainCFunc(
     if (func_type.results.len == 1 and !isSupportedType(func_type.results[0])) {
         return error.UnsupportedHostSignature;
     }
-    if (comptime builtin.cpu.arch != .x86_64) return error.UnsupportedHostSignature;
+    if (comptime !routeSupported()) return error.UnsupportedHostSignature;
 
     var stack_buf: std.ArrayList(u64) = .empty;
     defer stack_buf.deinit(allocator);
@@ -152,9 +173,13 @@ pub fn callPlainCFunc(
             }
         }
     } else {
-        // SysV: integer and float parameters consume independent
-        // register counters (6 GP, 8 FP); overflow goes to the stack in
-        // parameter order.
+        // POSIX: integer and float parameters consume independent
+        // register counters; overflow goes to the stack in parameter
+        // order. The integer sequence is six registers under SysV
+        // and eight under AAPCS64, mirroring the invokeGeneric
+        // marshalling in src/aot/instance.zig; the float sequence
+        // is eight on both.
+        const gp_cap: usize = if (comptime builtin.cpu.arch == .aarch64) 8 else 6;
         var gp_idx: usize = 0;
         var fp_idx: usize = 0;
         for (args, func_type.params) |arg, pt| {
@@ -166,7 +191,7 @@ pub fn callPlainCFunc(
                 } else {
                     try stack_buf.append(allocator, bits);
                 }
-            } else if (gp_idx < 6) {
+            } else if (gp_idx < gp_cap) {
                 call_args.gp[gp_idx] = bits;
                 gp_idx += 1;
             } else {
