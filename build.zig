@@ -33,6 +33,9 @@ fn createZygosModule(b: *std.Build, cfg: ModuleConfig) *std.Build.Module {
     } else if (cfg.target.result.cpu.arch == .x86 and cfg.target.result.os.tag == .windows) {
         mod.addAssemblyFile(b.path("src/vm/traps_x86_win.S"));
     }
+    if (cfg.target.result.cpu.arch == .aarch64) {
+        mod.addAssemblyFile(b.path("src/vm/traps_aarch64.S"));
+    }
     if (cfg.target.result.os.tag == .windows) {
         mod.linkSystemLibrary("ws2_32", .{});
     }

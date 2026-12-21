@@ -1156,3 +1156,78 @@ test "aot cross-arch battery: marshalling" {
         try expectOutcome("spill17", exp, got, M64);
     }
 }
+
+fn bridgeHostAddI64(_: ?*anyopaque, _: std.mem.Allocator, _: *zygos.Store, args: []const zygos.Value, results: []zygos.Value) zygos.WasmError!void {
+    results[0] = .{ .i64 = args[0].i64 + args[1].i64 };
+}
+
+fn bridgeHostAddF64(_: ?*anyopaque, _: std.mem.Allocator, _: *zygos.Store, args: []const zygos.Value, results: []zygos.Value) zygos.WasmError!void {
+    results[0] = .{ .f64 = args[0].f64 + args[1].f64 };
+}
+
+test "aot cross-arch battery: GOT bridge for store-convention host functions" {
+    if (!arch_ok) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+
+    // Imports env.add_i64 and env.add_f64, both registered WITHOUT
+    // a raw C pointer, so resolveGOT must route the compiled calls
+    // through the import trampoline stub into the bridge callback.
+    // call_i64 / call_f64 forward their arguments to the imports.
+    const wasm = &[_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x0D, 0x02,
+        0x60, 0x02, 0x7E, 0x7E, 0x01, 0x7E, // type 0: (i64, i64) -> i64
+        0x60, 0x02, 0x7C, 0x7C, 0x01, 0x7C, // type 1: (f64, f64) -> f64
+        0x02, 0x1D, 0x02, 0x03, 'e',  'n',
+        'v',  0x07, 'a',  'd',  'd',  '_',
+        'i',  '6',  '4',  0x00, 0x00, 0x03,
+        'e',  'n',  'v',  0x07, 'a',  'd',
+        'd',  '_',  'f',  '6',  '4',  0x00,
+        0x01, 0x03, 0x03, 0x02, 0x00, 0x01,
+        0x07, 0x17, 0x02, 0x08, 'c',  'a',
+        'l',  'l',  '_',  'i',  '6',  '4',
+        0x00, 0x02, 0x08, 'c',  'a',  'l',
+        'l',  '_',  'f',  '6',  '4',  0x00,
+        0x03, 0x0A, 0x13, 0x02, 0x08, 0x00,
+        0x20, 0x00, 0x20, 0x01, 0x10, 0x00,
+        0x0B, 0x08, 0x00, 0x20, 0x00, 0x20,
+        0x01, 0x10, 0x01, 0x0B,
+    };
+
+    var dec = zygos.Decoder.init(wasm);
+    var mod = try dec.decode(allocator);
+    defer mod.deinit();
+
+    var instance = try zygos.compileModule(allocator, &mod);
+    defer instance.deinit();
+
+    var store = zygos.Store.init(allocator);
+    defer store.deinit();
+    var linker = zygos.Linker.init(allocator);
+    defer linker.deinit();
+
+    const defs = [_]struct { name: []const u8, vt: zygos.types.ValType, func: *const fn (?*anyopaque, std.mem.Allocator, *zygos.Store, []const zygos.Value, []zygos.Value) zygos.WasmError!void }{
+        .{ .name = "add_i64", .vt = .i64, .func = bridgeHostAddI64 },
+        .{ .name = "add_f64", .vt = .f64, .func = bridgeHostAddF64 },
+    };
+    for (defs) |def| {
+        const params = try allocator.dupe(zygos.types.ValType, &[_]zygos.types.ValType{ def.vt, def.vt });
+        const results = try allocator.dupe(zygos.types.ValType, &[_]zygos.types.ValType{def.vt});
+        const func_addr = @as(u32, @intCast(store.funcs.items.len));
+        try store.funcs.append(allocator, .{
+            .host = .{
+                .type = .{ .params = params, .results = results },
+                .func = def.func,
+            },
+        });
+        try linker.define("env", def.name, .{ .func = func_addr });
+    }
+
+    try instance.resolveGOT(&store, &linker, &mod);
+
+    const res_i = try instance.invoke(2, &[_]i64{ 15, 27 });
+    try std.testing.expectEqual(@as(i64, 42), res_i);
+
+    const res_f = try instance.invokeGeneric(3, &.{ .{ .f64 = 1.5 }, .{ .f64 = 2.25 } });
+    try std.testing.expectEqual(@as(f64, 3.75), res_f.f64);
+}

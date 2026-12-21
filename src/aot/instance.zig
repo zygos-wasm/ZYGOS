@@ -10,7 +10,7 @@ const MAX_AOT_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 pub const NativeCallArgs = extern struct {
     func_ptr: *const anyopaque,
-    gp: [6]u64 = @splat(0),
+    gp: [8]u64 = @splat(0),
     fp: [8]u64 = @splat(0),
     stack_ptr: ?[*]const u64 = null,
     stack_count: usize = 0,
@@ -20,19 +20,25 @@ pub const NativeCallArgs = extern struct {
     comptime {
         if (@offsetOf(NativeCallArgs, "func_ptr") != 0) @compileError("func_ptr offset");
         if (@offsetOf(NativeCallArgs, "gp") != 8) @compileError("gp offset");
-        if (@offsetOf(NativeCallArgs, "fp") != 56) @compileError("fp offset");
-        if (@offsetOf(NativeCallArgs, "stack_ptr") != 120) @compileError("stack_ptr offset");
-        if (@offsetOf(NativeCallArgs, "stack_count") != 128) @compileError("stack_count offset");
-        if (@offsetOf(NativeCallArgs, "out_rax") != 136) @compileError("out_rax offset");
-        if (@offsetOf(NativeCallArgs, "out_xmm0") != 144) @compileError("out_xmm0 offset");
+        if (@offsetOf(NativeCallArgs, "fp") != 72) @compileError("fp offset");
+        if (@offsetOf(NativeCallArgs, "stack_ptr") != 136) @compileError("stack_ptr offset");
+        if (@offsetOf(NativeCallArgs, "stack_count") != 144) @compileError("stack_count offset");
+        if (@offsetOf(NativeCallArgs, "out_rax") != 152) @compileError("out_rax offset");
+        if (@offsetOf(NativeCallArgs, "out_xmm0") != 160) @compileError("out_xmm0 offset");
     }
 };
 
 extern fn zygosAotInvokeNativeAbi(call_args: *NativeCallArgs) callconv(.c) void;
 
 pub fn invokeNativeAbi(call_args: *NativeCallArgs) void {
-    if (comptime builtin.cpu.arch != .x86_64) return;
-    zygosAotInvokeNativeAbi(call_args);
+    if (comptime builtin.cpu.arch == .x86_64) {
+        zygosAotInvokeNativeAbi(call_args);
+    } else if (comptime builtin.cpu.arch == .aarch64 and builtin.os.tag != .windows) {
+        // The AAPCS64 trampoline in src/vm/traps_aarch64.S. The
+        // Windows ARM64 ABI differs from AAPCS64 and stays without
+        // a trampoline, exactly as the AOT compiler refuses it.
+        zygosAotInvokeNativeAbi(call_args);
+    }
 }
 
 const ImportFrame = extern struct {
@@ -144,11 +150,76 @@ fn aotImportBridgeCallback(ctx: *const ImportTrampolineCtx, frame: *const Import
     return if (results.len > 0) @bitCast(typedResultToRaw(results[0])) else 0;
 }
 
+fn appendStubWord(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), word: u32) !void {
+    var bytes: [4]u8 = undefined;
+    std.mem.writeInt(u32, &bytes, word, .little);
+    try buf.appendSlice(allocator, &bytes);
+}
+
+fn appendStubMovImm64(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), reg: u5, value: u64) !void {
+    try appendStubWord(allocator, buf, 0xD280_0000 | (@as(u32, @truncate(value & 0xFFFF)) << 5) | @as(u32, reg)); // MOVZ
+    inline for (1..4) |i| {
+        const chunk: u16 = @truncate((value >> (16 * i)) & 0xFFFF);
+        if (chunk != 0) {
+            try appendStubWord(allocator, buf, 0xF280_0000 | (@as(u32, i) << 21) | (@as(u32, chunk) << 5) | @as(u32, reg)); // MOVK, LSL 16*i
+        }
+    }
+}
+
+// The AAPCS64 counterpart of the x86_64 import stub below: save the
+// argument registers into an ImportFrame on the stack, call the
+// bridge callback with (ctx, frame), and present its raw result
+// bits in both X0 and D0, so the compiled caller reads whichever
+// register its result type uses. The caller's stack arguments begin
+// at the entry SP, recorded in the frame before SP moves. All words
+// were verified by Capstone disassembly before use.
+fn appendImportTrampolineStubAarch64(
+    allocator: std.mem.Allocator,
+    buf: *std.ArrayList(u8),
+    ctx_ptr: *const ImportTrampolineCtx,
+) !usize {
+    const start_offset = buf.items.len;
+    const cb_addr: u64 = @intFromPtr(&aotImportBridgeCallback);
+    const ctx_addr: u64 = @intFromPtr(ctx_ptr);
+    // STP X29, X30, [SP, #-16]!
+    try appendStubWord(allocator, buf, 0xA980_0000 | (0x7E << 15) | (30 << 10) | (31 << 5) | 29);
+    // SUB SP, SP, #128 (the 120-byte ImportFrame plus tail padding)
+    try appendStubWord(allocator, buf, 0xD100_0000 | (128 << 10) | (31 << 5) | 31);
+    // GP argument registers into the frame: pairs at 0, 16, 32
+    // (the pair offset field is the byte offset divided by 8).
+    for ([_]u5{ 0, 2, 4 }) |r| {
+        try appendStubWord(allocator, buf, 0xA900_0000 | (@as(u32, r) << 15) | (@as(u32, r + 1) << 10) | (31 << 5) | @as(u32, r));
+    }
+    // FP argument registers into the frame: pairs at 48, 64, 80, 96.
+    for ([_]u5{ 0, 2, 4, 6 }) |r| {
+        const off: u32 = 48 + @as(u32, r) * 8;
+        try appendStubWord(allocator, buf, 0x6D00_0000 | ((off / 8) << 15) | (@as(u32, r + 1) << 10) | (31 << 5) | @as(u32, r));
+    }
+    // ADD X16, SP, #144 (the entry SP); STR X16, [SP, #112]
+    try appendStubWord(allocator, buf, 0x9100_0000 | (144 << 10) | (31 << 5) | 16);
+    try appendStubWord(allocator, buf, 0xF900_0000 | (14 << 10) | (31 << 5) | 16);
+    // MOV X0, ctx; MOV X1, SP (the frame); MOV X16, callback; BLR X16
+    try appendStubMovImm64(allocator, buf, 0, ctx_addr);
+    try appendStubWord(allocator, buf, 0x9100_0000 | (31 << 5) | 1);
+    try appendStubMovImm64(allocator, buf, 16, cb_addr);
+    try appendStubWord(allocator, buf, 0xD63F_0000 | (16 << 5));
+    // FMOV D0, X0 (the result bits in the float register as well)
+    try appendStubWord(allocator, buf, 0x9E67_0000);
+    // ADD SP, SP, #128; LDP X29, X30, [SP], #16; RET
+    try appendStubWord(allocator, buf, 0x9100_0000 | (128 << 10) | (31 << 5) | 31);
+    try appendStubWord(allocator, buf, 0xA8C0_0000 | (2 << 15) | (30 << 10) | (31 << 5) | 29);
+    try appendStubWord(allocator, buf, 0xD65F_03C0);
+    return start_offset;
+}
+
 fn appendImportTrampolineStub(
     allocator: std.mem.Allocator,
     buf: *std.ArrayList(u8),
     ctx_ptr: *const ImportTrampolineCtx,
 ) !usize {
+    if (comptime builtin.cpu.arch == .aarch64) {
+        return appendImportTrampolineStubAarch64(allocator, buf, ctx_ptr);
+    }
     const start_offset = buf.items.len;
     const cb_addr: u64 = @intFromPtr(&aotImportBridgeCallback);
     const ctx_addr: u64 = @intFromPtr(ctx_ptr);
@@ -237,7 +308,8 @@ pub const AotInstance = struct {
     }
 
     pub fn resolveGOT(self: *AotInstance, store: *vm.Store, linker: *const vm.Linker, mod: *const module.Module) !void {
-        if (comptime builtin.cpu.arch != .x86_64) return error.Unsupported;
+        if (comptime builtin.cpu.arch != .x86_64 and builtin.cpu.arch != .aarch64) return error.Unsupported;
+        if (comptime builtin.cpu.arch == .aarch64 and builtin.os.tag == .windows) return error.Unsupported;
 
         try self.memory.makeWritable();
         defer self.memory.makeExecutable() catch {};
@@ -380,7 +452,8 @@ pub const AotInstance = struct {
     }
 
     pub fn invokeGeneric(self: *AotInstance, func_idx: u32, args: []const types.Value) !types.Value {
-        if (comptime builtin.cpu.arch != .x86_64) return error.Unsupported;
+        if (comptime builtin.cpu.arch != .x86_64 and builtin.cpu.arch != .aarch64) return error.Unsupported;
+        if (comptime builtin.cpu.arch == .aarch64 and builtin.os.tag == .windows) return error.Unsupported;
         vm.traps_mod.enforceMonotonicRoundingMode();
         const func_ptr: *const anyopaque = blk: {
             if (func_idx < self.imported_funcs) {
@@ -455,6 +528,11 @@ pub const AotInstance = struct {
                 }
             }
         } else {
+            // POSIX register sequences: SysV fills RDI..R9 (six
+            // slots, the VmContext first); AAPCS64 fills X0..X7
+            // (eight slots, the VmContext first). The float
+            // sequence fills eight slots on both.
+            const gp_cap: usize = if (comptime builtin.cpu.arch == .aarch64) 8 else 6;
             var gp_idx: usize = 1;
             var fp_idx: usize = 0;
             for (args, 0..) |arg, i| {
@@ -467,7 +545,7 @@ pub const AotInstance = struct {
                     } else {
                         try stack_buf.append(self.allocator, raw);
                     }
-                } else if (gp_idx < 6) {
+                } else if (gp_idx < gp_cap) {
                     call_args.gp[gp_idx] = raw;
                     gp_idx += 1;
                 } else {

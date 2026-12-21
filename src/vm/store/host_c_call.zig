@@ -10,9 +10,10 @@
 //! default result. This module is the correct generic route:
 //! signatures of the supported class are marshalled into the
 //! native-ABI descriptor consumed by the existing assembly stub
-//! (zygosAotInvokeNativeAbi, src/vm/traps_x86_64.S), and anything
-//! outside the class is refused with error.UnsupportedHostSignature
-//! instead of being called with the wrong convention.
+//! (zygosAotInvokeNativeAbi, src/vm/traps_x86_64.S and
+//! src/vm/traps_aarch64.S), and anything outside the class is
+//! refused with error.UnsupportedHostSignature instead of being
+//! called with the wrong convention.
 //!
 //! The supported class is the scalar class (i32/i64/f32/f64) plus
 //! the two handle reference types, funcref and externref, as
@@ -46,7 +47,7 @@ const WasmError = errors.WasmError;
 // the comptime assertions below pin the offsets the assembly relies on.
 const NativeCallArgs = extern struct {
     func_ptr: *const anyopaque,
-    gp: [6]u64 = @splat(0),
+    gp: [8]u64 = @splat(0),
     fp: [8]u64 = @splat(0),
     stack_ptr: ?[*]const u64 = null,
     stack_count: usize = 0,
@@ -56,11 +57,11 @@ const NativeCallArgs = extern struct {
     comptime {
         if (@offsetOf(NativeCallArgs, "func_ptr") != 0) @compileError("func_ptr offset");
         if (@offsetOf(NativeCallArgs, "gp") != 8) @compileError("gp offset");
-        if (@offsetOf(NativeCallArgs, "fp") != 56) @compileError("fp offset");
-        if (@offsetOf(NativeCallArgs, "stack_ptr") != 120) @compileError("stack_ptr offset");
-        if (@offsetOf(NativeCallArgs, "stack_count") != 128) @compileError("stack_count offset");
-        if (@offsetOf(NativeCallArgs, "out_rax") != 136) @compileError("out_rax offset");
-        if (@offsetOf(NativeCallArgs, "out_xmm0") != 144) @compileError("out_xmm0 offset");
+        if (@offsetOf(NativeCallArgs, "fp") != 72) @compileError("fp offset");
+        if (@offsetOf(NativeCallArgs, "stack_ptr") != 136) @compileError("stack_ptr offset");
+        if (@offsetOf(NativeCallArgs, "stack_count") != 144) @compileError("stack_count offset");
+        if (@offsetOf(NativeCallArgs, "out_rax") != 152) @compileError("out_rax offset");
+        if (@offsetOf(NativeCallArgs, "out_xmm0") != 160) @compileError("out_xmm0 offset");
     }
 };
 
@@ -104,13 +105,15 @@ fn valueBits(val: Value) u64 {
 ///
 /// The supported class is: any number of parameters of the scalar
 /// or handle-reference types (i32/i64/f32/f64/funcref/externref) and
-/// zero or one result of the same set, on x86_64 — the only
-/// architecture with the descriptor stub. Every other case (a v128
-/// or heap-reference parameter, a result outside the set, more than
-/// one result, or a non-x86_64 target) returns
-/// error.UnsupportedHostSignature and the function is NOT called: a
-/// named refusal instead of a wrong-convention call with a silently
-/// wrong result.
+/// zero or one result of the same set, on x86_64. The descriptor
+/// stub also exists for AAPCS64, but this route's marshalling below
+/// is the SysV register layout (six integer registers), so the
+/// route stays x86_64-only until an AAPCS64 marshalling joins it.
+/// Every other case (a v128 or heap-reference parameter, a result
+/// outside the set, more than one result, or a non-x86_64 target)
+/// returns error.UnsupportedHostSignature and the function is NOT
+/// called: a named refusal instead of a wrong-convention call with
+/// a silently wrong result.
 pub fn callPlainCFunc(
     allocator: std.mem.Allocator,
     cf: *const anyopaque,

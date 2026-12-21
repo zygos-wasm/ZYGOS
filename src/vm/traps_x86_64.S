@@ -174,14 +174,14 @@ zygosAotInvokeNativeAbi:
     push rbx
     sub rsp, 8
     mov rbx, rdi
-    mov rcx, [rbx + 128]
+    mov rcx, [rbx + 144]
     test rcx, rcx
     jz .L_aot_sysv_call
     mov rax, rcx
     and rax, 1
     shl rax, 3
     sub rsp, rax
-    mov rsi, [rbx + 120]
+    mov rsi, [rbx + 136]
     shl rcx, 3
     add rsi, rcx
 .L_aot_sysv_loop:
@@ -191,14 +191,14 @@ zygosAotInvokeNativeAbi:
     sub rcx, 8
     jnz .L_aot_sysv_loop
 .L_aot_sysv_call:
-    movq xmm0, qword ptr [rbx + 56]
-    movq xmm1, qword ptr [rbx + 64]
-    movq xmm2, qword ptr [rbx + 72]
-    movq xmm3, qword ptr [rbx + 80]
-    movq xmm4, qword ptr [rbx + 88]
-    movq xmm5, qword ptr [rbx + 96]
-    movq xmm6, qword ptr [rbx + 104]
-    movq xmm7, qword ptr [rbx + 112]
+    movq xmm0, qword ptr [rbx + 72]
+    movq xmm1, qword ptr [rbx + 80]
+    movq xmm2, qword ptr [rbx + 88]
+    movq xmm3, qword ptr [rbx + 96]
+    movq xmm4, qword ptr [rbx + 104]
+    movq xmm5, qword ptr [rbx + 112]
+    movq xmm6, qword ptr [rbx + 120]
+    movq xmm7, qword ptr [rbx + 128]
     mov rdi, [rbx + 8]
     mov rsi, [rbx + 16]
     mov rdx, [rbx + 24]
@@ -207,8 +207,8 @@ zygosAotInvokeNativeAbi:
     mov r9, [rbx + 48]
     mov rax, [rbx]
     call rax
-    mov [rbx + 136], rax
-    movq qword ptr [rbx + 144], xmm0
+    mov [rbx + 152], rax
+    movq qword ptr [rbx + 160], xmm0
     mov rbx, [rbp - 8]
     mov rsp, rbp
     pop rbp
@@ -393,14 +393,14 @@ zygosAotInvokeNativeAbi:
     push rdi
     sub rsp, 8
     mov rbx, rcx
-    mov rcx, [rbx + 128]
+    mov rcx, [rbx + 144]
     test rcx, rcx
     jz .L_aot_win_call
     mov rax, rcx
     and rax, 1
     shl rax, 3
     sub rsp, rax
-    mov rsi, [rbx + 120]
+    mov rsi, [rbx + 136]
     shl rcx, 3
     add rsi, rcx
 .L_aot_win_loop:
@@ -411,18 +411,18 @@ zygosAotInvokeNativeAbi:
     jnz .L_aot_win_loop
 .L_aot_win_call:
     sub rsp, 32
-    movq xmm0, qword ptr [rbx + 56]
-    movq xmm1, qword ptr [rbx + 64]
-    movq xmm2, qword ptr [rbx + 72]
-    movq xmm3, qword ptr [rbx + 80]
+    movq xmm0, qword ptr [rbx + 72]
+    movq xmm1, qword ptr [rbx + 80]
+    movq xmm2, qword ptr [rbx + 88]
+    movq xmm3, qword ptr [rbx + 96]
     mov rcx, [rbx + 8]
     mov rdx, [rbx + 16]
     mov r8, [rbx + 24]
     mov r9, [rbx + 32]
     mov rax, [rbx]
     call rax
-    mov [rbx + 136], rax
-    movq qword ptr [rbx + 144], xmm0
+    mov [rbx + 152], rax
+    movq qword ptr [rbx + 160], xmm0
     lea rsp, [rbp - 24]
     pop rdi
     pop rsi

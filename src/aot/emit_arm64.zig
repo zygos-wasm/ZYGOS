@@ -4,6 +4,7 @@ const module = @import("../module.zig");
 const types = @import("../types.zig");
 const aot = @import("../aot.zig");
 const ops = @import("emit_arm64_ops.zig");
+const calls = @import("emit_arm64_calls.zig");
 const ExecutableMemory = @import("memory.zig").ExecutableMemory;
 const AotInstance = @import("instance.zig").AotInstance;
 pub const Arm64Encoder = @import("../jit/codegen_arm64.zig").Arm64Encoder;
@@ -40,9 +41,11 @@ const MachInstr = @import("../jit/selector/mach.zig").MachInstr;
 // Scope: the full scalar opcode surface -- integer and float
 // arithmetic, comparisons, conversions (including the saturating
 // truncations), sign extensions, memory with the x86_64 emitter's
-// bounds checks, globals, select, and structured control flow with
-// the x86_64 emitter's patch model. Calls and imports arrive with
-// unit U3; v128 and the 0xFB/0xFD prefixes stay refused, as on x86_64.
+// bounds checks, globals, select, structured control flow with the
+// x86_64 emitter's patch model, and calls: local calls with an
+// end-of-module BL patch and imported calls through the GOT at the
+// end of the buffer (emit_arm64_calls.zig). v128 and the 0xFB/0xFD
+// prefixes stay refused, as on x86_64.
 
 pub const reg_acc: u5 = 0;
 pub const reg_rhs: u5 = 1;
@@ -211,6 +214,9 @@ fn compileFunction(
     mod: *const module.Module,
     func: module.FuncBody,
     fn_type: types.FuncType,
+    imported_funcs: u32,
+    call_patches: *std.ArrayList(calls.CallPatch),
+    got_patches: *std.ArrayList(calls.GotPatch),
 ) !void {
     if (fn_type.results.len > 1) return error.Unsupported;
     const result_type: ?types.ValType = if (fn_type.results.len == 1) fn_type.results[0] else null;
@@ -380,6 +386,12 @@ fn compileFunction(
                 if (skip_patch) |sp| try patchImm19(enc, sp, enc.code.items.len);
             },
             0x0F => try emitReturnEpilogue(enc, result_type), // return
+            0x10 => { // call
+                const func_idx = try dec.readVarUint(u32);
+                const info = try calls.emitCall(enc, allocator, mod, func_idx, imported_funcs, call_patches, got_patches);
+                if (op_depth >= info.params) op_depth -= info.params else op_depth = 0;
+                if (info.result != null) op_depth += 1;
+            },
             0x1A => { // drop
                 try emitPop(enc, reg_zero);
                 if (op_depth > 0) op_depth -= 1;
@@ -617,10 +629,10 @@ fn compileFunction(
                     else => return error.Unsupported,
                 }
             },
-            // Calls (0x10-0x13) and br_table (0x0E) arrive with U3 /
-            // stay refused as on x86_64; SIMD (0xFD) and GC (0xFB)
-            // prefixes likewise.
-            0x0E, 0x10, 0x11, 0x12, 0x13, 0xFB, 0xFD => return error.Unsupported,
+            // br_table (0x0E), call_indirect (0x11) and the
+            // tail-call opcodes (0x12, 0x13) stay refused, as on
+            // x86_64; SIMD (0xFD) and GC (0xFB) prefixes likewise.
+            0x0E, 0x11, 0x12, 0x13, 0xFB, 0xFD => return error.Unsupported,
             else => return error.UnsupportedOpcode,
         }
         // Stack-depth bookkeeping for the binary operators (the
@@ -649,6 +661,11 @@ pub fn compileModule(allocator: std.mem.Allocator, mod: *const module.Module) !A
     var func_offsets = std.ArrayList(usize).empty;
     defer func_offsets.deinit(allocator);
 
+    var call_patches = std.ArrayList(calls.CallPatch).empty;
+    defer call_patches.deinit(allocator);
+    var got_patches = std.ArrayList(calls.GotPatch).empty;
+    defer got_patches.deinit(allocator);
+
     for (mod.codes, 0..) |func, code_idx| {
         if (code_idx >= mod.functions.len) return error.InvalidModule;
         const fn_type_idx = mod.functions[code_idx];
@@ -656,7 +673,19 @@ pub fn compileModule(allocator: std.mem.Allocator, mod: *const module.Module) !A
         const fn_type = mod.types[fn_type_idx].def.func;
 
         try func_offsets.append(allocator, enc.code.items.len);
-        try compileFunction(&enc, allocator, mod, func, fn_type);
+        try compileFunction(&enc, allocator, mod, func, fn_type, imported_funcs, &call_patches, &got_patches);
+    }
+
+    for (call_patches.items) |patch| {
+        if (patch.target_func_idx < imported_funcs) return error.InvalidFunctionIndex;
+        const local_idx = patch.target_func_idx - imported_funcs;
+        if (local_idx >= func_offsets.items.len) return error.InvalidFunctionIndex;
+        try patchB26(&enc, patch.patch_pos, func_offsets.items[local_idx]);
+    }
+
+    const got_offset_pre = std.mem.alignForward(usize, enc.code.items.len, 16);
+    for (got_patches.items) |patch| {
+        try calls.applyGotPatch(&enc, patch, got_offset_pre);
     }
 
     const machine_code = try enc.code.toOwnedSlice();

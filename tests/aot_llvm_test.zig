@@ -550,6 +550,13 @@ fn testHostReadVmCtx(a: i64) callconv(.c) i64 {
             : [out] "=r" (r14_val),
         );
     }
+    if (comptime builtin.cpu.arch == .aarch64) {
+        // The AAPCS64 backend pins the VmContext in X19, the
+        // counterpart of R14 in the x86_64 backend.
+        asm volatile ("mov %[out], x19"
+            : [out] "=r" (r14_val),
+        );
+    }
     if (r14_val != 0) {
         const ctx = @as(*const zygos.aot.VmContext, @ptrFromInt(r14_val));
         last_seen_memory_size = ctx.memory_size;
