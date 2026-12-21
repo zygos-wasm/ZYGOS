@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const Decoder = @import("../decoder.zig").Decoder;
 const types = @import("../types.zig");
 const aot = @import("../aot.zig");
+const emit_float = @import("emit_float.zig");
 
 comptime {
     if (@offsetOf(aot.VmContext, "memory_base") != 0) @compileError("VmContext.memory_base offset mismatch");
@@ -389,6 +390,18 @@ pub fn emitNumericOrMemoryOp(
         0x59 => try machine_code.appendSlice(allocator, &[_]u8{ 0x5A, 0x58, 0x48, 0x39, 0xD0, 0x0F, 0x9D, 0xC0, 0x0F, 0xB6, 0xC0, 0x50 }),
         0x4F => try machine_code.appendSlice(allocator, &[_]u8{ 0x5A, 0x58, 0x39, 0xD0, 0x0F, 0x93, 0xC0, 0x0F, 0xB6, 0xC0, 0x50 }),
         0x5A => try machine_code.appendSlice(allocator, &[_]u8{ 0x5A, 0x58, 0x48, 0x39, 0xD0, 0x0F, 0x93, 0xC0, 0x0F, 0xB6, 0xC0, 0x50 }),
+        0x5B => try emit_float.emitCmp(allocator, machine_code, false, 0x94, false), // f32.eq
+        0x5C => try emit_float.emitCmp(allocator, machine_code, false, 0x95, true), // f32.ne
+        0x5D => try emit_float.emitCmp(allocator, machine_code, false, 0x92, false), // f32.lt
+        0x5E => try emit_float.emitCmp(allocator, machine_code, false, 0x97, false), // f32.gt
+        0x5F => try emit_float.emitCmp(allocator, machine_code, false, 0x96, false), // f32.le
+        0x60 => try emit_float.emitCmp(allocator, machine_code, false, 0x93, false), // f32.ge
+        0x61 => try emit_float.emitCmp(allocator, machine_code, true, 0x94, false), // f64.eq
+        0x62 => try emit_float.emitCmp(allocator, machine_code, true, 0x95, true), // f64.ne
+        0x63 => try emit_float.emitCmp(allocator, machine_code, true, 0x92, false), // f64.lt
+        0x64 => try emit_float.emitCmp(allocator, machine_code, true, 0x97, false), // f64.gt
+        0x65 => try emit_float.emitCmp(allocator, machine_code, true, 0x96, false), // f64.le
+        0x66 => try emit_float.emitCmp(allocator, machine_code, true, 0x93, false), // f64.ge
         0x1A => try machine_code.appendSlice(allocator, &[_]u8{ 0x48, 0x83, 0xC4, 0x08 }),
         0x1B => try machine_code.appendSlice(allocator, &[_]u8{
             0x59, 0x5A, 0x58, 0x48, 0x85, 0xC9, 0x48, 0x0F, 0x44, 0xC2, 0x50,
@@ -404,6 +417,26 @@ pub fn emitNumericOrMemoryOp(
         0xA2 => try emitFloatBinOpNanCanonical(allocator, machine_code, true, 0x59), // f64.mul
         0x95 => try emitFloatBinOpNanCanonical(allocator, machine_code, false, 0x5E), // f32.div
         0xA3 => try emitFloatBinOpNanCanonical(allocator, machine_code, true, 0x5E), // f64.div
+        0x96 => try emit_float.emitMinMax(allocator, machine_code, false, false), // f32.min
+        0xA4 => try emit_float.emitMinMax(allocator, machine_code, true, false), // f64.min
+        0x97 => try emit_float.emitMinMax(allocator, machine_code, false, true), // f32.max
+        0xA5 => try emit_float.emitMinMax(allocator, machine_code, true, true), // f64.max
+        0x98 => try emit_float.emitCopysign(allocator, machine_code, false), // f32.copysign
+        0xA6 => try emit_float.emitCopysign(allocator, machine_code, true), // f64.copysign
+        0x8B => try emit_float.emitAbs(allocator, machine_code, false), // f32.abs
+        0x99 => try emit_float.emitAbs(allocator, machine_code, true), // f64.abs
+        0x8C => try emit_float.emitNeg(allocator, machine_code, false), // f32.neg
+        0x9A => try emit_float.emitNeg(allocator, machine_code, true), // f64.neg
+        0x8D => try emit_float.emitRound(allocator, machine_code, false, 2), // f32.ceil
+        0x9B => try emit_float.emitRound(allocator, machine_code, true, 2), // f64.ceil
+        0x8E => try emit_float.emitRound(allocator, machine_code, false, 1), // f32.floor
+        0x9C => try emit_float.emitRound(allocator, machine_code, true, 1), // f64.floor
+        0x8F => try emit_float.emitRound(allocator, machine_code, false, 3), // f32.trunc
+        0x9D => try emit_float.emitRound(allocator, machine_code, true, 3), // f64.trunc
+        0x90 => try emit_float.emitRound(allocator, machine_code, false, 0), // f32.nearest
+        0x9E => try emit_float.emitRound(allocator, machine_code, true, 0), // f64.nearest
+        0x91 => try emit_float.emitSqrt(allocator, machine_code, false), // f32.sqrt
+        0x9F => try emit_float.emitSqrt(allocator, machine_code, true), // f64.sqrt
         0x28, 0x2A, 0x35 => {
             _ = dec.readVarUint(u32) catch return false;
             const offset = dec.readVarUint(u32) catch return false;

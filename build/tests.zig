@@ -51,6 +51,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/aot_arm64_cross_arch_test.zig", .step_name = "aot-arm64-cross-arch-test", .step_desc = "Run AOT cross-architecture battery against the interpreter oracle", .install_bin = true, .in_test_step = true },
     .{ .file = "tests/aot_cmp_semantics_test.zig", .step_name = "aot-cmp-semantics-test", .step_desc = "Run AOT integer comparison semantics tests against the interpreter oracle", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/aot_abi_invoke_test.zig", .step_name = "aot-abi-invoke-test", .step_desc = "Run AOT naive-entry ABI marshalling tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/aot_float_semantics_test.zig", .step_name = "aot-float-semantics-test", .step_desc = "Run AOT float semantics tests against the interpreter oracle", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/jit_copysign_arm64_test.zig", .step_name = "jit-copysign-arm64-test", .step_desc = "Run JIT ARM64 f32/f64 copysign tests", .install_bin = true, .in_test_step = true },
     .{ .file = "tests/host_c_call_aapcs64_test.zig", .step_name = "host-c-call-aapcs64-test", .step_desc = "Run plain C host route AAPCS64 marshalling tests", .install_bin = true, .in_test_step = true },
     .{ .file = "tests/wasi_preview2_test.zig", .step_name = "wasi-p2-unit-test", .step_desc = "Run WASI Preview 2 unit tests", .install_bin = false, .in_test_step = true },

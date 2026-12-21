@@ -6,7 +6,7 @@
 // on aarch64 hosts (including under qemu) -- and compares the observable
 // outcome: whether the call trapped, and the result bits (masked to the
 // result type's width). Families the x86_64 emitter does not implement
-// (float comparisons and unaries, conversions, globals) run on aarch64
+// (conversions, globals) run on aarch64
 // only; the shared families double as the x86_64 no-regression control.
 //
 // AOT functions with float parameters or more than five parameters are
@@ -346,7 +346,7 @@ test "aot cross-arch battery: float arithmetic (shared)" {
 }
 
 test "aot cross-arch battery: float min/max/copysign/unaries" {
-    if (!is_a64) return error.SkipZigTest;
+    if (!arch_ok) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     var interp = try Interp.init(allocator, &MOD_C);
     defer interp.deinit(allocator);
@@ -782,7 +782,7 @@ const FCmp64 = *const fn (*aot.VmContext, f64, f64) callconv(.c) i32;
 const FCmp32 = *const fn (*aot.VmContext, f32, f32) callconv(.c) i32;
 
 test "aot cross-arch battery: float comparisons" {
-    if (!is_a64) return error.SkipZigTest;
+    if (!arch_ok) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     var interp = try Interp.init(allocator, &MOD_D);
     defer interp.deinit(allocator);
