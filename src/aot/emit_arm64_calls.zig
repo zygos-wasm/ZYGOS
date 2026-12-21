@@ -42,7 +42,7 @@ pub const CallPatch = struct {
 };
 
 pub const GotPatch = struct {
-    adrp_pos: usize,
+    page_pos: usize,
     ldr_pos: usize,
     import_idx: u32,
 };
@@ -86,14 +86,14 @@ fn calleeType(mod: *const module.Module, func_idx: u32, imported_funcs: u32) !ty
 /// slot of `patch.import_idx`, once the module's GOT offset is known.
 pub fn applyGotPatch(enc: *Arm64Encoder, patch: GotPatch, got_offset: usize) !void {
     const slot = got_offset + @as(usize, patch.import_idx) * @sizeOf(usize);
-    const pc_page = patch.adrp_pos & ~@as(usize, 0xFFF);
+    const pc_page = patch.page_pos & ~@as(usize, 0xFFF);
     const slot_page = slot & ~@as(usize, 0xFFF);
     const page_diff = @as(i64, @intCast(slot_page)) - @as(i64, @intCast(pc_page));
     const imm21 = @divExact(page_diff, 4096);
     if (imm21 < -(1 << 20) or imm21 >= (1 << 20)) return error.RelocationOverflow;
     const imm: u32 = @bitCast(@as(i32, @intCast(imm21)));
-    const adrp: u32 = 0x9000_0000 | ((imm & 0x3) << 29) | (((imm >> 2) & 0x7FFFF) << 5) | reg_tmp;
-    std.mem.writeInt(u32, enc.code.items[patch.adrp_pos..][0..4], adrp, .little);
+    const page_insn: u32 = 0x9000_0000 | ((imm & 0x3) << 29) | (((imm >> 2) & 0x7FFFF) << 5) | reg_tmp;
+    std.mem.writeInt(u32, enc.code.items[patch.page_pos..][0..4], page_insn, .little);
     const ldr: u32 = 0xF940_0000 | ((@as(u32, @intCast(slot & 0xFFF)) / 8) << 10) | (@as(u32, reg_tmp) << 5) | reg_tmp;
     std.mem.writeInt(u32, enc.code.items[patch.ldr_pos..][0..4], ldr, .little);
 }
@@ -203,12 +203,12 @@ pub fn emitCall(
         try enc.emitWord(0x9400_0000); // BL .
         try call_patches.append(allocator, .{ .patch_pos = patch_pos, .target_func_idx = func_idx });
     } else {
-        const adrp_pos = enc.code.items.len;
+        const page_pos = enc.code.items.len;
         try enc.emitWord(0x9000_0000 | @as(u32, reg_tmp)); // ADRP X17, .
         const ldr_pos = enc.code.items.len;
         try enc.emitWord(0xF940_0000 | (@as(u32, reg_tmp) << 5) | @as(u32, reg_tmp)); // LDR X17, [X17]
         try enc.emitBlr(reg_tmp);
-        try got_patches.append(allocator, .{ .adrp_pos = adrp_pos, .ldr_pos = ldr_pos, .import_idx = func_idx });
+        try got_patches.append(allocator, .{ .page_pos = page_pos, .ldr_pos = ldr_pos, .import_idx = func_idx });
     }
 
     // Restore the post-pop stack pointer saved in the frame.
