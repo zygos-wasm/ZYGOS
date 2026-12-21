@@ -146,7 +146,9 @@ pub const CompactionPolicy = struct {
 };
 
 /// Returns current process RSS (Resident Set Size) in bytes.
-/// Falls back to total_allocated estimate on platforms without /proc.
+/// Linux reads /proc/self/status, Windows queries GetProcessMemoryInfo
+/// and macOS queries the Mach task_info interface. Returns 0 on other
+/// platforms and when the query fails.
 pub fn getCurrentRss() usize {
     const builtin = @import("builtin");
     if (builtin.os.tag == .linux) {
@@ -195,8 +197,35 @@ pub fn getCurrentRss() usize {
         if (ok != 0) return pmc.WorkingSetSize;
         return 0;
     } else if (builtin.os.tag == .macos) {
-        // On macOS use mach task_info
-        return 0; // Fallback; real implementation would use task_info()
+        // macOS has no /proc; the resident size comes from the Mach
+        // task_info interface (MACH_TASK_BASIC_INFO).
+        const MachTaskBasicInfo = extern struct {
+            virtual_size: u64,
+            resident_size: u64,
+            resident_size_max: u64,
+            user_time_seconds: i32,
+            user_time_useconds: i32,
+            system_time_seconds: i32,
+            system_time_useconds: i32,
+            policy: i32,
+            suspend_count: i32,
+        };
+        const mach = struct {
+            pub extern "c" fn mach_task_self() callconv(.c) u32;
+            pub extern "c" fn task_info(
+                target_task: u32,
+                flavor: i32,
+                task_info_out: *u32,
+                task_info_count: *u32,
+            ) callconv(.c) i32;
+        };
+        // MACH_TASK_BASIC_INFO flavor; the count is in units of u32.
+        const mach_task_basic_info_flavor: i32 = 20;
+        var info: MachTaskBasicInfo = std.mem.zeroes(MachTaskBasicInfo);
+        var count: u32 = @intCast(@sizeOf(MachTaskBasicInfo) / @sizeOf(u32));
+        const kr = mach.task_info(mach.mach_task_self(), mach_task_basic_info_flavor, @ptrCast(&info), &count);
+        if (kr != 0) return 0;
+        return @intCast(info.resident_size);
     }
     return 0;
 }
