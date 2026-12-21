@@ -215,12 +215,23 @@ test "partitioned kernels execute slices on more than one thread" {
     @memset(c_seq, -777.0);
     @memset(c_part, -777.0);
 
+    // The expectations below follow the path PartOps.gemm actually
+    // takes, decided by the same capability check the engine consults:
+    // with the AMX hardware path usable, the partitioned GEMM delegates
+    // to the sequential hardware call and records the single slice it
+    // runs on this thread; otherwise it runs the requested slices.
+    const amx_usable = accel.IntelAmxEngine.hardwarePathUsable();
+
     var gemm_rec = partition.Participation{};
     Ops.gemm(m, n, k, a, b, c_seq, null);
     PartOps.gemm(m, n, k, a, b, c_part, null, 4, &gemm_rec);
     try expectBitEqual(c_seq, c_part);
-    try std.testing.expectEqual(@as(usize, 4), gemm_rec.slice_count);
-    try std.testing.expect(gemm_rec.distinctThreadCount() >= 2);
+    try std.testing.expectEqual(@as(usize, if (amx_usable) 1 else 4), gemm_rec.slice_count);
+    if (amx_usable) {
+        try std.testing.expectEqual(@as(usize, 1), gemm_rec.distinctThreadCount());
+    } else {
+        try std.testing.expect(gemm_rec.distinctThreadCount() >= 2);
+    }
 
     // Softmax over many rows.
     const rows: usize = 128;
@@ -241,7 +252,7 @@ test "partitioned kernels execute slices on more than one thread" {
     // More partitions requested than rows: one slice per row.
     var capped_rec = partition.Participation{};
     PartOps.gemm(3, 5, 4, a[0..12], b[0..20], c_part[0..15], null, 8, &capped_rec);
-    try std.testing.expectEqual(@as(usize, 3), capped_rec.slice_count);
+    try std.testing.expectEqual(@as(usize, if (amx_usable) 1 else 3), capped_rec.slice_count);
 
     // A single partition runs on the calling thread alone.
     var single_rec = partition.Participation{};

@@ -3,6 +3,62 @@ const zygos = @import("zygos");
 const wasi_nn_accel = zygos.wasi_nn_accel;
 const gpu_ptx = zygos.gpu_ptx;
 
+// Reference models for the two GEMM contracts the fused tests below pin
+// down. The fused kernel always accumulates in f32; the AMX hardware
+// path that gemm takes when it is usable rounds every input to bf16 and
+// accumulates with the tile dot-product instruction. Each model is an
+// independent implementation of one contract, so a defect in either
+// engine path diverges from its model bit for bit.
+
+/// Round an f32 to the nearest bf16 value (round to nearest, ties to
+/// even) and back, from the bit pattern.
+fn modelBf16(x: f32) f32 {
+    const bits: u32 = @bitCast(x);
+    const lsb: u32 = (bits >> 16) & 1;
+    const rounded = bits +% 0x7fff +% lsb;
+    return @bitCast(@as(u32, rounded & 0xffff_0000));
+}
+
+/// The fused kernel's contract: plain f32 products accumulated into the
+/// bias, in ascending k order.
+fn modelF32Gemm(m: usize, n: usize, k: usize, a: []const f32, b: []const f32, bias: ?[]const f32, out: []f32) void {
+    for (0..m) |i| {
+        for (0..n) |j| {
+            var acc: f32 = if (bias) |bs| bs[j] else 0.0;
+            for (0..k) |p| {
+                acc += a[i * k + p] * b[p * n + j];
+            }
+            out[i * n + j] = acc;
+        }
+    }
+}
+
+/// The hardware path's contract, following the published operation of
+/// the tile dot-product instruction: the inputs are rounded to bf16,
+/// the products accumulate in f32 in two parity lanes of sequential
+/// additions (even k in one lane, odd k in the other), the lanes are
+/// combined once, and the bias — the instruction's destination — is
+/// added last. The engine issues one instruction per 32-wide k chunk;
+/// every shape in the fused tests has k <= 16, so a single chunk
+/// applies and the chunked form is not modelled here.
+fn modelHwGemm(m: usize, n: usize, k: usize, a: []const f32, b: []const f32, bias: ?[]const f32, out: []f32) void {
+    for (0..m) |i| {
+        for (0..n) |j| {
+            var even: f32 = 0.0;
+            var odd: f32 = 0.0;
+            var p: usize = 0;
+            while (p < k) : (p += 2) {
+                even += modelBf16(a[i * k + p]) * modelBf16(b[p * n + j]);
+                if (p + 1 < k) {
+                    odd += modelBf16(a[i * k + p + 1]) * modelBf16(b[(p + 1) * n + j]);
+                }
+            }
+            const dest: f32 = if (bias) |bs| bs[j] else 0.0;
+            out[i * n + j] = dest + (even + odd);
+        }
+    }
+}
+
 test "WASI-NN: Multidimensional Tensor Shape and Strides Verification" {
     // 4D Tensor: Batch=2, Channels=3, Height=32, Width=32
     const dims = [_]u32{ 2, 3, 32, 32 };
@@ -304,6 +360,12 @@ test "WASI-NN: fused GEMM epilogue matches separate gemm + silu bit for bit" {
     var prng = std.Random.DefaultPrng.init(0x527);
     const rand = prng.random();
 
+    // Decided by the same capability check the engine consults: with
+    // the AMX hardware path usable, gemm takes it and the fused kernel
+    // does not, so each side is pinned to the model of its own
+    // contract; otherwise the two are compared directly, as before.
+    const amx_usable = wasi_nn_accel.IntelAmxEngine.hardwarePathUsable();
+
     for (shapes) |shape| {
         const m = shape[0];
         const n = shape[1];
@@ -333,11 +395,29 @@ test "WASI-NN: fused GEMM epilogue matches separate gemm + silu bit for bit" {
             for (got) |*v| v.* = 999.0;
             ops.fuseGemm(m, n, k, a, b, bias_arg, .silu, got);
 
-            // Bit-exact: the fused kernel accumulates in the same order
-            // gemm does (bias first, then ascending k), so every element
-            // must be identical, and no sentinel may survive.
-            for (ref, got) |r, g| {
-                try std.testing.expectEqual(@as(u32, @bitCast(r)), @as(u32, @bitCast(g)));
+            if (amx_usable) {
+                const hw = try allocator.alloc(f32, m * n);
+                defer allocator.free(hw);
+                modelHwGemm(m, n, k, a, b, bias_arg, hw);
+                ops.silu(hw);
+                for (ref, hw) |r, h| {
+                    try std.testing.expectEqual(@as(u32, @bitCast(r)), @as(u32, @bitCast(h)));
+                }
+                const plain = try allocator.alloc(f32, m * n);
+                defer allocator.free(plain);
+                modelF32Gemm(m, n, k, a, b, bias_arg, plain);
+                ops.silu(plain);
+                for (plain, got) |e, g| {
+                    try std.testing.expectEqual(@as(u32, @bitCast(e)), @as(u32, @bitCast(g)));
+                }
+            } else {
+                // Bit-exact: the fused kernel accumulates in the same
+                // order gemm does (bias first, then ascending k), so
+                // every element must be identical, and no sentinel may
+                // survive.
+                for (ref, got) |r, g| {
+                    try std.testing.expectEqual(@as(u32, @bitCast(r)), @as(u32, @bitCast(g)));
+                }
             }
         }
     }
@@ -353,6 +433,9 @@ test "WASI-NN: fused GEMM epilogue none and relu activations" {
 
     var prng = std.Random.DefaultPrng.init(0x9e37);
     const rand = prng.random();
+
+    // Same capability check the engine consults; see the silu test.
+    const amx_usable = wasi_nn_accel.IntelAmxEngine.hardwarePathUsable();
 
     const a = try allocator.alloc(f32, m * k);
     defer allocator.free(a);
@@ -371,8 +454,23 @@ test "WASI-NN: fused GEMM epilogue none and relu activations" {
     const got_none = try allocator.alloc(f32, m * n);
     defer allocator.free(got_none);
     ops.fuseGemm(m, n, k, a, b, bias, .none, got_none);
-    for (ref_none, got_none) |r, g| {
-        try std.testing.expectEqual(@as(u32, @bitCast(r)), @as(u32, @bitCast(g)));
+    if (amx_usable) {
+        const hw = try allocator.alloc(f32, m * n);
+        defer allocator.free(hw);
+        modelHwGemm(m, n, k, a, b, bias, hw);
+        for (ref_none, hw) |r, h| {
+            try std.testing.expectEqual(@as(u32, @bitCast(r)), @as(u32, @bitCast(h)));
+        }
+        const plain = try allocator.alloc(f32, m * n);
+        defer allocator.free(plain);
+        modelF32Gemm(m, n, k, a, b, bias, plain);
+        for (plain, got_none) |e, g| {
+            try std.testing.expectEqual(@as(u32, @bitCast(e)), @as(u32, @bitCast(g)));
+        }
+    } else {
+        for (ref_none, got_none) |r, g| {
+            try std.testing.expectEqual(@as(u32, @bitCast(r)), @as(u32, @bitCast(g)));
+        }
     }
 
     // .relu must reproduce gemm followed by the relu epilogue
@@ -384,8 +482,25 @@ test "WASI-NN: fused GEMM epilogue none and relu activations" {
     const got_relu = try allocator.alloc(f32, m * n);
     defer allocator.free(got_relu);
     ops.fuseGemm(m, n, k, a, b, bias, .relu, got_relu);
-    for (ref_relu, got_relu) |r, g| {
-        try std.testing.expectEqual(@as(u32, @bitCast(r)), @as(u32, @bitCast(g)));
+    if (amx_usable) {
+        const hw = try allocator.alloc(f32, m * n);
+        defer allocator.free(hw);
+        modelHwGemm(m, n, k, a, b, bias, hw);
+        for (hw) |*v| v.* = if (v.* > 0) v.* else 0;
+        for (ref_relu, hw) |r, h| {
+            try std.testing.expectEqual(@as(u32, @bitCast(r)), @as(u32, @bitCast(h)));
+        }
+        const plain = try allocator.alloc(f32, m * n);
+        defer allocator.free(plain);
+        modelF32Gemm(m, n, k, a, b, bias, plain);
+        for (plain) |*v| v.* = if (v.* > 0) v.* else 0;
+        for (plain, got_relu) |e, g| {
+            try std.testing.expectEqual(@as(u32, @bitCast(e)), @as(u32, @bitCast(g)));
+        }
+    } else {
+        for (ref_relu, got_relu) |r, g| {
+            try std.testing.expectEqual(@as(u32, @bitCast(r)), @as(u32, @bitCast(g)));
+        }
     }
 }
 
