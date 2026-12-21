@@ -439,6 +439,13 @@ pub const AotInstance = struct {
             };
         }
 
+        // Targets with a native-ABI trampoline enter through it; the rest keep the delivery below.
+        if (comptime builtin.cpu.arch == .x86_64 or
+            (builtin.cpu.arch == .aarch64 and builtin.os.tag != .windows))
+        {
+            return self.invokeViaNativeAbi(vmctx_ptr, func_ptr, func_idx, args);
+        }
+
         const FuncType = *const fn (*const aot.VmContext, i64, i64, i64, i64, i64) callconv(.c) i64;
         const func = @as(FuncType, @ptrCast(@alignCast(func_ptr)));
 
@@ -449,6 +456,84 @@ pub const AotInstance = struct {
         const arg4 = if (args.len > 4) args[4] else 0;
 
         return func(vmctx_ptr, arg0, arg1, arg2, arg3, arg4);
+    }
+
+    /// Resolves the wasm signature of a function index from the module
+    /// this instance was compiled from; a deserialized instance has none.
+    fn resolveFuncType(self: *const AotInstance, func_idx: u32) ?types.FuncType {
+        const mod = self.module orelse return null;
+        if (func_idx < self.imported_funcs) {
+            var idx: u32 = 0;
+            for (mod.imports) |imp| {
+                if (imp.desc != .func) continue;
+                if (idx == func_idx) return funcTypeAt(mod, imp.desc.func);
+                idx += 1;
+            }
+            return null;
+        }
+        const local_idx = func_idx - self.imported_funcs;
+        if (local_idx >= mod.functions.len) return null;
+        return funcTypeAt(mod, mod.functions[local_idx]);
+    }
+
+    fn funcTypeAt(mod: *const module.Module, tidx: u32) ?types.FuncType {
+        if (tidx >= mod.types.len or mod.types[tidx].def != .func) return null;
+        return mod.types[tidx].def.func;
+    }
+
+    /// Enters a compiled function through the native-ABI trampoline, placing
+    /// each raw word where the compiled prologue reads it: float words in the
+    /// floating-point sequence, integer words in the general-purpose one
+    /// (context pointer first), overflow on the stack in parameter order --
+    /// the placement invokeGeneric builds. Classification follows the resolved
+    /// signature by the prologues' rule (float exactly when f32 or f64);
+    /// without one, every word travels as an integer word, the historical
+    /// delivery. Results read back from the class's own result register.
+    fn invokeViaNativeAbi(self: *AotInstance, vmctx_ptr: *const aot.VmContext, func_ptr: *const anyopaque, func_idx: u32, args: []const i64) !i64 {
+        const sig = self.resolveFuncType(func_idx);
+        if (sig) |s| {
+            if (args.len != s.params.len) return error.InvalidArgumentCount;
+            if (s.results.len > 1) return error.Unsupported;
+        }
+        var stack_buf: std.ArrayList(u64) = .empty;
+        defer stack_buf.deinit(self.allocator);
+        var call_args = NativeCallArgs{ .func_ptr = func_ptr };
+        call_args.gp[0] = @intFromPtr(vmctx_ptr);
+        if (comptime builtin.os.tag == .windows) {
+            for (args, 0..) |arg, i| {
+                const pos = 1 + i;
+                const is_fp = if (sig) |s| (s.params[i] == .f32 or s.params[i] == .f64) else false;
+                if (pos >= 4) try stack_buf.append(self.allocator, @bitCast(arg)) else if (is_fp) call_args.fp[pos] = @bitCast(arg) else call_args.gp[pos] = @bitCast(arg);
+            }
+        } else {
+            const gp_cap: usize = if (comptime builtin.cpu.arch == .aarch64) 8 else 6;
+            var gp_idx: usize = 1;
+            var fp_idx: usize = 0;
+            for (args, 0..) |arg, i| {
+                const raw: u64 = @bitCast(arg);
+                const is_fp = if (sig) |s| (s.params[i] == .f32 or s.params[i] == .f64) else false;
+                if (is_fp) {
+                    if (fp_idx < 8) {
+                        call_args.fp[fp_idx] = raw;
+                        fp_idx += 1;
+                    } else try stack_buf.append(self.allocator, raw);
+                } else if (gp_idx < gp_cap) {
+                    call_args.gp[gp_idx] = raw;
+                    gp_idx += 1;
+                } else try stack_buf.append(self.allocator, raw);
+            }
+        }
+        call_args.stack_ptr = if (stack_buf.items.len > 0) stack_buf.items.ptr else null;
+        call_args.stack_count = stack_buf.items.len;
+        invokeNativeAbi(&call_args);
+        if (sig) |s| {
+            if (s.results.len == 1) return @bitCast(switch (s.results[0]) {
+                .f32 => @as(u64, @as(u32, @truncate(call_args.out_xmm0))),
+                .f64 => call_args.out_xmm0,
+                else => call_args.out_rax,
+            });
+        }
+        return @bitCast(call_args.out_rax);
     }
 
     pub fn invokeGeneric(self: *AotInstance, func_idx: u32, args: []const types.Value) !types.Value {
