@@ -224,6 +224,7 @@ jobs:
           exit "$BUILD_RC"
 
       - name: Build Production Release Binaries
+        if: runner.os != 'macOS'
         run: zig build -Doptimize=ReleaseFast --summary all
 
   # The Windows suite and the Windows ReleaseFast build run as dedicated
@@ -268,6 +269,32 @@ jobs:
     name: ReleaseFast Build & Validation (windows-2022)
     runs-on: windows-2022
     timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
+      - name: Build Production Release Binaries
+        run: zig build -Doptimize=ReleaseFast --summary all
+
+  # The macOS ReleaseFast build runs as its own job for the same reason
+  # as the Windows one above: inside test-matrix it shared the job's
+  # 60-minute ceiling with the longest suite leg, and whether the build
+  # got a verdict at all depended on how fast the suite happened to run
+  # (in cycles 90 and 92 the job ceiling cut the build while it was
+  # still running). The build step alone measured 12m20s in the one
+  # cycle that finished it, so a 30-minute ceiling covers the step and
+  # the job setup with room to spare while keeping the verdicts apart.
+  releasefast-macos:
+    name: ReleaseFast Build & Validation (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
