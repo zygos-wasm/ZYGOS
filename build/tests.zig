@@ -261,6 +261,9 @@ pub fn registerTests(
     if (target.result.cpu.arch == .x86_64) {
         lib_unit_tests.root_module.addAssemblyFile(b.path("src/vm/traps_x86_64.S"));
     }
+    if (target.result.cpu.arch == .aarch64) {
+        lib_unit_tests.root_module.addAssemblyFile(b.path("src/vm/traps_aarch64.S"));
+    }
     if (target.result.os.tag == .windows) {
         lib_unit_tests.root_module.linkSystemLibrary("ws2_32", .{});
     }
