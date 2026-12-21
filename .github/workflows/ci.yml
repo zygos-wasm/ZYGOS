@@ -225,7 +225,7 @@ jobs:
 
       - name: Build Production Release Binaries
         if: runner.os != 'macOS'
-        run: zig build -Doptimize=ReleaseFast --summary all
+        run: zig build -Doptimize=ReleaseFast --summary all --verbose
 
   # The Windows suite and the Windows ReleaseFast build run as dedicated
   # jobs instead of test-matrix legs: the suite alone outgrew the shared
@@ -281,7 +281,7 @@ jobs:
           version: 0.17.1
 
       - name: Build Production Release Binaries
-        run: zig build -Doptimize=ReleaseFast --summary all
+        run: zig build -Doptimize=ReleaseFast --summary all --verbose
 
   # The macOS ReleaseFast build runs as its own job for the same reason
   # as the Windows one above: inside test-matrix it shared the job's
@@ -306,8 +306,80 @@ jobs:
         with:
           version: 0.17.1
 
-      - name: Build Production Release Binaries
-        run: zig build -Doptimize=ReleaseFast --summary all
+      # Instrumented like the macOS suite step in test-matrix: --verbose
+      # names each compilation in the log as it starts, and the watcher
+      # photographs the build tree if no new log line arrives for 300s.
+      # Keep the watcher block in sync with the one in "Run Full ZYGOS
+      # Test Suite (macOS instrumented)" above.
+      - name: Build Production Release Binaries (macOS instrumented)
+        shell: bash
+        run: |
+          LOG="$(mktemp /tmp/zygos-macos-releasefast.XXXXXX)"
+          SILENCE_SECS="${MACOS_WATCH_SILENCE_SECS:-300}"
+          POLL_SECS="${MACOS_WATCH_POLL_SECS:-15}"
+          WATCHER_PID=""
+          cleanup() {
+            if [ -n "$WATCHER_PID" ]; then
+              pkill -P "$WATCHER_PID" 2>/dev/null || true
+              kill "$WATCHER_PID" 2>/dev/null || true
+              wait "$WATCHER_PID" 2>/dev/null || true
+            fi
+            rm -f "$LOG" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          get_size() {
+            local sz
+            sz="$(wc -c < "$1" 2>/dev/null | tr -d '[:space:]')"
+            echo "${sz:-0}"
+          }
+
+          (
+            set +e
+            last_size="$(get_size "$LOG")"
+            last_change="$(date +%s)"
+            last_dump=0
+            while true; do
+              sleep "$POLL_SECS"
+              now="$(date +%s)"
+              cur_size="$(get_size "$LOG")"
+              if [ "$cur_size" != "$last_size" ]; then
+                last_size="$cur_size"
+                last_change="$now"
+                continue
+              fi
+              silent=$((now - last_change))
+              since_dump=$((now - last_dump))
+              if [ "$silent" -ge "$SILENCE_SECS" ] && [ "$since_dump" -ge "$SILENCE_SECS" ]; then
+                last_dump="$now"
+                printf '\n[macos-watcher] %s silence=%ss size=%sB\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$silent" "$cur_size"
+                echo "[macos-watcher] ps (build tree: test / maker / zig)"
+                ps -Ao pid,ppid,stat,pcpu,etime,comm,args 2>/dev/null | grep -E '(\.zig-cache/o/.*/test|maker|zig)' | grep -v grep || true
+                PIDS="$(ps -Ao pid,args 2>/dev/null | awk '/(\.zig-cache\/o\/.*\/test|(^|[[:space:]\/])(zig|maker))([[:space:]]|$)/ && !/awk/ {print $1}')"
+                for pid in $PIDS; do
+                  echo "[macos-watcher] sample pid=$pid (2s)"
+                  if command -v sample >/dev/null 2>&1; then
+                    sample "$pid" 2 2>&1 | head -n 160 || true
+                  else
+                    echo "[macos-watcher] sample not available on this host"
+                  fi
+                  echo "[macos-watcher] lsof pid=$pid"
+                  if command -v lsof >/dev/null 2>&1; then
+                    lsof -nP -p "$pid" 2>&1 | head -n 60 || true
+                  else
+                    echo "[macos-watcher] lsof not available on this host"
+                  fi
+                done
+                echo "[macos-watcher] end snapshot"
+              fi
+            done
+          ) &
+          WATCHER_PID=$!
+
+          set +e
+          zig build -Doptimize=ReleaseFast --summary all --verbose 2>&1 | tee "$LOG"
+          BUILD_RC=${PIPESTATUS[0]}
+          exit "$BUILD_RC"
 
   # The GDB end-to-end check runs as its own job so that a suite failure
   # or timeout in test-matrix no longer skips it. The step below is the
