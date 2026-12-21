@@ -423,8 +423,9 @@ pub const WasmFxStackEngine = struct {
 };
 
 /// C-ABI runtime bridge for JIT-emitted `cont.new`
-pub export fn zygosWasmFxContNew(engine_ptr: *WasmFxStackEngine, entry_fn: u64, arg_val: u64) callconv(.c) u64 {
-    const stk = engine_ptr.createContinuation(entry_fn, arg_val) catch return 0;
+pub export fn zygosWasmFxContNew(engine_ptr: ?*WasmFxStackEngine, entry_fn: u64, arg_val: u64) callconv(.c) u64 {
+    const engine = engine_ptr orelse return 0;
+    const stk = engine.createContinuation(entry_fn, arg_val) catch return 0;
     return @intFromPtr(stk);
 }
 
@@ -461,11 +462,22 @@ threadlocal var tls_wasmfx_engine: ?WasmFxStackEngine = null;
 threadlocal var tls_wasmfx_host_regs: CpuFiberRegisters = .{};
 threadlocal var tls_wasmfx_current_cont: u64 = 0;
 
-pub export fn zygosWasmFxGetOrInitEngine() callconv(.c) *WasmFxStackEngine {
+/// Returns the thread-local WasmFX engine, initializing it on first use.
+/// An initialization failure propagates to the caller and leaves the slot
+/// empty, so a later call retries instead of reusing a partial engine.
+pub fn getOrInitWasmFxEngine(allocator: std.mem.Allocator) !*WasmFxStackEngine {
     if (tls_wasmfx_engine == null) {
-        tls_wasmfx_engine = WasmFxStackEngine.init(std.heap.page_allocator) catch @panic("WasmFX engine init failed");
+        tls_wasmfx_engine = try WasmFxStackEngine.init(allocator);
     }
     return &tls_wasmfx_engine.?;
+}
+
+/// C-ABI bridge for JIT-emitted code that needs the thread-local engine.
+/// A null return reports that the engine could not be initialized (the
+/// host allocator failed); the bridges consuming the result treat a null
+/// engine the same way they treat a null continuation handle.
+pub export fn zygosWasmFxGetOrInitEngine() callconv(.c) ?*WasmFxStackEngine {
+    return getOrInitWasmFxEngine(std.heap.page_allocator) catch null;
 }
 
 pub export fn zygosWasmFxJitContBind(cont_ptr_val: u64, bound_val: u64) callconv(.c) u64 {
@@ -477,7 +489,7 @@ pub export fn zygosWasmFxJitContBind(cont_ptr_val: u64, bound_val: u64) callconv
 
 pub export fn zygosWasmFxJitResumeWithTls(cont_ptr_val: u64) callconv(.c) u64 {
     if (cont_ptr_val == 0) return 0;
-    const eng = zygosWasmFxGetOrInitEngine();
+    const eng = zygosWasmFxGetOrInitEngine() orelse return 0;
     const prev = tls_wasmfx_current_cont;
     tls_wasmfx_current_cont = cont_ptr_val;
     defer tls_wasmfx_current_cont = prev;
@@ -492,7 +504,7 @@ pub export fn zygosWasmFxJitSuspendTls(yield_val: u64) callconv(.c) u64 {
 
 pub export fn zygosWasmFxJitSwitch(cont_ptr_val: u64, arg_val: u64) callconv(.c) u64 {
     if (cont_ptr_val == 0) return 0;
-    const eng = zygosWasmFxGetOrInitEngine();
+    const eng = zygosWasmFxGetOrInitEngine() orelse return 0;
     const stk: *ContinuationStack = @ptrFromInt(cont_ptr_val);
     const prev = tls_wasmfx_current_cont;
     tls_wasmfx_current_cont = cont_ptr_val;

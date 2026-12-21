@@ -364,3 +364,55 @@ test "WasmFX Tier 2 CFG Build and JIT Lowering (0xE0..0xE6)" {
     try std.testing.expect(has_resume);
     try std.testing.expect(has_switch);
 }
+
+test "WasmFX lazy engine init propagates allocation failure" {
+    // The lazy engine lives in thread-local storage, so the scenario runs
+    // on a fresh thread: its slot starts empty no matter what the main
+    // thread cached, and the engine installed here dies with the thread.
+    const Worker = struct {
+        result: anyerror!void = {},
+
+        fn run(self: *@This()) void {
+            self.result = scenario();
+        }
+
+        fn scenario() !void {
+            var dbg = std.heap.DebugAllocator(.{}){};
+            const backing = dbg.allocator();
+
+            // Failure on the first allocation (the stack arena) must
+            // reach the caller as an error instead of aborting the
+            // process, and must leave the engine slot empty.
+            var fail_first = std.testing.FailingAllocator.init(backing, .{});
+            fail_first.fail_index = 0;
+            try std.testing.expectError(error.OutOfMemory, stack_fx.getOrInitWasmFxEngine(fail_first.allocator()));
+
+            // Failure part-way through the stack pool must propagate the
+            // same way and release the partially built state.
+            var fail_mid = std.testing.FailingAllocator.init(backing, .{});
+            fail_mid.fail_index = 16;
+            try std.testing.expectError(error.OutOfMemory, stack_fx.getOrInitWasmFxEngine(fail_mid.allocator()));
+
+            // Both failures left the slot empty: a retry with a working
+            // allocator initializes, and the next call returns the same
+            // cached engine.
+            const engine = try stack_fx.getOrInitWasmFxEngine(backing);
+            const again = try stack_fx.getOrInitWasmFxEngine(backing);
+            try std.testing.expectEqual(engine, again);
+            engine.deinit();
+
+            // A null engine handle degrades to the null continuation
+            // handle instead of dereferencing the pointer.
+            try std.testing.expectEqual(@as(u64, 0), stack_fx.zygosWasmFxContNew(null, 0, 0));
+
+            // Failed and successful initialization alike leave nothing
+            // allocated behind.
+            try std.testing.expectEqual(.ok, dbg.deinit());
+        }
+    };
+
+    var worker: Worker = .{};
+    const thread = try std.Thread.spawn(.{}, Worker.run, .{&worker});
+    thread.join();
+    try worker.result;
+}
