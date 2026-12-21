@@ -268,24 +268,29 @@ const readlink_io = struct {
     extern "c" fn readlink(path: [*:0]const u8, buf: [*]u8, bufsiz: usize) isize;
 };
 
-// Fault in every page of this process's own writable file-backed
-// mappings -- the test binary's writable load segment -- so the
-// baseline below is sampled with that segment fully resident. The
-// per-mapping breakdown recorded on the failing runner (cycle 91)
-// put the whole measured excess in this one mapping: it stood at
-// 737,280 of 5,697,536 bytes resident at the baseline and reached
-// full residency inside the measured window, while the VM region,
-// anonymous, heap and stack categories did not move. The cycle
-// warm-up cannot absorb that growth: the cycles never touch the
-// segment, so whether its pages arrive before or after the baseline
-// depends on the environment, not on the number of passes (the
-// post-reinforcement census: 21 failures in 57 preserved runs at the
-// full ten passes). Touching the pages directly removes the
-// dependence: after this call the segment has no page left to fault
-// in during the measured window. Linux-only, like the breakdown
+// Fault in every page of this process's own file-backed mappings
+// -- all of the test binary's load segments, writable, read-only
+// and executable -- so the baseline below is sampled with the
+// binary's own pages fully resident. The per-mapping breakdown
+// recorded on the failing runners put the whole measured excess in
+// these mappings, one segment at a time: on cycle 91 the writable
+// segment stood at 737,280 of 5,697,536 bytes resident at the
+// baseline and reached full residency inside the measured window,
+// and on cycle 96 the text segment did the same (2,039,808 of
+// 20,627,456 bytes at the baseline, +6,422,528 inside the window)
+// because the fault-in then covered only the writable segment. The
+// cycle warm-up cannot absorb that growth: the cycles never touch
+// the segments, so whether their pages arrive before or after the
+// baseline depends on the environment, not on the number of passes
+// (the post-reinforcement census: 21 failures in 57 preserved runs
+// at the full ten passes). Touching every own page directly
+// removes the dependence: after this call no page of the binary
+// itself is left to fault in during the measured window. Mappings
+// without read permission are skipped: a page that cannot be read
+// cannot be faulted in by reading. Linux-only, like the breakdown
 // above; on other platforms the call is a no-op. The bound, the
 // sampling and the reclaim procedure under test are unchanged.
-fn faultInOwnWritablePages() void {
+fn faultInOwnFileBackedPages() void {
     if (comptime builtin.os.tag != .linux) return;
     const n_raw = readlink_io.readlink("/proc/self/exe", &exe_path_scratch, exe_path_scratch.len);
     if (n_raw <= 0) return;
@@ -295,7 +300,7 @@ fn faultInOwnWritablePages() void {
     while (lines.next()) |line| {
         if (!isSmapsHeader(line)) continue;
         const sp = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
-        if (sp + 2 >= line.len or line[sp + 2] != 'w') continue;
+        if (sp + 1 >= line.len or line[sp + 1] != 'r') continue;
         if (!std.mem.eql(u8, recoverPathname(line), exe_path)) continue;
         const dash = std.mem.indexOfScalar(u8, line, '-').?;
         const start = std.fmt.parseInt(usize, line[0..dash], 16) catch continue;
@@ -371,11 +376,12 @@ test "Long-Duration RSS Memory Stability & Zero Degradation Test" {
     // residency is not driven by the cycles (they never touch it),
     // so on some runs it still arrived inside the measured window
     // (21 failures in 57 preserved runs; the cycle-91 breakdown put
-    // the whole excess in that one mapping). The directed fault-in
-    // after the passes settles the segment before the baseline
-    // the bound is judged against, instead of relying on the
-    // passes to settle it. The bound and
-    // the reclaim procedure under test are unchanged.
+    // the whole excess in the writable segment, the cycle-96
+    // breakdown in the text segment). The directed fault-in after
+    // the passes settles the binary's own file-backed segments
+    // before the baseline the bound is judged against, instead of
+    // relying on the passes to settle them. The bound and the
+    // reclaim procedure under test are unchanged.
     var warm_up: usize = 0;
     while (warm_up < 10) : (warm_up += 1) {
         try dirtyAndReclaimCycle(mem_instance, vmem, 0);
@@ -393,7 +399,7 @@ test "Long-Duration RSS Memory Stability & Zero Degradation Test" {
     var mapping_baseline = snapshotMappingBreakdown(vmem);
     var rss_after_reclaim = getCurrentRssBytes() orelse return error.SkipZigTest;
     try std.testing.expect(rss_after_reclaim < rss_peak - 8 * 1024 * 1024);
-    faultInOwnWritablePages();
+    faultInOwnFileBackedPages();
     mapping_baseline = snapshotMappingBreakdown(vmem);
     rss_after_reclaim = getCurrentRssBytes() orelse return error.SkipZigTest;
 
