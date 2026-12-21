@@ -5,6 +5,7 @@ const types = @import("../types.zig");
 const aot = @import("../aot.zig");
 const emit_float = @import("emit_float.zig");
 const emit_bitcount = @import("emit_bitcount.zig");
+const emit_conv = @import("emit_conv.zig");
 
 comptime {
     if (@offsetOf(aot.VmContext, "memory_base") != 0) @compileError("VmContext.memory_base offset mismatch");
@@ -414,6 +415,25 @@ pub fn emitNumericOrMemoryOp(
             0x59, 0x5A, 0x58, 0x48, 0x85, 0xC9, 0x48, 0x0F, 0x44, 0xC2, 0x50,
         }),
         0xA7 => try machine_code.appendSlice(allocator, &[_]u8{ 0x58, 0x89, 0xC0, 0x50 }),
+        0xA8 => try emit_conv.emitTrunc(allocator, machine_code, false, false, true), // i32.trunc_f32_s
+        0xA9 => try emit_conv.emitTrunc(allocator, machine_code, false, false, false), // i32.trunc_f32_u
+        0xAA => try emit_conv.emitTrunc(allocator, machine_code, false, true, true), // i32.trunc_f64_s
+        0xAB => try emit_conv.emitTrunc(allocator, machine_code, false, true, false), // i32.trunc_f64_u
+        0xAE => try emit_conv.emitTrunc(allocator, machine_code, true, false, true), // i64.trunc_f32_s
+        0xAF => try emit_conv.emitTrunc(allocator, machine_code, true, false, false), // i64.trunc_f32_u
+        0xB0 => try emit_conv.emitTrunc(allocator, machine_code, true, true, true), // i64.trunc_f64_s
+        0xB1 => try emit_conv.emitTrunc(allocator, machine_code, true, true, false), // i64.trunc_f64_u
+        0xB2 => try emit_conv.emitConvert(allocator, machine_code, false, false, true), // f32.convert_i32_s
+        0xB3 => try emit_conv.emitConvert(allocator, machine_code, false, false, false), // f32.convert_i32_u
+        0xB4 => try emit_conv.emitConvert(allocator, machine_code, false, true, true), // f32.convert_i64_s
+        0xB5 => try emit_conv.emitConvert(allocator, machine_code, false, true, false), // f32.convert_i64_u
+        0xB6 => try emit_conv.emitDemote(allocator, machine_code), // f32.demote_f64
+        0xB7 => try emit_conv.emitConvert(allocator, machine_code, true, false, true), // f64.convert_i32_s
+        0xB8 => try emit_conv.emitConvert(allocator, machine_code, true, false, false), // f64.convert_i32_u
+        0xB9 => try emit_conv.emitConvert(allocator, machine_code, true, true, true), // f64.convert_i64_s
+        0xBA => try emit_conv.emitConvert(allocator, machine_code, true, true, false), // f64.convert_i64_u
+        0xBB => try emit_conv.emitPromote(allocator, machine_code), // f64.promote_f32
+        0xBC...0xBF => {}, // reinterpret casts: the slot already holds the result bits
         0xAC => try machine_code.appendSlice(allocator, &[_]u8{ 0x58, 0x48, 0x63, 0xC0, 0x50 }),
         0xAD => try machine_code.appendSlice(allocator, &[_]u8{ 0x58, 0x89, 0xC0, 0x50 }),
         0x92 => try emitFloatBinOpNanCanonical(allocator, machine_code, false, 0x58), // f32.add
@@ -558,6 +578,20 @@ pub fn emitNumericOrMemoryOp(
         0xC2 => try machine_code.appendSlice(allocator, &[_]u8{ 0x58, 0x48, 0x0F, 0xBE, 0xC0, 0x50 }),
         0xC3 => try machine_code.appendSlice(allocator, &[_]u8{ 0x58, 0x48, 0x0F, 0xBF, 0xC0, 0x50 }),
         0xC4 => try machine_code.appendSlice(allocator, &[_]u8{ 0x58, 0x48, 0x63, 0xC0, 0x50 }),
+        0xFC => {
+            const sub = dec.readVarUint(u32) catch return false;
+            switch (sub) {
+                0 => try emit_conv.emitTruncSat(allocator, machine_code, false, false, true), // i32.trunc_sat_f32_s
+                1 => try emit_conv.emitTruncSat(allocator, machine_code, false, false, false), // i32.trunc_sat_f32_u
+                2 => try emit_conv.emitTruncSat(allocator, machine_code, false, true, true), // i32.trunc_sat_f64_s
+                3 => try emit_conv.emitTruncSat(allocator, machine_code, false, true, false), // i32.trunc_sat_f64_u
+                4 => try emit_conv.emitTruncSat(allocator, machine_code, true, false, true), // i64.trunc_sat_f32_s
+                5 => try emit_conv.emitTruncSat(allocator, machine_code, true, false, false), // i64.trunc_sat_f32_u
+                6 => try emit_conv.emitTruncSat(allocator, machine_code, true, true, true), // i64.trunc_sat_f64_s
+                7 => try emit_conv.emitTruncSat(allocator, machine_code, true, true, false), // i64.trunc_sat_f64_u
+                else => return error.UnsupportedOpcode,
+            }
+        },
         else => return error.UnsupportedOpcode,
     }
     return true;

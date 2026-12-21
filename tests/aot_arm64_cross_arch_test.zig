@@ -5,9 +5,9 @@
 // architecture -- the x86_64 emitter on x86_64 hosts, the ARM64 emitter
 // on aarch64 hosts (including under qemu) -- and compares the observable
 // outcome: whether the call trapped, and the result bits (masked to the
-// result type's width). Families the x86_64 emitter does not implement
-// (conversions, globals) run on aarch64
-// only; the shared families double as the x86_64 no-regression control.
+// result type's width). The one family the x86_64 emitter does not
+// implement (globals) runs on aarch64 only; the shared families double
+// as the x86_64 no-regression control.
 //
 // AOT functions with float parameters or more than five parameters are
 // called through typed C-ABI function pointers (a real AAPCS64/SysV
@@ -835,7 +835,7 @@ const CvF64F32 = *const fn (*aot.VmContext, f64) callconv(.c) f32;
 const CvF32F64 = *const fn (*aot.VmContext, f32) callconv(.c) f64;
 
 test "aot cross-arch battery: conversions" {
-    if (!is_a64) return error.SkipZigTest;
+    if (!arch_ok) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     var interp = try Interp.init(allocator, &MOD_E);
     defer interp.deinit(allocator);
