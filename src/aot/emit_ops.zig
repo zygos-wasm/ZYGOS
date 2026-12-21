@@ -4,6 +4,7 @@ const Decoder = @import("../decoder.zig").Decoder;
 const types = @import("../types.zig");
 const aot = @import("../aot.zig");
 const emit_float = @import("emit_float.zig");
+const emit_bitcount = @import("emit_bitcount.zig");
 
 comptime {
     if (@offsetOf(aot.VmContext, "memory_base") != 0) @compileError("VmContext.memory_base offset mismatch");
@@ -402,6 +403,12 @@ pub fn emitNumericOrMemoryOp(
         0x64 => try emit_float.emitCmp(allocator, machine_code, true, 0x97, false), // f64.gt
         0x65 => try emit_float.emitCmp(allocator, machine_code, true, 0x96, false), // f64.le
         0x66 => try emit_float.emitCmp(allocator, machine_code, true, 0x93, false), // f64.ge
+        0x67 => try emit_bitcount.emitClz(allocator, machine_code, false), // i32.clz
+        0x68 => try emit_bitcount.emitCtz(allocator, machine_code, false), // i32.ctz
+        0x69 => try emit_bitcount.emitPopcnt(allocator, machine_code, false), // i32.popcnt
+        0x79 => try emit_bitcount.emitClz(allocator, machine_code, true), // i64.clz
+        0x7A => try emit_bitcount.emitCtz(allocator, machine_code, true), // i64.ctz
+        0x7B => try emit_bitcount.emitPopcnt(allocator, machine_code, true), // i64.popcnt
         0x1A => try machine_code.appendSlice(allocator, &[_]u8{ 0x48, 0x83, 0xC4, 0x08 }),
         0x1B => try machine_code.appendSlice(allocator, &[_]u8{
             0x59, 0x5A, 0x58, 0x48, 0x85, 0xC9, 0x48, 0x0F, 0x44, 0xC2, 0x50,
