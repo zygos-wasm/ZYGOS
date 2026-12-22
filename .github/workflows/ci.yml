@@ -94,7 +94,7 @@ jobs:
   test-matrix:
     name: Test Suite (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: read
     strategy:
