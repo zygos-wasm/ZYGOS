@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const ssa = @import("ssa.zig");
 const module_pkg = @import("../module.zig");
+const seq_mod = @import("formal_lean4_seq.zig");
 const BlockingMutex = module_pkg.BlockingMutex;
 
 /// Lean 4 Abstract Syntax Tree (AST) Nodes
@@ -116,21 +117,11 @@ pub const Lean4Exporter = struct {
 
 /// Formal Theorem Library Generator proving WASM Semantic Preservation
 pub const FormalTheoremGenerator = struct {
-    const SeqOp = enum {
-        add,
-        sub,
-        mul,
-        div,
-
-        fn leanVariant(self: SeqOp) []const u8 {
-            return switch (self) {
-                .add => "SSAOp.add",
-                .sub => "SSAOp.sub",
-                .mul => "SSAOp.mul",
-                .div => "SSAOp.div",
-            };
-        }
-    };
+    /// One operation of a projected SSA sequence, in the model's
+    /// vocabulary. Defined with the sequence generator in
+    /// formal_lean4_seq.zig; the adapter's graph projection produces
+    /// these values and the generators below consume them.
+    pub const SeqOp = seq_mod.SeqOp;
     pub fn sanitizeLeanIdent(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
         if (raw.len == 0) return try allocator.dupe(u8, "fn_anon");
         const needs_prefix = std.ascii.isDigit(raw[0]);
@@ -178,146 +169,26 @@ pub const FormalTheoremGenerator = struct {
         , .{ safe_name, safe_name });
     }
 
-    /// Composes dynamic Lean 4 preservation theorems from a real ordered sequence of SSA instructions.
-    /// Proves that abstract stack interpreter evaluation matches JIT accumulator register execution.
+    /// Composes the Lean 4 preservation theorems for one projected
+    /// sequence of SSA operations. The theorem declares the sequence
+    /// element for element, in order: every operation the adapter's
+    /// graph projection emitted, and nothing else.
+    pub fn generatePreservationTheoremFromSeq(allocator: std.mem.Allocator, func_name: []const u8, ops: []const SeqOp) ![]const u8 {
+        const safe_name = try sanitizeLeanIdent(allocator, func_name);
+        defer allocator.free(safe_name);
+        return seq_mod.generateFromSeq(allocator, safe_name, ops);
+    }
+
+    /// Composes the Lean 4 preservation theorems from operation names
+    /// in the exact form the adapter emits ("add", "load 4",
+    /// "phi [0, 1]", "branch 2"). Classification is an exact match
+    /// against the projection vocabulary: an unrecognized name fails
+    /// with error.UnrecognizedOpName instead of being approximated or
+    /// silently dropped, and an empty sequence stays empty.
     pub fn generatePreservationTheoremFromOps(allocator: std.mem.Allocator, func_name: []const u8, ops: []const []const u8) ![]const u8 {
         const safe_name = try sanitizeLeanIdent(allocator, func_name);
         defer allocator.free(safe_name);
-
-        var op_inductive: std.ArrayList(u8) = .empty;
-        defer op_inductive.deinit(allocator);
-
-        var ordered_ops: std.ArrayList(SeqOp) = .empty;
-        defer ordered_ops.deinit(allocator);
-
-        var has_add = false;
-        var has_sub = false;
-        var has_mul = false;
-        var has_div = false;
-
-        for (ops) |op| {
-            if (std.mem.indexOf(u8, op, "add") != null) {
-                has_add = true;
-                try ordered_ops.append(allocator, .add);
-            } else if (std.mem.indexOf(u8, op, "sub") != null) {
-                has_sub = true;
-                try ordered_ops.append(allocator, .sub);
-            } else if (std.mem.indexOf(u8, op, "mul") != null) {
-                has_mul = true;
-                try ordered_ops.append(allocator, .mul);
-            } else if (std.mem.indexOf(u8, op, "div") != null) {
-                has_div = true;
-                try ordered_ops.append(allocator, .div);
-            }
-        }
-
-        if (ordered_ops.items.len == 0) {
-            has_add = true;
-            try ordered_ops.append(allocator, .add);
-        }
-
-        if (has_add) try op_inductive.appendSlice(allocator, "  | add : SSAOp\n");
-        if (has_sub) try op_inductive.appendSlice(allocator, "  | sub : SSAOp\n");
-        if (has_mul) try op_inductive.appendSlice(allocator, "  | mul : SSAOp\n");
-        if (has_div) try op_inductive.appendSlice(allocator, "  | div : SSAOp\n");
-
-        var interp_cases: std.ArrayList(u8) = .empty;
-        defer interp_cases.deinit(allocator);
-
-        var jit_cases: std.ArrayList(u8) = .empty;
-        defer jit_cases.deinit(allocator);
-
-        if (has_add) {
-            try interp_cases.appendSlice(allocator, "  | SSAOp.add, a :: b :: rest => (b + a) :: rest\n");
-            try jit_cases.appendSlice(allocator, "  | SSAOp.add => reg1 + reg2\n");
-        }
-        if (has_sub) {
-            try interp_cases.appendSlice(allocator, "  | SSAOp.sub, a :: b :: rest => (b - a) :: rest\n");
-            try jit_cases.appendSlice(allocator, "  | SSAOp.sub => reg1 - reg2\n");
-        }
-        if (has_mul) {
-            try interp_cases.appendSlice(allocator, "  | SSAOp.mul, a :: b :: rest => (b * a) :: rest\n");
-            try jit_cases.appendSlice(allocator, "  | SSAOp.mul => reg1 * reg2\n");
-        }
-        if (has_div) {
-            try interp_cases.appendSlice(allocator, "  | SSAOp.div, a :: b :: rest => (b / (if a = 0 then 1 else a)) :: rest\n");
-            try jit_cases.appendSlice(allocator, "  | SSAOp.div => reg1 / (if reg2 = 0 then 1 else reg2)\n");
-        }
-
-        var seq_ops_aw: std.Io.Writer.Allocating = .init(allocator);
-        defer seq_ops_aw.deinit();
-        for (ordered_ops.items, 0..) |seq_op, idx| {
-            if (idx > 0) try seq_ops_aw.writer.writeAll(", ");
-            try seq_ops_aw.writer.writeAll(seq_op.leanVariant());
-        }
-
-        var params_aw: std.Io.Writer.Allocating = .init(allocator);
-        defer params_aw.deinit();
-        try params_aw.writer.writeAll("v0");
-        var args_aw: std.Io.Writer.Allocating = .init(allocator);
-        defer args_aw.deinit();
-        for (0..ordered_ops.items.len) |idx| {
-            const param_num = idx + 1;
-            try params_aw.writer.print(" v{d}", .{param_num});
-            if (idx > 0) try args_aw.writer.writeAll(", ");
-            try args_aw.writer.print("v{d}", .{param_num});
-        }
-        try params_aw.writer.writeAll(" : Nat");
-
-        return try std.fmt.allocPrint(allocator,
-            \\-- Formal Proof of Wasm Semantic Preservation for Function: {s} (Real Instruction Sequence)
-            \\set_option linter.unusedVariables false
-            \\
-            \\inductive SSAOp where
-            \\{s}
-            \\  deriving Repr, DecidableEq
-            \\
-            \\def step_interp (stack : List Nat) (op : SSAOp) : List Nat :=
-            \\  match op, stack with
-            \\{s}
-            \\  | _, _ => stack
-            \\
-            \\def step_jit (reg1 reg2 : Nat) (op : SSAOp) : Nat :=
-            \\  match op with
-            \\{s}
-            \\
-            \\def compiled_ops_{s} : List SSAOp := [{s}]
-            \\
-            \\def exec_interp_seq (stack : List Nat) (ops : List SSAOp) (args : List Nat) : List Nat :=
-            \\  match ops, args with
-            \\  | op :: rest_ops, arg :: rest_args =>
-            \\    exec_interp_seq (step_interp (arg :: stack) op) rest_ops rest_args
-            \\  | _, _ => stack
-            \\
-            \\def exec_jit_seq (acc : Nat) (ops : List SSAOp) (args : List Nat) : Nat :=
-            \\  match ops, args with
-            \\  | op :: rest_ops, arg :: rest_args =>
-            \\    exec_jit_seq (step_jit acc arg op) rest_ops rest_args
-            \\  | _, _ => acc
-            \\
-            \\theorem wasm_jit_semantic_preservation_{s} (op : SSAOp) (v1 v2 : Nat) :
-            \\  step_interp [v2, v1] op = [step_jit v1 v2 op] := by
-            \\  cases op <;> rfl
-            \\
-            \\theorem wasm_jit_seq_preservation_{s} ({s}) :
-            \\  exec_interp_seq [v0] compiled_ops_{s} [{s}] = [exec_jit_seq v0 compiled_ops_{s} [{s}]] := by
-            \\  rfl
-            \\
-        , .{
-            safe_name,
-            op_inductive.items,
-            interp_cases.items,
-            jit_cases.items,
-            safe_name,
-            seq_ops_aw.written(),
-            safe_name,
-            safe_name,
-            params_aw.written(),
-            safe_name,
-            args_aw.written(),
-            safe_name,
-            args_aw.written(),
-        });
+        return seq_mod.generateFromNames(allocator, safe_name, ops);
     }
 
     /// Generates a defective theorem with an incorrect calculation to test Lean 4 kernel rejection.

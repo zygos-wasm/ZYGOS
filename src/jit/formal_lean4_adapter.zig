@@ -2,8 +2,10 @@ const std = @import("std");
 const ir = @import("ir.zig");
 const formal_lean4 = @import("formal_lean4.zig");
 const module_pkg = @import("../module.zig");
+const seq_mod = @import("formal_lean4_seq.zig");
 
 const Lean4Exporter = formal_lean4.Lean4Exporter;
+const SeqOp = seq_mod.SeqOp;
 
 /// How one IR opcode projects onto the Lean SSA model. The model vocabulary
 /// (SSAOp in formal_lean4.zig) has exactly seven constructors, so most
@@ -294,6 +296,49 @@ pub const GraphExportReport = struct {
     }
 };
 
+/// Projects one block's instructions onto the model, in emission
+/// order, recording the outcome in the report: every instruction is
+/// either projected here or counted by name as unrepresentable.
+/// Control transfers emit no operation of their own; their targets are
+/// appended from the block's successor record, the one place every
+/// transfer kind records its targets. The phi payload borrows nothing:
+/// the predecessor list is copied into the sequence.
+fn projectBlockOps(
+    allocator: std.mem.Allocator,
+    bb: *const ir.BasicBlock,
+    report: *GraphExportReport,
+    seq: *std.ArrayList(SeqOp),
+) !void {
+    for (bb.instructions.items) |instr| {
+        const class = classifyOpcode(instr.op);
+        switch (class) {
+            .add => try seq.append(allocator, .add),
+            .sub => try seq.append(allocator, .sub),
+            .mul => try seq.append(allocator, .mul),
+            .div => try seq.append(allocator, .div),
+            .load => try seq.append(allocator, .{ .load = instr.extra }),
+            .store => try seq.append(allocator, .{ .store = instr.extra }),
+            .phi => try seq.append(allocator, .{ .phi = try allocator.dupe(u32, bb.predecessors.items) }),
+            // A control transfer emits no operation of its own; its
+            // targets are emitted below from the successor record.
+            .control => {},
+            .unrepresentable => try report.recordUnrepresentable(allocator, instr.op),
+        }
+        if (class != .unrepresentable) report.instructions_projected += 1;
+    }
+
+    for (bb.successors) |maybe_succ| {
+        if (maybe_succ) |succ| {
+            try seq.append(allocator, .{ .branch = succ });
+            report.branch_edges += 1;
+        }
+    }
+    for (bb.extra_successors.items) |succ| {
+        try seq.append(allocator, .{ .branch = succ });
+        report.branch_edges += 1;
+    }
+}
+
 /// Projects a control-flow graph into the Lean exporter, one definition per
 /// block, named block_<func_id>_<block id> so several functions can share a
 /// single output. The caller emits the model preamble first. Operands other
@@ -316,37 +361,21 @@ pub fn exportGraph(
         op_names.deinit(allocator);
     }
 
+    var seq: std.ArrayList(SeqOp) = .empty;
+    defer {
+        seq_mod.freeSeqPayloads(allocator, seq.items);
+        seq.deinit(allocator);
+    }
+
     for (cfg.blocks.items) |*bb| {
         for (op_names.items) |name| allocator.free(name);
         op_names.clearRetainingCapacity();
+        seq_mod.freeSeqPayloads(allocator, seq.items);
+        seq.clearRetainingCapacity();
 
-        for (bb.instructions.items) |instr| {
-            const class = classifyOpcode(instr.op);
-            switch (class) {
-                .add => try pushLiteral(allocator, &op_names, "add"),
-                .sub => try pushLiteral(allocator, &op_names, "sub"),
-                .mul => try pushLiteral(allocator, &op_names, "mul"),
-                .div => try pushLiteral(allocator, &op_names, "div"),
-                .load => try op_names.append(allocator, try std.fmt.allocPrint(allocator, "load {d}", .{instr.extra})),
-                .store => try op_names.append(allocator, try std.fmt.allocPrint(allocator, "store {d}", .{instr.extra})),
-                .phi => try op_names.append(allocator, try formatPhi(allocator, bb.predecessors.items)),
-                // A control transfer emits no operation of its own; its
-                // targets are emitted below from the successor record.
-                .control => {},
-                .unrepresentable => try report.recordUnrepresentable(allocator, instr.op),
-            }
-            if (class != .unrepresentable) report.instructions_projected += 1;
-        }
-
-        for (bb.successors) |maybe_succ| {
-            if (maybe_succ) |succ| {
-                try op_names.append(allocator, try std.fmt.allocPrint(allocator, "branch {d}", .{succ}));
-                report.branch_edges += 1;
-            }
-        }
-        for (bb.extra_successors.items) |succ| {
-            try op_names.append(allocator, try std.fmt.allocPrint(allocator, "branch {d}", .{succ}));
-            report.branch_edges += 1;
+        try projectBlockOps(allocator, bb, &report, &seq);
+        for (seq.items) |op| {
+            try op_names.append(allocator, try op.nameText(allocator));
         }
 
         try exporter.exportBlockDynamicQualified(func_id, bb.id, op_names.items);
@@ -356,21 +385,59 @@ pub fn exportGraph(
     return report;
 }
 
-fn pushLiteral(allocator: std.mem.Allocator, list: *std.ArrayList([]const u8), name: []const u8) !void {
-    try list.append(allocator, try allocator.dupe(u8, name));
+/// The projection of one function's graph as the theorem generator
+/// consumes it: the projected operation sequence, in emission order,
+/// alongside the export report of the same walk. The two artifacts of
+/// one projection cannot disagree: they come from the same walk.
+pub const GraphProjection = struct {
+    seq: []SeqOp = &.{},
+    report: GraphExportReport = .{},
+
+    pub fn deinit(self: *GraphProjection, allocator: std.mem.Allocator) void {
+        seq_mod.freeSeqPayloads(allocator, self.seq);
+        if (self.seq.len > 0) allocator.free(self.seq);
+        self.report.deinit(allocator);
+    }
+};
+
+/// Projects a whole graph without writing it anywhere: the sequence
+/// and the report of the projection, for callers (the theorem
+/// generator) that consume the projection itself rather than the
+/// exported block definitions.
+pub fn projectGraph(
+    allocator: std.mem.Allocator,
+    cfg: *const ir.ControlFlowGraph,
+) !GraphProjection {
+    var projection = GraphProjection{};
+    errdefer projection.deinit(allocator);
+
+    var seq: std.ArrayList(SeqOp) = .empty;
+    defer {
+        seq_mod.freeSeqPayloads(allocator, seq.items);
+        seq.deinit(allocator);
+    }
+
+    for (cfg.blocks.items) |*bb| {
+        try projectBlockOps(allocator, bb, &projection.report, &seq);
+        projection.report.blocks_exported += 1;
+    }
+
+    projection.seq = try seq.toOwnedSlice(allocator);
+    return projection;
 }
 
-fn formatPhi(allocator: std.mem.Allocator, predecessors: []const u32) ![]const u8 {
-    var text: std.ArrayList(u8) = .empty;
-    defer text.deinit(allocator);
-    try text.appendSlice(allocator, "phi [");
-    var num_buf: [24]u8 = undefined;
-    for (predecessors, 0..) |pred, i| {
-        if (i > 0) try text.appendSlice(allocator, ", ");
-        try text.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, "{d}", .{pred}));
-    }
-    try text.appendSlice(allocator, "]");
-    return text.toOwnedSlice(allocator);
+/// Generates the preservation theorems for one function's graph,
+/// feeding the theorem generator with the graph's own projection.
+/// This is the graph-fed entry point of the generator: no operation
+/// name is ever written by hand for a real function.
+pub fn generateGraphTheorem(
+    allocator: std.mem.Allocator,
+    func_name: []const u8,
+    cfg: *const ir.ControlFlowGraph,
+) ![]const u8 {
+    var projection = try projectGraph(allocator, cfg);
+    defer projection.deinit(allocator);
+    return formal_lean4.FormalTheoremGenerator.generatePreservationTheoremFromSeq(allocator, func_name, projection.seq);
 }
 
 /// Production owner of the formal export: holds the Lean exporter and
