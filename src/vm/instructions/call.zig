@@ -118,7 +118,7 @@ fn performTailCall(
         .host => {
             self.cleanLocalAllocations(frame_depth);
             clearControlFrames(self);
-            self.stack.values.shrinkRetainingCapacity(base_stack);
+            try self.stack.shrinkTo(base_stack);
             const results = try invokeFunction(self.allocator, self.store, func_addr, args);
             defer self.allocator.free(results);
             for (results) |r| {
@@ -145,7 +145,7 @@ fn performTailCall(
 
             self.cleanLocalAllocations(frame_depth);
             clearControlFrames(self);
-            self.stack.values.shrinkRetainingCapacity(base_stack);
+            try self.stack.shrinkTo(base_stack);
 
             self.store.active_instance = w.module_instance;
             top_frame.module_instance = w.module_instance;

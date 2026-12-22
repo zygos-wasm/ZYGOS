@@ -22,6 +22,15 @@ pub const Stack = struct {
     pub fn deinit(self: *Stack, allocator: std.mem.Allocator) void {
         self.values.deinit(allocator);
     }
+
+    /// Shrinks the stack to `target_len`. A target above the current
+    /// height means the module consumed values it never pushed, which
+    /// only an invalid module can do: report it as a validation error
+    /// instead of trusting the recorded frame height.
+    pub fn shrinkTo(self: *Stack, target_len: usize) WasmError!void {
+        if (self.values.items.len < target_len) return error.ValidationError;
+        self.values.shrinkRetainingCapacity(target_len);
+    }
 };
 
 pub const FrameStack = struct {

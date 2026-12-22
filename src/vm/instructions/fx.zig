@@ -47,7 +47,7 @@ fn handleSuspendedContinuation(
             const target_frame = self.control_frames.items[self.control_frames.items.len - 1 - label_idx];
             const target = jump_table.get(target_frame.pc) orelse return error.ValidationError;
 
-            self.stack.values.shrinkRetainingCapacity(target_frame.stack_size);
+            try self.stack.shrinkTo(target_frame.stack_size);
 
             for (returned_cont.suspend_values) |v| {
                 try self.pushValue(v);

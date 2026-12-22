@@ -369,7 +369,7 @@ pub fn executeControl(
                 saved_vals[i] = try self.popValue();
             }
 
-            self.stack.values.shrinkRetainingCapacity(target_frame.stack_size);
+            try self.stack.shrinkTo(target_frame.stack_size);
 
             for (saved_vals) |v| {
                 try self.pushValue(v);
@@ -423,7 +423,7 @@ pub fn executeControl(
                     saved_vals[i] = try self.popValue();
                 }
 
-                self.stack.values.shrinkRetainingCapacity(target_frame.stack_size);
+                try self.stack.shrinkTo(target_frame.stack_size);
 
                 for (saved_vals) |v| {
                     try self.pushValue(v);
@@ -488,7 +488,7 @@ pub fn executeControl(
                 saved_vals[k] = try self.popValue();
             }
 
-            self.stack.values.shrinkRetainingCapacity(target_frame.stack_size);
+            try self.stack.shrinkTo(target_frame.stack_size);
 
             for (saved_vals) |v| {
                 try self.pushValue(v);
@@ -535,7 +535,7 @@ pub fn executeControl(
                 saved_vals[i] = try self.popValue();
             }
 
-            self.stack.values.shrinkRetainingCapacity(target_frame.stack_size);
+            try self.stack.shrinkTo(target_frame.stack_size);
 
             for (saved_vals) |v| {
                 try self.pushValue(v);
@@ -582,7 +582,7 @@ pub fn executeControl(
                     saved_vals[i] = try self.popValue();
                 }
 
-                self.stack.values.shrinkRetainingCapacity(target_frame.stack_size);
+                try self.stack.shrinkTo(target_frame.stack_size);
 
                 for (saved_vals) |v| {
                     try self.pushValue(v);
@@ -636,7 +636,7 @@ pub fn executeControl(
                     saved_vals[i] = try self.popValue();
                 }
 
-                self.stack.values.shrinkRetainingCapacity(target_frame.stack_size);
+                try self.stack.shrinkTo(target_frame.stack_size);
 
                 for (saved_vals) |v| {
                     try self.pushValue(v);

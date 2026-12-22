@@ -611,7 +611,7 @@ pub fn executeGc(
                     i -= 1;
                     saved_vals[i] = try self.popValue();
                 }
-                self.stack.values.shrinkRetainingCapacity(target_frame.stack_size);
+                try self.stack.shrinkTo(target_frame.stack_size);
                 for (saved_vals) |sv| {
                     try self.pushValue(sv);
                 }

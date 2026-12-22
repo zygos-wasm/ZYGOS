@@ -45,7 +45,7 @@ pub fn handleExceptionPropagation(self: anytype, dec: *Decoder, jump_table: std.
                             target = jump_table.get(target) orelse return error.ValidationError;
                         }
                     }
-                    self.stack.values.shrinkRetainingCapacity(target_frame.stack_size);
+                    try self.stack.shrinkTo(target_frame.stack_size);
                     if (clause.kind == 0x00 or clause.kind == 0x01) {
                         for (exc.values) |v| {
                             try self.pushValue(v);
@@ -99,7 +99,7 @@ pub fn handleExceptionPropagation(self: anytype, dec: *Decoder, jump_table: std.
             }
             self.control_frames.shrinkRetainingCapacity(i + 1);
             const try_frame = &self.control_frames.items[i];
-            self.stack.values.shrinkRetainingCapacity(try_frame.stack_size);
+            try self.stack.shrinkTo(try_frame.stack_size);
             if (try_frame.caught_exception) |*old_caught| {
                 old_caught.deinit(self.allocator);
             }
