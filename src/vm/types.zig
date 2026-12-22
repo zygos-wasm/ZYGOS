@@ -31,6 +31,17 @@ pub const Stack = struct {
         if (self.values.items.len < target_len) return error.ValidationError;
         self.values.shrinkRetainingCapacity(target_len);
     }
+
+    /// Pops the top value, which must sit above `floor` -- the height
+    /// at which the current frame started. A pop at or below the floor
+    /// means the module consumed a value it never pushed inside the
+    /// frame, which only an invalid module can do: report it as a
+    /// validation error instead of handing back a value that belongs
+    /// to an enclosing frame.
+    pub fn popAbove(self: *Stack, floor: usize) WasmError!Value {
+        if (self.values.items.len <= floor) return error.ValidationError;
+        return self.values.pop().?;
+    }
 };
 
 pub const FrameStack = struct {

@@ -328,7 +328,8 @@ pub const Interpreter = struct {
     }
 
     pub inline fn popValue(self: *Interpreter) !Value {
-        return self.stack.values.pop() orelse return error.ValidationError;
+        const floor: usize = if (self.control_frames.items.len > 0) self.control_frames.items[self.control_frames.items.len - 1].stack_size else 0;
+        return self.stack.popAbove(floor);
     }
 
     pub inline fn getMemory(self: *Interpreter, mem_idx: u32) !*MemoryInstance {

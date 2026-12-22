@@ -54,6 +54,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/aot_float_semantics_test.zig", .step_name = "aot-float-semantics-test", .step_desc = "Run AOT float semantics tests against the interpreter oracle", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/aot_bitcount_semantics_test.zig", .step_name = "aot-bitcount-semantics-test", .step_desc = "Run AOT bit-count semantics tests against the interpreter oracle", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/aot_conv_semantics_test.zig", .step_name = "aot-conv-semantics-test", .step_desc = "Run AOT conversion semantics tests against the interpreter oracle", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/invalid_module_regression_test.zig", .step_name = "invalid-module-regression-test", .step_desc = "Run invalid module regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/jit_copysign_arm64_test.zig", .step_name = "jit-copysign-arm64-test", .step_desc = "Run JIT ARM64 f32/f64 copysign tests", .install_bin = true, .in_test_step = true },
     .{ .file = "tests/host_c_call_aapcs64_test.zig", .step_name = "host-c-call-aapcs64-test", .step_desc = "Run plain C host route AAPCS64 marshalling tests", .install_bin = true, .in_test_step = true },
     .{ .file = "tests/wasi_preview2_test.zig", .step_name = "wasi-p2-unit-test", .step_desc = "Run WASI Preview 2 unit tests", .install_bin = false, .in_test_step = true },
