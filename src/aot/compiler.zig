@@ -6,6 +6,7 @@ const aot = @import("../aot.zig");
 const ExecutableMemory = @import("memory.zig").ExecutableMemory;
 const AotInstance = @import("instance.zig").AotInstance;
 const emit_ops = @import("emit_ops.zig");
+const emit_tls = @import("emit_tls.zig");
 const emit_arm64 = @import("emit_arm64.zig");
 
 const readBlockType = emit_ops.readBlockType;
@@ -557,6 +558,12 @@ pub const AotCompiler = struct {
                         try machine_code.appendSlice(self.allocator, &[_]u8{ 0x48, 0x8B, 0x04, 0x24 });
                         try emitStoreLocalRbp(self.allocator, &machine_code, try localSlotDisp32(idx));
                     },
+                    0xFE => { // threads prefix: only thread.tls_base
+                        const sub = try dec.readVarUint(u32);
+                        if (sub != 0x51 or mod.memories.len == 0) return error.UnsupportedOpcode;
+                        try emit_tls.emitTlsBase(self.allocator, &machine_code);
+                        op_depth += 1;
+                    },
                     else => {
                         const ok = try emit_ops.emitNumericOrMemoryOp(self.allocator, &machine_code, &dec, opcode);
                         if (!ok) return error.UnexpectedEof;
@@ -621,6 +628,7 @@ pub const AotCompiler = struct {
                 .trap_epoch_ptr = aot.trapEpochHandler,
                 .trap_stack_ptr = aot.trapStackHandler,
                 .memory_grow_ptr = aot.aotMemoryGrowRuntimeHelper,
+                .tls_base_ptr = aot.aotTlsBaseRuntimeHelper,
                 .memory_max_pages = 65536,
             },
             .module = mod,

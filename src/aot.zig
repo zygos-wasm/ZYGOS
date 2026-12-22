@@ -34,6 +34,9 @@ pub const VmContext = extern struct {
     memory_mutex: u32 = 0,
     retired_allocs: ?*anyopaque = null,
     owns_current_memory: u32 = 0,
+    tls_base_ptr: ?*const fn (*VmContext) callconv(.c) u64 = null,
+    tls_store: ?*anyopaque = null,
+    tls_instance: ?*anyopaque = null,
 };
 
 fn lockVmctxMemoryMutex(mutex_ptr: *u32) void {
@@ -201,6 +204,28 @@ pub fn aotMemoryGrowRuntimeHelper(vmctx: *VmContext, delta_pages: u32) callconv(
 
     vmctx.owns_current_memory = 1;
     return std.math.cast(i32, current_pages) orelse -1;
+}
+
+/// Guest TLS base for the calling thread (thread.tls_base, 0xFE 0x51):
+/// the block the thread manager registered for this thread on the
+/// instance bound into the context, or the static base when the
+/// calling thread owns no block (the main context). The calling
+/// thread is identified through the interpreter running on this OS
+/// thread, the same channel the interpreter's own tls_base arm reads
+/// its thread id from; with no interpreter on the thread the read is
+/// the main context's. A context with no bound store and instance
+/// has no registry and no declaration to read, and yields 0 -- the
+/// same value a bound instance without a usable declaration yields.
+/// Mirrors the interpreter arm in vm/instructions/atomic.zig.
+pub fn aotTlsBaseRuntimeHelper(vmctx: *VmContext) callconv(.c) u64 {
+    const store_opaque = vmctx.tls_store orelse return 0;
+    const instance_opaque = vmctx.tls_instance orelse return 0;
+    const store: *vm.Store = @ptrCast(@alignCast(store_opaque));
+    const instance: *vm.Instance = @ptrCast(@alignCast(instance_opaque));
+    const interp_mod = @import("vm/interpreter.zig");
+    const tid: i32 = if (interp_mod.active_interpreter) |interp| interp.thread_id else 0;
+    return store.thread_manager.tlsBaseFor(tid, instance) orelse
+        @import("vm/guest_tls.zig").staticBase(store, instance);
 }
 
 pub const ExecutableMemory = @import("aot/memory.zig").ExecutableMemory;

@@ -23,6 +23,7 @@ const off_mem_base = core.off_mem_base;
 const off_mem_size = core.off_mem_size;
 const off_globals = core.off_globals;
 const off_grow_fn = core.off_grow_fn;
+const off_tls_base = core.off_tls_base;
 const emitPush = core.emitPush;
 const emitPop = core.emitPop;
 const patchB26 = core.patchB26;
@@ -612,6 +613,24 @@ pub fn emitMemoryGrow(enc: *Arm64Encoder) !void {
     const done_pos = enc.code.items.len;
     try patchB26(enc, done1, done_pos);
     try patchB26(enc, done2, done_pos);
+    try emitPush(enc, reg_acc);
+}
+
+pub fn emitTlsBase(enc: *Arm64Encoder) !void {
+    // The read resolves through the context's helper pointer, the
+    // indirection memory.grow uses: the helper reads the calling
+    // thread's registered block from the store bound into the
+    // context, falling back to the static base. A null pointer -- a
+    // hand-built context that never bound one -- reads 0, the value
+    // an unbound context has.
+    try enc.emitLdrOffset(16, reg_vmctx, off_tls_base, true);
+    const zero_patch = try emitCbz(enc, 16, true);
+    try enc.emitMovReg(reg_acc, reg_vmctx, true);
+    try enc.emitBlr(16); // tls_base(vmctx) -> base
+    const done_patch = try emitB(enc);
+    try patchImm19(enc, zero_patch, enc.code.items.len);
+    try enc.emitMovImm(reg_acc, 0, true);
+    try patchB26(enc, done_patch, enc.code.items.len);
     try emitPush(enc, reg_acc);
 }
 

@@ -44,8 +44,9 @@ const MachInstr = @import("../jit/selector/mach.zig").MachInstr;
 // bounds checks, globals, select, structured control flow with the
 // x86_64 emitter's patch model, and calls: local calls with an
 // end-of-module BL patch and imported calls through the GOT at the
-// end of the buffer (emit_arm64_calls.zig). v128 and the 0xFB/0xFD
-// prefixes stay refused, as on x86_64.
+// end of the buffer (emit_arm64_calls.zig). thread.tls_base
+// (0xFE 0x51) resolves through the context's runtime helper.
+// v128 and the 0xFB/0xFD prefixes stay refused, as on x86_64.
 
 pub const reg_acc: u5 = 0;
 pub const reg_rhs: u5 = 1;
@@ -60,6 +61,7 @@ pub const off_mem_size = @offsetOf(aot.VmContext, "memory_size");
 pub const off_globals = @offsetOf(aot.VmContext, "globals");
 pub const off_trap_oob = @offsetOf(aot.VmContext, "trap_oob_ptr");
 pub const off_grow_fn = @offsetOf(aot.VmContext, "memory_grow_ptr");
+pub const off_tls_base = @offsetOf(aot.VmContext, "tls_base_ptr");
 
 pub fn emitPush(enc: *Arm64Encoder, reg: u5) !void {
     try enc.emitStpPreIndex(reg, reg_zero, reg_sp, -2); // STP reg, XZR, [SP, #-16]!
@@ -440,6 +442,12 @@ fn compileFunction(
                 try ops.emitGlobalSet(enc, mod, idx);
                 if (op_depth > 0) op_depth -= 1;
             },
+            0xFE => { // threads prefix: only thread.tls_base
+                const sub = try dec.readVarUint(u32);
+                if (sub != 0x51 or mod.memories.len == 0) return error.UnsupportedOpcode;
+                try ops.emitTlsBase(enc);
+                op_depth += 1;
+            },
             0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35 => {
                 _ = try dec.readVarUint(u32);
                 const offset = try dec.readVarUint(u32);
@@ -738,6 +746,7 @@ pub fn compileModule(allocator: std.mem.Allocator, mod: *const module.Module) !A
             .trap_epoch_ptr = aot.trapEpochHandler,
             .trap_stack_ptr = aot.trapStackHandler,
             .memory_grow_ptr = aot.aotMemoryGrowRuntimeHelper,
+            .tls_base_ptr = aot.aotTlsBaseRuntimeHelper,
             .memory_max_pages = 65536,
         },
         .module = mod,
