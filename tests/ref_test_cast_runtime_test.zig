@@ -128,7 +128,7 @@ fn runResults(allocator: std.mem.Allocator, bytes: []const u8, name: []const u8,
     defer store.deinit();
     var linker = zygos.Linker.init(allocator);
     defer linker.deinit();
-    var inst = try zygos.instantiate(allocator, &store, &mod, &linker);
+    var inst = try zygos.vm.instantiateUnchecked(allocator, &store, &mod, &linker);
     defer inst.deinit();
     return inst.invokeFunctionName(allocator, &store, name, args);
 }

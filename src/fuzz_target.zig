@@ -36,7 +36,7 @@ export fn LLVMFuzzerTestOneInput(data: [*c]const u8, size: usize) c_int {
     var linker_interp = zygos.Linker.init(allocator);
     defer linker_interp.deinit();
 
-    var instance_interp = zygos.instantiate(allocator, &store_interp, &mod, &linker_interp) catch return 0;
+    var instance_interp = zygos.vm.instantiateUnchecked(allocator, &store_interp, &mod, &linker_interp) catch return 0;
     defer instance_interp.deinit();
 
     var store_jit = zygos.Store.init(allocator);
@@ -44,10 +44,10 @@ export fn LLVMFuzzerTestOneInput(data: [*c]const u8, size: usize) c_int {
     var linker_jit = zygos.Linker.init(allocator);
     defer linker_jit.deinit();
 
-    var instance_jit = zygos.instantiate(allocator, &store_jit, &mod, &linker_jit) catch return 0;
+    var instance_jit = zygos.vm.instantiateUnchecked(allocator, &store_jit, &mod, &linker_jit) catch return 0;
     defer instance_jit.deinit();
 
-    const jit_disp = if (zygos.has_native_jit) (zygos.jit.compileModuleJit(allocator, &mod, false) catch null) else null;
+    const jit_disp = if (zygos.has_native_jit) (zygos.jit.compileModuleJitUnchecked(allocator, &mod, false, false) catch null) else null;
     defer if (jit_disp) |d| {
         if (comptime zygos.has_native_jit) {
             d.detachFromStore(&store_jit);

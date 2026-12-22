@@ -145,7 +145,7 @@ fn interpExpect(gpa: std.mem.Allocator, bytes: []const u8, name: []const u8, arg
     defer store.deinit();
     var linker = zygos.Linker.init(gpa);
     defer linker.deinit();
-    var inst = try zygos.instantiate(gpa, &store, &mod, &linker);
+    var inst = try zygos.vm.instantiateUnchecked(gpa, &store, &mod, &linker);
     defer inst.deinit();
     const res = try inst.invokeFunctionName(gpa, &store, name, args);
     defer gpa.free(res);
@@ -160,7 +160,7 @@ fn interpTrapExpect(gpa: std.mem.Allocator, bytes: []const u8, name: []const u8,
     defer store.deinit();
     var linker = zygos.Linker.init(gpa);
     defer linker.deinit();
-    var inst = try zygos.instantiate(gpa, &store, &mod, &linker);
+    var inst = try zygos.vm.instantiateUnchecked(gpa, &store, &mod, &linker);
     defer inst.deinit();
     try std.testing.expectError(error.RuntimePanic, inst.invokeFunctionName(gpa, &store, name, args));
 }
@@ -173,10 +173,10 @@ fn jitExpect(gpa: std.mem.Allocator, bytes: []const u8, func_idx: u32, args: []c
     defer store.deinit();
     var linker = zygos.Linker.init(gpa);
     defer linker.deinit();
-    var inst = try zygos.instantiate(gpa, &store, &mod, &linker);
+    var inst = try zygos.vm.instantiateUnchecked(gpa, &store, &mod, &linker);
     defer inst.deinit();
     store.active_instance = inst;
-    const disp = try zygos.jit.compileModuleJit(gpa, &mod, false);
+    const disp = try zygos.jit.compileModuleJitUnchecked(gpa, &mod, false, false);
     disp.attachToStore(&store);
     defer disp.detachFromStore(&store);
     const baseline_ptr = disp.jit_code_ptrs[func_idx].load(.acquire);
@@ -206,10 +206,10 @@ fn jitTrapExpect(gpa: std.mem.Allocator, bytes: []const u8, func_idx: u32) !void
     defer store.deinit();
     var linker = zygos.Linker.init(gpa);
     defer linker.deinit();
-    var inst = try zygos.instantiate(gpa, &store, &mod, &linker);
+    var inst = try zygos.vm.instantiateUnchecked(gpa, &store, &mod, &linker);
     defer inst.deinit();
     store.active_instance = inst;
-    const disp = try zygos.jit.compileModuleJit(gpa, &mod, false);
+    const disp = try zygos.jit.compileModuleJitUnchecked(gpa, &mod, false, false);
     disp.attachToStore(&store);
     defer disp.detachFromStore(&store);
     const baseline_ptr = disp.jit_code_ptrs[func_idx].load(.acquire);
@@ -241,10 +241,10 @@ fn frontierPin(gpa: std.mem.Allocator, bytes: []const u8, name: []const u8, func
     defer store.deinit();
     var linker = zygos.Linker.init(gpa);
     defer linker.deinit();
-    var inst = try zygos.instantiate(gpa, &store, &mod, &linker);
+    var inst = try zygos.vm.instantiateUnchecked(gpa, &store, &mod, &linker);
     defer inst.deinit();
     store.active_instance = inst;
-    const disp = try zygos.jit.compileModuleJit(gpa, &mod, false);
+    const disp = try zygos.jit.compileModuleJitUnchecked(gpa, &mod, false, false);
     disp.attachToStore(&store);
     defer disp.detachFromStore(&store);
     try std.testing.expectError(error.UnsupportedOpcode, disp.optimizeFunction(&store, func_idx));

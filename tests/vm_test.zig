@@ -201,8 +201,8 @@ test "VM - block and br_if" {
     mod.codes = try allocator.alloc(zygos.module.FuncBody, 1);
     mod.codes[0] = .{
         .locals = try allocator.dupe(zygos.module.Locals, &.{}),
-        // block [] -> [i32], i32.const 42, i32.const 1, br_if 0, i32.const 99, end, end
-        .code = try allocator.dupe(u8, &.{ 0x02, 0x7F, 0x41, 0x2A, 0x41, 0x01, 0x0D, 0x00, 0x41, 0x63, 0x0B, 0x0B }),
+        // block [] -> [i32], i32.const 42, i32.const 1, br_if 0, drop, i32.const 99, end, end
+        .code = try allocator.dupe(u8, &.{ 0x02, 0x7F, 0x41, 0x2A, 0x41, 0x01, 0x0D, 0x00, 0x1A, 0x41, 0x63, 0x0B, 0x0B }),
     };
 
     var linker = vm.Linker.init(allocator);
@@ -528,8 +528,8 @@ test "VM - loop control flow" {
     mod.codes = try allocator.alloc(zygos.module.FuncBody, 1);
     mod.codes[0] = .{
         .locals = try allocator.dupe(zygos.module.Locals, &.{}),
-        // local.get 0 (starts at 5), loop, local.get 0, i32.const 1, i32.sub, local.tee 0, local.get 0, br_if 0, end, local.get 0, end
-        .code = try allocator.dupe(u8, &.{ 0x20, 0x00, 0x03, 0x40, 0x20, 0x00, 0x41, 0x01, 0x6B, 0x22, 0x00, 0x20, 0x00, 0x0D, 0x00, 0x0B, 0x20, 0x00, 0x0B }),
+        // loop (local 0 starts at 5), local.get 0, i32.const 1, i32.sub, local.tee 0, drop, local.get 0, br_if 0, end, local.get 0, end
+        .code = try allocator.dupe(u8, &.{ 0x03, 0x40, 0x20, 0x00, 0x41, 0x01, 0x6B, 0x22, 0x00, 0x1A, 0x20, 0x00, 0x0D, 0x00, 0x0B, 0x20, 0x00, 0x0B }),
     };
 
     var linker = vm.Linker.init(allocator);

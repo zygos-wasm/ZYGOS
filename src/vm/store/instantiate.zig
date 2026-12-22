@@ -9,6 +9,7 @@ const memory_store = @import("memory_store.zig");
 const table_store = @import("table_store.zig");
 const linker_mod = @import("../linker.zig");
 const invoke_mod = @import("invoke.zig");
+const validator = @import("../../validator.zig");
 
 const WasmError = errors.WasmError;
 const Module = module.Module;
@@ -29,6 +30,24 @@ const buildJumpTable = helpers.buildJumpTable;
 const evaluateConstExpr = helpers.evaluateConstExpr;
 
 pub fn instantiate(
+    allocator: std.mem.Allocator,
+    store: *Store,
+    module_val: *const Module,
+    linker: *const Linker,
+) WasmError!*Instance {
+    var val = validator.Validator.init(allocator, module_val);
+    try val.validate();
+    return instantiateUnchecked(allocator, store, module_val, linker);
+}
+
+/// Instantiates a module that the caller has already validated.
+///
+/// This is the internal route for callers that ran the validator on
+/// the same module themselves (for example through parseAndValidate)
+/// and must not pay for a second validation. The interpreter and the
+/// store rely on validation invariants; calling this with an
+/// unvalidated module can panic or execute invalid code.
+pub fn instantiateUnchecked(
     allocator: std.mem.Allocator,
     store: *Store,
     module_val: *const Module,

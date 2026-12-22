@@ -449,7 +449,10 @@ test "Sandbox - Multiple Memory check (unused memory indices reject or default)"
     var linker = vm.Linker.init(allocator);
     defer linker.deinit();
 
-    var instance = try vm.instantiate(allocator, store, &mod, &linker);
+    // The module is not valid (a load with no memory declared), so
+    // instantiation takes the internal route; the runtime guard on
+    // invoke is the subject of this test.
+    var instance = try vm.instantiateUnchecked(allocator, store, &mod, &linker);
     defer instance.deinit();
 
     try std.testing.expectError(error.InvalidMemoryAccess, instance.invoke(0, &.{}, &.{}));

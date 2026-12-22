@@ -5,6 +5,7 @@ const disp = @import("../dispatcher.zig");
 const call_bridge = @import("call_bridge.zig");
 const cache_gc_hooks = @import("cache_gc_hooks.zig");
 const osr_mod = @import("../osr.zig");
+const validator = @import("../../validator.zig");
 
 const Module = module_pkg.Module;
 const ArrayList = disp.ArrayList;
@@ -24,7 +25,9 @@ const bg_artifacts = call_bridge.bg_artifacts;
 
 /// Compiles an entire WASM module via the JIT pipeline and returns a ready Dispatcher.
 pub fn compileModuleJit(allocator: std.mem.Allocator, mod: *const Module, constant_time: bool) !*JitDispatcher {
-    return compileModuleJitExt(allocator, mod, constant_time, false);
+    var val = validator.Validator.init(allocator, mod);
+    try val.validate();
+    return compileModuleJitUnchecked(allocator, mod, constant_time, false);
 }
 
 pub fn compileModuleJitLazy(allocator: std.mem.Allocator, mod: *const Module, constant_time: bool) !*JitDispatcher {
@@ -39,6 +42,18 @@ pub const BinaryImageJitResult = cache_gc_hooks.BinaryImageJitResult;
 pub const compileModuleJitFromBinaryImage = cache_gc_hooks.compileModuleJitFromBinaryImage;
 
 pub fn compileModuleJitExt(allocator: std.mem.Allocator, mod: *const Module, constant_time: bool, tsan_enabled: bool) !*JitDispatcher {
+    var val = validator.Validator.init(allocator, mod);
+    try val.validate();
+    return compileModuleJitUnchecked(allocator, mod, constant_time, tsan_enabled);
+}
+
+/// Compiles a module that the caller has already validated.
+///
+/// This is the internal route for callers that ran the validator on
+/// the same module themselves and must not pay for a second
+/// validation. Compiling an unvalidated module can emit code for
+/// programs the specification rejects.
+pub fn compileModuleJitUnchecked(allocator: std.mem.Allocator, mod: *const Module, constant_time: bool, tsan_enabled: bool) !*JitDispatcher {
     // The eager entry points compile with the dispatcher default for
     // branch counters (see JitDispatcher.enable_pgo_branch_counters).
     return compileModuleJitImpl(allocator, mod, constant_time, tsan_enabled, false, false, false);

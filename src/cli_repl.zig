@@ -57,7 +57,7 @@ pub const ReplSession = struct {
         errdefer linker.deinit();
         try zygos.wasi.defineWasi(self.allocator, &store, &linker);
 
-        var inst = try zygos.instantiate(self.allocator, &store, &mod, &linker);
+        var inst = try zygos.vm.instantiateUnchecked(self.allocator, &store, &mod, &linker);
         errdefer inst.deinit();
 
         const path_copy = try self.allocator.dupe(u8, label);

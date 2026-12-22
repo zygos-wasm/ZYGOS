@@ -537,7 +537,7 @@ pub fn compileModuleJitFromBinaryImage(
     errdefer allocator.destroy(mapped);
     mapped.* = try aot_mod.binary_image.BinaryImageLoader.mapBinaryImageZeroCopy(allocator, zygos_mod_path);
     errdefer mapped.deinit();
-    const dispatcher = try disp.call_bridge.compileModuleJitExt(allocator, &mapped.mod, constant_time, tsan_enabled);
+    const dispatcher = try disp.call_bridge.compileModuleJitUnchecked(allocator, &mapped.mod, constant_time, tsan_enabled);
     if (cache_opt) |cache| {
         if (cache_keys) |keys| {
             dispatcher.attachCompilationCache(cache, keys.secret, keys.public);

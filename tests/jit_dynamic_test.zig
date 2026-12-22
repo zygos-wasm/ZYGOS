@@ -59,7 +59,7 @@ test "JIT OSR: deoptimization from OSR code" {
     };
     var functions_list = [_]u32{0};
     var codes_list = [_]zygos.module.FuncBody{
-        .{ .locals = &.{}, .code = &.{} },
+        .{ .locals = &.{}, .code = &.{0x0B} },
     };
     var mod = zygos.Module{
         .allocator = allocator,
@@ -618,7 +618,6 @@ test "JIT Native Atomic Operations: atomic.load, atomic.store, and atomic.rmw.ad
     });
 
     const bytecode = [_]u8{
-        0x20, 0x00,
         0x20, 0x00,
         0x41, 0x05,
         0xFE, 0x1E,

@@ -235,7 +235,7 @@ fn runDifferentialExec(allocator: std.mem.Allocator, mod: *const zygos.Module, f
     store_i.fuel = fuel_limit;
     var linker_i = zygos.vm.Linker.init(allocator);
     defer linker_i.deinit();
-    const inst_i = zygos.vm.instantiate(allocator, &store_i, mod, &linker_i) catch |err| {
+    const inst_i = zygos.vm.instantiateUnchecked(allocator, &store_i, mod, &linker_i) catch |err| {
         if (err == error.OutOfFuel) s.exec_fuel_exhausted += 1;
         return;
     };
@@ -265,7 +265,7 @@ fn runDifferentialExec(allocator: std.mem.Allocator, mod: *const zygos.Module, f
         store_j.fuel = fuel_limit;
         var linker_j = zygos.vm.Linker.init(allocator);
         defer linker_j.deinit();
-        const disp = zygos.jit.compileModuleJit(allocator, mod, false) catch return;
+        const disp = zygos.jit.compileModuleJitUnchecked(allocator, mod, false, false) catch return;
         defer {
             store_j.active_instance = null;
             if (disp.decRef()) {
@@ -273,7 +273,7 @@ fn runDifferentialExec(allocator: std.mem.Allocator, mod: *const zygos.Module, f
                 allocator.destroy(disp);
             }
         }
-        const inst_j = zygos.vm.instantiate(allocator, &store_j, mod, &linker_j) catch |err| {
+        const inst_j = zygos.vm.instantiateUnchecked(allocator, &store_j, mod, &linker_j) catch |err| {
             if (err == error.OutOfFuel) s.exec_fuel_exhausted += 1;
             return;
         };

@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const types = @import("types.zig");
 const module = @import("module.zig");
 const errors = @import("errors.zig");
+const validator = @import("validator.zig");
 const vm = @import("vm.zig");
 const jit = @import("jit.zig");
 const traps = @import("vm/traps.zig");
@@ -240,6 +241,18 @@ pub const compiler = @import("aot/compiler.zig");
 pub const AotCompiler = compiler.AotCompiler;
 
 pub fn compileModule(allocator: std.mem.Allocator, mod: *const module.Module) !AotInstance {
+    var val = validator.Validator.init(allocator, mod);
+    try val.validate();
+    return compileModuleUnchecked(allocator, mod);
+}
+
+/// Compiles a module that the caller has already validated.
+///
+/// This is the internal route for callers that ran the validator on
+/// the same module themselves and must not pay for a second
+/// validation. Compiling an unvalidated module can emit code for
+/// programs the specification rejects.
+pub fn compileModuleUnchecked(allocator: std.mem.Allocator, mod: *const module.Module) !AotInstance {
     var comp = AotCompiler.init(allocator);
     return try comp.compile(mod);
 }

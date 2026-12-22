@@ -54,6 +54,7 @@ pub const resumeExecution = invoke_mod.resumeExecution;
 pub const isGuestTrapError = invoke_mod.isGuestTrapError;
 pub const cleanupWasiOnTrap = invoke_mod.cleanupWasiOnTrap;
 pub const instantiate = invoke_mod.instantiate;
+pub const instantiateUnchecked = invoke_mod.instantiateUnchecked;
 
 // Historical re-exports for backward compatibility
 pub const vm_types = @import("../types.zig");

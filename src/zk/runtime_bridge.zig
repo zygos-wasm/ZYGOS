@@ -155,7 +155,7 @@ fn execInstanceVm(
     var linker = vm.Linker.init(allocator);
     defer linker.deinit();
 
-    const instance = try vm.instantiate(allocator, &store, mod, &linker);
+    const instance = try vm.instantiateUnchecked(allocator, &store, mod, &linker);
     defer instance.deinit();
     store.active_instance = instance;
 
@@ -193,7 +193,7 @@ fn execInstanceJit(
     var linker = vm.Linker.init(allocator);
     defer linker.deinit();
 
-    const instance = try vm.instantiate(allocator, &store, mod, &linker);
+    const instance = try vm.instantiateUnchecked(allocator, &store, mod, &linker);
     defer instance.deinit();
     store.active_instance = instance;
     disp.attachToStore(&store);
@@ -236,7 +236,7 @@ fn runJitExport(
     try val.validate();
 
     const export_info = try resolveExportFuncInfo(&mod, export_name);
-    const disp = try jit_disp.compileModuleJit(allocator, &mod, false);
+    const disp = try jit_disp.compileModuleJitUnchecked(allocator, &mod, false, false);
     defer {
         disp.deinit();
         allocator.destroy(disp);
@@ -274,7 +274,7 @@ pub const PreparedRuntimeBridge = struct {
 
         var disp: ?*jit_disp.JitDispatcher = null;
         if (comptime supports_native_jit) {
-            disp = try jit_disp.compileModuleJit(allocator, mod, false);
+            disp = try jit_disp.compileModuleJitUnchecked(allocator, mod, false, false);
         }
         errdefer if (disp) |d| {
             d.deinit();

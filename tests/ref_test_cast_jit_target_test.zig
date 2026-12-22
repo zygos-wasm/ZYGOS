@@ -58,10 +58,10 @@ fn runOptimizing(gpa: std.mem.Allocator, bytes: []const u8, func_idx: u32, name:
     defer store.deinit();
     var linker = zygos.Linker.init(gpa);
     defer linker.deinit();
-    var inst = zygos.instantiate(gpa, &store, &mod, &linker) catch |e| return .{ .refused = e };
+    var inst = zygos.vm.instantiateUnchecked(gpa, &store, &mod, &linker) catch |e| return .{ .refused = e };
     defer inst.deinit();
     store.active_instance = inst;
-    const disp = zygos.jit.compileModuleJit(gpa, &mod, false) catch |e| return .{ .refused = e };
+    const disp = zygos.jit.compileModuleJitUnchecked(gpa, &mod, false, false) catch |e| return .{ .refused = e };
     disp.attachToStore(&store);
     defer disp.detachFromStore(&store);
     const baseline_ptr = disp.jit_code_ptrs[func_idx].load(.acquire);

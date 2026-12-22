@@ -764,5 +764,6 @@ pub fn resumeExecution(store: *Store) WasmError![]Value {
 }
 
 pub const instantiate = @import("instantiate.zig").instantiate;
+pub const instantiateUnchecked = @import("instantiate.zig").instantiateUnchecked;
 
 const mapSetjmpTrapError = @import("trap_map.zig").mapSetjmpTrapError;

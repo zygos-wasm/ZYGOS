@@ -185,7 +185,7 @@ pub export fn wasm_instance_new(
         }
     }
 
-    const inst = vm.instantiate(store_wrap.allocator, &store_wrap.store, &mod_wrap.module, &linker) catch |err| {
+    const inst = vm.instantiateUnchecked(store_wrap.allocator, &store_wrap.store, &mod_wrap.module, &linker) catch |err| {
         setTrap(traps, store_wrap.allocator, @errorName(err));
         return null;
     };

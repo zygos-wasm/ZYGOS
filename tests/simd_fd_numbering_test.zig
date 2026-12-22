@@ -86,7 +86,7 @@ fn runValidatedV128(allocator: std.mem.Allocator, bytes: []const u8) !u128 {
     defer store.deinit();
     var linker = zygos.Linker.init(allocator);
     defer linker.deinit();
-    var inst = try zygos.instantiate(allocator, &store, &mod, &linker);
+    var inst = try zygos.vm.instantiateUnchecked(allocator, &store, &mod, &linker);
     defer inst.deinit();
     const res = try inst.invokeFunctionName(allocator, &store, "t", &.{});
     defer allocator.free(res);
@@ -100,7 +100,7 @@ fn runValidatedI32(allocator: std.mem.Allocator, bytes: []const u8) !i32 {
     defer store.deinit();
     var linker = zygos.Linker.init(allocator);
     defer linker.deinit();
-    var inst = try zygos.instantiate(allocator, &store, &mod, &linker);
+    var inst = try zygos.vm.instantiateUnchecked(allocator, &store, &mod, &linker);
     defer inst.deinit();
     const res = try inst.invokeFunctionName(allocator, &store, "t", &.{});
     defer allocator.free(res);
@@ -119,10 +119,10 @@ fn optimizeTierIsOptimizing(allocator: std.mem.Allocator, bytes: []const u8) !bo
     defer store.deinit();
     var linker = zygos.Linker.init(allocator);
     defer linker.deinit();
-    var inst = try zygos.instantiate(allocator, &store, &mod, &linker);
+    var inst = try zygos.vm.instantiateUnchecked(allocator, &store, &mod, &linker);
     defer inst.deinit();
     store.active_instance = inst;
-    const disp = try zygos.jit.compileModuleJit(allocator, &mod, false);
+    const disp = try zygos.jit.compileModuleJitUnchecked(allocator, &mod, false, false);
     disp.attachToStore(&store);
     defer disp.detachFromStore(&store);
     try disp.optimizeFunction(&store, 0);

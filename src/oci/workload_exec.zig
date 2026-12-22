@@ -215,7 +215,7 @@ pub fn executeInProcess(
     defer prev2.deinit();
     try prev2.registerImports(&store, &linker);
 
-    const inst = try vm.instantiate(allocator, &store, wasm_module, &linker);
+    const inst = try vm.instantiateUnchecked(allocator, &store, wasm_module, &linker);
     defer inst.deinit();
 
     if (store.quota_allocator) |qa| {
@@ -304,7 +304,7 @@ fn runLinuxIsolatedChild(
     defer prev2.deinit();
     try prev2.registerImports(&store, &linker);
 
-    const inst = try vm.instantiate(ca, &store, wasm_module, &linker);
+    const inst = try vm.instantiateUnchecked(ca, &store, wasm_module, &linker);
     defer inst.deinit();
     _ = try inst.invokeFunctionName(ca, &store, "_start", &.{});
 }

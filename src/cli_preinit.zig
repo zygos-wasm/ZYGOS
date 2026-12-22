@@ -69,7 +69,7 @@ pub fn preinitWasmBytes(allocator: std.mem.Allocator, wasm_bytes: []const u8, in
     defer linker.deinit();
     try zygos.wasi.defineWasi(allocator, &store, &linker);
 
-    var instance = try zygos.instantiate(allocator, &store, &module, &linker);
+    var instance = try zygos.vm.instantiateUnchecked(allocator, &store, &module, &linker);
     defer instance.deinit();
 
     const chosen: ?[]const u8 = init_func_name orelse blk: {
@@ -241,7 +241,7 @@ test "preinitWasmBytes snapshots initialized memory and globals" {
     defer store.deinit();
     var linker = zygos.Linker.init(alloc);
     defer linker.deinit();
-    var inst = try zygos.instantiate(alloc, &store, &mod, &linker);
+    var inst = try zygos.vm.instantiateUnchecked(alloc, &store, &mod, &linker);
     defer inst.deinit();
     const g_res = try inst.invokeFunctionName(alloc, &store, "get_glob", &.{});
     defer alloc.free(g_res);

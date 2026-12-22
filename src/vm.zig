@@ -94,6 +94,7 @@ pub const FiberContext = continuation_mod.FiberContext;
 pub const ContinuationState = continuation_mod.ContinuationState;
 
 pub const instantiate = store_mod.instantiate;
+pub const instantiateUnchecked = store_mod.instantiateUnchecked;
 pub const createHostFunction = store_mod.createHostFunction;
 pub const instantiateWithDataSegmentOffset = store_mod.instantiateWithDataSegmentOffset;
 

@@ -475,7 +475,10 @@ test "DoubleFree micro-wave - Site 2: try_table base stack failure frees the cla
     };
     var linker = zygos.Linker.init(allocator);
     defer linker.deinit();
-    const inst = try zygos.instantiate(allocator, &store, &mod, &linker);
+    // The module is not valid (the try_table is entered with an
+    // empty operand stack), so instantiation takes the internal
+    // route; the interpreter error path is the subject of this test.
+    const inst = try zygos.vm.instantiateUnchecked(allocator, &store, &mod, &linker);
     defer inst.deinit();
 
     const result = vm.invoke(allocator, &store, 0, &.{});

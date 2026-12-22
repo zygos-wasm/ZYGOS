@@ -77,7 +77,7 @@ pub const StandaloneAotCompiler = struct {
         var val = zygos.validator.Validator.init(allocator, &module);
         try val.validate();
 
-        var aot_inst = try zygos.aot.compileModule(allocator, &module);
+        var aot_inst = try zygos.aot.compileModuleUnchecked(allocator, &module);
         defer aot_inst.deinit();
 
         const target = zygos.aot.standalone_packager.TargetFormat.hostDefault();
@@ -100,7 +100,7 @@ pub const StandaloneAotCompiler = struct {
         var val = zygos.validator.Validator.init(allocator, &module);
         try val.validate();
 
-        var aot_inst = try zygos.aot.compileModule(allocator, &module);
+        var aot_inst = try zygos.aot.compileModuleUnchecked(allocator, &module);
         defer aot_inst.deinit();
 
         return writePackagedBinary(allocator, &module, &aot_inst, out_binary_name, entry_export, target);
@@ -523,7 +523,7 @@ pub const ZygosOmnipresentEngineV3 = struct {
         var linker = vm.Linker.init(self.allocator);
         defer linker.deinit();
 
-        const instance = try vm.instantiate(self.allocator, &store, &module, &linker);
+        const instance = try vm.instantiateUnchecked(self.allocator, &store, &module, &linker);
         defer instance.deinit();
 
         var target_func_addr: ?u32 = null;

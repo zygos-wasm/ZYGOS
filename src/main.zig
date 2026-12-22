@@ -450,7 +450,7 @@ fn runWasmCommand(allocator: std.mem.Allocator, io: std.Io, args: []const []cons
         else if (coverage_out != null)
             zygos.jit.impl.call_bridge.compileModuleJitWithCoverage(allocator, module, store.constant_time, true) catch null
         else
-            zygos.jit.compileModuleJit(allocator, module, store.constant_time) catch null;
+            zygos.jit.compileModuleJitUnchecked(allocator, module, store.constant_time, false) catch null;
     };
     defer if (jit_disp) |d| if (comptime zygos.has_native_jit) {
         d.detachFromStore(&store);
@@ -465,7 +465,7 @@ fn runWasmCommand(allocator: std.mem.Allocator, io: std.Io, args: []const []cons
         if (disable_jit) std.debug.print("[Trace] JIT disabled by --disable-jit.\n", .{});
         if (lazy_jit) std.debug.print("[Trace] Lazy JIT enabled by --lazy-jit.\n", .{});
     }
-    const instance = try zygos.instantiate(allocator, &store, module, &linker);
+    const instance = try zygos.vm.instantiateUnchecked(allocator, &store, module, &linker);
     defer instance.deinit();
     if (checkpoint_in) |ckpt_path| {
         try cli_hooks.loadCheckpoint(allocator, io, &store, instance, ckpt_path);

@@ -4,6 +4,7 @@ const build_options = @import("build_options");
 const types = @import("types.zig");
 const module = @import("module.zig");
 const errors = @import("errors.zig");
+const validator = @import("validator.zig");
 pub const has_native_jit_arch = switch (builtin.cpu.arch) {
     .x86_64, .aarch64, .riscv64 => true,
     else => false,
@@ -262,10 +263,24 @@ pub fn releaseGlobalCacheRef(disp: *JitDispatcher) bool {
 }
 
 pub fn compileModuleJit(allocator: std.mem.Allocator, mod: *const module.Module, constant_time: bool) !*JitDispatcher {
-    return compileModuleJitExt(allocator, mod, constant_time, false);
+    var val = validator.Validator.init(allocator, mod);
+    try val.validate();
+    return compileModuleJitUnchecked(allocator, mod, constant_time, false);
 }
 
 pub fn compileModuleJitExt(allocator: std.mem.Allocator, mod: *const module.Module, constant_time: bool, tsan_enabled: bool) !*JitDispatcher {
+    var val = validator.Validator.init(allocator, mod);
+    try val.validate();
+    return compileModuleJitUnchecked(allocator, mod, constant_time, tsan_enabled);
+}
+
+/// Compiles a module that the caller has already validated.
+///
+/// This is the internal route for callers that ran the validator on
+/// the same module themselves and must not pay for a second
+/// validation. Compiling an unvalidated module can emit code for
+/// programs the specification rejects.
+pub fn compileModuleJitUnchecked(allocator: std.mem.Allocator, mod: *const module.Module, constant_time: bool, tsan_enabled: bool) !*JitDispatcher {
     if (comptime has_native_jit) {
         if (@atomicLoad(?*anyopaque, &mod.jit_dispatcher, .acquire)) |disp_ptr| {
             const disp = @as(*impl.JitDispatcher, @ptrCast(@alignCast(disp_ptr)));
@@ -295,7 +310,7 @@ pub fn compileModuleJitExt(allocator: std.mem.Allocator, mod: *const module.Modu
         }
 
         // Compile outside GlobalCache lock to avoid holding mutex across JIT compilation
-        const disp = try impl.compileModuleJitExt(allocator, mod, constant_time, tsan_enabled);
+        const disp = try impl.compileModuleJitUnchecked(allocator, mod, constant_time, tsan_enabled);
         var disp_owned = true;
         errdefer if (disp_owned) {
             disp.deinit();
