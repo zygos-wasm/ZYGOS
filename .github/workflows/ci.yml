@@ -147,9 +147,11 @@ jobs:
           "$HOME/.elan/bin/lean" --version
 
       # Keep in sync with "Run Full ZYGOS Test Suite (macOS instrumented)" below; update both steps together.
+      # --test-timeout: a stuck test fails by name in minutes instead of
+      # hanging the job in silence until its ceiling (cycle 102).
       - name: Run Full ZYGOS Test Suite
         if: runner.os != 'macOS'
-        run: zig build test --summary all
+        run: zig build test --test-timeout 600s --summary all
 
       # Keep in sync with "Run Full ZYGOS Test Suite" above; update both steps together.
       - name: Run Full ZYGOS Test Suite (macOS instrumented)
@@ -219,7 +221,7 @@ jobs:
           WATCHER_PID=$!
 
           set +e
-          zig build test --summary all --verbose 2>&1 | tee "$LOG"
+          zig build test --test-timeout 600s --summary all --verbose 2>&1 | tee "$LOG"
           BUILD_RC=${PIPESTATUS[0]}
           exit "$BUILD_RC"
 
@@ -262,8 +264,10 @@ jobs:
           echo "$(cygpath -w "$HOME/.elan/bin")" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
 
+      # --verbose so each step is attributable in the log; --test-timeout so
+      # a stuck test fails by name in minutes (cycle 102 hung in silence).
       - name: Run Full ZYGOS Test Suite
-        run: zig build test --summary all
+        run: zig build test --test-timeout 600s --summary all --verbose
 
   releasefast-windows:
     name: ReleaseFast Build & Validation (windows-2022)
