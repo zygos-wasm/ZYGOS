@@ -6,7 +6,7 @@ const module = @import("module.zig");
 const errors = @import("errors.zig");
 const validator = @import("validator.zig");
 pub const has_native_jit_arch = switch (builtin.cpu.arch) {
-    .x86_64, .aarch64, .riscv64 => true,
+    .x86_64, .aarch64, .riscv64, .loongarch64 => true,
     else => false,
 };
 pub const has_native_jit = has_native_jit_arch and !build_options.pure_interpreter and !build_options.wasm_freestanding_minimal and !builtin.cpu.arch.isWasm() and builtin.os.tag != .freestanding;
