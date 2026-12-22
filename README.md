@@ -2,7 +2,7 @@
 
 [![Zig Version](https://img.shields.io/badge/Zig-0.17.1-orange.svg)](https://ziglang.org)
 [![WASM Compliance](https://img.shields.io/badge/W3C_spec_suite-19367_assertions_passing-brightgreen.svg)](https://github.com/WebAssembly/spec)
-[![Tests](https://img.shields.io/badge/Tests-All%20passing-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-1853%2F1859%20passing-yellowgreen.svg)]()
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blueviolet.svg)]()
 [![Architectures](https://img.shields.io/badge/Architectures-x86__64%20%7C%20aarch64%20%7C%20riscv64%20%7C%20loongarch64-blueviolet.svg)]()
@@ -241,7 +241,7 @@ const std = @import("std");
 const zygos = @import("zygos");
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
