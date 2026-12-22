@@ -177,6 +177,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/cold_startup_bench.zig", .step_name = "cold-startup-test", .step_desc = "Run >10MB Cold Startup Decode & Parallel Validation tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/compactor.zig", .step_name = "compactor-rss-test", .step_desc = "Run Compactor Long-Duration RSS Memory Stability Test Suite", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/oom_teardown_test.zig", .step_name = "oom-teardown-test", .step_desc = "Run OOM instantiation teardown sweep tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/host_ceiling_test.zig", .step_name = "host-ceiling-test", .step_desc = "Run host memory ceiling tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/oom_fuzz.zig", .step_name = "oom-fuzz-test", .step_desc = "Run OOM allocation failure fuzz tests", .install_bin = false, .in_test_step = true },
 };
 
@@ -350,6 +351,48 @@ pub fn registerCliTryProbes(
         run.addFileArg(b.path("tests/ref_validator_probes/n1_null_into_nonnull.wasm"));
         run.expectExitCode(1);
         cli_try_step.dependOn(&run.step);
+        test_step.dependOn(&run.step);
+    }
+}
+
+/// CLI-level host memory ceiling probes: the probe module owns a
+/// 1 MiB memory, so it runs with no ceiling and under a generous
+/// one, and a 64 KiB ceiling must reject it at instantiation with
+/// exit 1, on the JIT and interpreter paths alike. The library
+/// tests cannot see the CLI flag wiring, so the ceiling is pinned
+/// here at the binary surface.
+pub fn registerCliCeilingProbes(
+    b: *std.Build,
+    cli_exe: *std.Build.Step.Compile,
+    test_step: *std.Build.Step,
+) void {
+    const probe = "tests/cli_ceiling_probes/mem16.wasm";
+    const ceiling_step = b.step("cli-ceiling-test", "Run host memory ceiling probes through the CLI binary");
+    const ok_cases = [_][]const []const u8{
+        &.{},
+        &.{"--disable-jit"},
+        &.{ "--memory-limit", "4194304" },
+    };
+    for (ok_cases) |flags| {
+        const run = b.addRunArtifact(cli_exe);
+        run.addArg("run");
+        for (flags) |flag| run.addArg(flag);
+        run.addFileArg(b.path(probe));
+        run.expectExitCode(0);
+        ceiling_step.dependOn(&run.step);
+        test_step.dependOn(&run.step);
+    }
+    const capped_cases = [_][]const []const u8{
+        &.{ "--memory-limit", "65536" },
+        &.{ "--memory-limit", "65536", "--disable-jit" },
+    };
+    for (capped_cases) |flags| {
+        const run = b.addRunArtifact(cli_exe);
+        run.addArg("run");
+        for (flags) |flag| run.addArg(flag);
+        run.addFileArg(b.path(probe));
+        run.expectExitCode(1);
+        ceiling_step.dependOn(&run.step);
         test_step.dependOn(&run.step);
     }
 }

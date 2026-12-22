@@ -169,7 +169,7 @@ test "component CLI: spec fixture add(40, 2) prints 42 through the hosting path"
 
     try std.testing.expect(mod.is_component);
     const comp = mod.component orelse return error.TestUnexpectedResult;
-    const out = try cli_component.runComponentInvoke(allocator, comp, "add", &.{ "40", "2" });
+    const out = try cli_component.runComponentInvoke(allocator, comp, "add", &.{ "40", "2" }, null);
     defer allocator.free(out);
     try std.testing.expectEqualStrings("42", out);
 }
@@ -180,7 +180,7 @@ test "component CLI: u32-declared lift over the same core function prints 42" {
     defer mod.deinit();
 
     const comp = mod.component orelse return error.TestUnexpectedResult;
-    const out = try cli_component.runComponentInvoke(allocator, comp, "add", &.{ "40", "2" });
+    const out = try cli_component.runComponentInvoke(allocator, comp, "add", &.{ "40", "2" }, null);
     defer allocator.free(out);
     try std.testing.expectEqualStrings("42", out);
 }
@@ -191,8 +191,8 @@ test "component CLI: unknown export and wrong arity are named errors" {
     defer mod.deinit();
 
     const comp = mod.component orelse return error.TestUnexpectedResult;
-    try std.testing.expectError(error.ExportNotFound, cli_component.runComponentInvoke(allocator, comp, "nope", &.{}));
-    try std.testing.expectError(error.ArityMismatch, cli_component.runComponentInvoke(allocator, comp, "add", &.{"1"}));
+    try std.testing.expectError(error.ExportNotFound, cli_component.runComponentInvoke(allocator, comp, "nope", &.{}, null));
+    try std.testing.expectError(error.ArityMismatch, cli_component.runComponentInvoke(allocator, comp, "add", &.{"1"}, null));
 }
 
 test "component CLI: lift type that disagrees with the core function is rejected by the bridge check" {
@@ -201,7 +201,7 @@ test "component CLI: lift type that disagrees with the core function is rejected
     defer mod.deinit();
 
     const comp = mod.component orelse return error.TestUnexpectedResult;
-    try std.testing.expectError(error.LiftTypeMismatch, cli_component.runComponentInvoke(allocator, comp, "add", &.{"1"}));
+    try std.testing.expectError(error.LiftTypeMismatch, cli_component.runComponentInvoke(allocator, comp, "add", &.{"1"}, null));
 }
 
 test "component CLI: component with an import section fails the load with a named error" {
@@ -290,7 +290,7 @@ test "component CLI: async lift add(40, 2) prints 42 through the hosting path" {
 
     try std.testing.expect(mod.is_component);
     const comp = mod.component orelse return error.TestUnexpectedResult;
-    const out = try cli_component.runComponentInvoke(allocator, comp, "add", &.{ "40", "2" });
+    const out = try cli_component.runComponentInvoke(allocator, comp, "add", &.{ "40", "2" }, null);
     defer allocator.free(out);
     try std.testing.expectEqualStrings("42", out);
 }
@@ -304,7 +304,7 @@ test "component CLI: async lift over a trapping core function surfaces AsyncExec
     // Through the async manager the core trap rejects the future and
     // the lowered result is error.AsyncExecutionFailed; a synchronous
     // invocation of the same component surfaces the trap itself.
-    try std.testing.expectError(error.AsyncExecutionFailed, cli_component.runComponentInvoke(allocator, comp, "add", &.{ "40", "2" }));
+    try std.testing.expectError(error.AsyncExecutionFailed, cli_component.runComponentInvoke(allocator, comp, "add", &.{ "40", "2" }, null));
 }
 
 test "component CLI: async lift type that disagrees with the core function is rejected by the bridge check" {
@@ -313,7 +313,7 @@ test "component CLI: async lift type that disagrees with the core function is re
     defer mod.deinit();
 
     const comp = mod.component orelse return error.TestUnexpectedResult;
-    try std.testing.expectError(error.LiftTypeMismatch, cli_component.runComponentInvoke(allocator, comp, "add", &.{"1"}));
+    try std.testing.expectError(error.LiftTypeMismatch, cli_component.runComponentInvoke(allocator, comp, "add", &.{"1"}, null));
 }
 
 test "component decoder: truncated async fixture never panics" {

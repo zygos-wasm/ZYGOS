@@ -27,18 +27,25 @@ const llvm_tier3 = if (zygos.has_native_jit) @import("aot/llvm_tier3.zig") else 
 /// `invoke_name` with the scalar CLI arguments `raw_args`.
 /// Returns the formatted results (caller owns the slice): values are
 /// space-separated, booleans print as true/false, chars as code points.
+/// When `memory_limit` is set, the component's store is created with
+/// that host memory ceiling and instantiation and invocation route
+/// through the store allocator, so guest state is charged against
+/// the ceiling; the returned slice is allocated with `allocator` in
+/// both cases.
 pub fn runComponentInvoke(
     allocator: std.mem.Allocator,
     comp: *const component.Component,
     invoke_name: []const u8,
     raw_args: []const []const u8,
+    memory_limit: ?usize,
 ) ![]u8 {
-    var store = vm.Store.init(allocator);
+    var store = if (memory_limit) |limit| try vm.Store.initLimited(allocator, limit) else vm.Store.init(allocator);
     defer store.deinit();
+    const exec_alloc = store.allocator;
     var linker = vm.Linker.init(allocator);
     defer linker.deinit();
 
-    var comp_inst = try ComponentInstance.initFromComponent(allocator, &store, comp, &linker);
+    var comp_inst = try ComponentInstance.initFromComponent(exec_alloc, &store, comp, &linker);
     defer comp_inst.deinit();
 
     try component.bridge.registerComponentExports(&comp_inst, comp);
@@ -46,19 +53,19 @@ pub fn runComponentInvoke(
     const exp = comp_inst.exports.get(invoke_name) orelse return error.ExportNotFound;
     if (raw_args.len != exp.params.len) return error.ArityMismatch;
 
-    const args = try allocator.alloc(CanonicalAbi.ComponentValue, exp.params.len);
-    defer allocator.free(args);
+    const args = try exec_alloc.alloc(CanonicalAbi.ComponentValue, exp.params.len);
+    defer exec_alloc.free(args);
     for (exp.params, raw_args, 0..) |pt, raw, i| {
         args[i] = try parseScalarArg(pt, raw);
     }
 
     const results = try comp_inst.invokeTyped(invoke_name, args);
     defer {
-        for (results) |v| v.deinit(allocator);
-        allocator.free(results);
+        for (results) |v| v.deinit(exec_alloc);
+        exec_alloc.free(results);
     }
 
-    var out = std.Io.Writer.Allocating.init(allocator);
+    var out = std.Io.Writer.Allocating.init(exec_alloc);
     defer out.deinit();
     for (results, 0..) |v, i| {
         if (i > 0) try out.writer.writeByte(' ');
@@ -272,6 +279,7 @@ pub fn hostIfComponent(
     invoke: *const InvokeRequest,
     lto: *const LtoRequest,
     trace_mode: bool,
+    memory_limit: ?usize,
 ) !bool {
     if (!module.is_component) {
         if (invoke.name != null) return error.InvalidCliArguments;
@@ -291,7 +299,7 @@ pub fn hostIfComponent(
         return error.ComponentInvokeRequired;
     };
     if (trace_mode) std.debug.print("[Trace] Component binary detected; hosting through the Component Model path.\n", .{});
-    const out = try runComponentInvoke(allocator, comp, name, invoke.args.items);
+    const out = try runComponentInvoke(allocator, comp, name, invoke.args.items, memory_limit);
     defer allocator.free(out);
     std.debug.print("{s}\n", .{out});
     return true;

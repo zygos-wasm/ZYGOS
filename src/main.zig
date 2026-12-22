@@ -326,6 +326,9 @@ fn runWasmCommand(allocator: std.mem.Allocator, io: std.Io, args: []const []cons
     var checkpoint_in: ?[]const u8 = null;
     var checkpoint_out: ?[]const u8 = null;
     var coverage_out: ?[]const u8 = null;
+    // Optional host memory ceiling in bytes (--memory-limit); null
+    // runs the module without a ceiling.
+    var memory_limit: ?usize = null;
     var migration: cli_migration.MigrationFlags = .{};
     var invoke: zygos.cli_component.InvokeRequest = .{};
     defer invoke.deinit(allocator);
@@ -375,6 +378,11 @@ fn runWasmCommand(allocator: std.mem.Allocator, io: std.Io, args: []const []cons
             idx += 1;
             if (idx >= args.len) return error.InvalidCliArguments;
             coverage_out = args[idx];
+        } else if (std.mem.eql(u8, arg, "--memory-limit")) {
+            if (memory_limit != null) return error.InvalidCliArguments;
+            idx += 1;
+            if (idx >= args.len) return error.InvalidCliArguments;
+            memory_limit = std.fmt.parseInt(usize, args[idx], 0) catch return error.InvalidCliArguments;
         } else if (cli_migration.isMigrationFlag(arg)) {
             cli_migration.consumeMigrationFlag(args, &idx, &migration) catch
                 return error.InvalidCliArguments;
@@ -405,7 +413,7 @@ fn runWasmCommand(allocator: std.mem.Allocator, io: std.Io, args: []const []cons
     defer loaded.deinit();
     const module = loaded.modulePtr();
 
-    if (try zygos.cli_component.hostIfComponent(allocator, io, module, &invoke, &lto, trace_mode)) return;
+    if (try zygos.cli_component.hostIfComponent(allocator, io, module, &invoke, &lto, trace_mode, memory_limit)) return;
 
     if (security_audit) {
         var analyzer = zygos.security.BinarySecurityAnalyzer.init(allocator, .{});
@@ -422,7 +430,11 @@ fn runWasmCommand(allocator: std.mem.Allocator, io: std.Io, args: []const []cons
             if (strict_security) return error.ValidationError;
         }
     }
-    var store = zygos.Store.init(allocator);
+    // With --memory-limit the store carries the host memory ceiling;
+    // instantiation and invocation below route through the store
+    // allocator, which is the ceiling allocator in that case and the
+    // plain allocator otherwise.
+    var store = if (memory_limit) |limit| try zygos.Store.initLimited(allocator, limit) else zygos.Store.init(allocator);
     defer store.deinit();
     store.enforce_security_audit = strict_security;
     cli_hooks.startTelemetry(&store);
@@ -465,7 +477,7 @@ fn runWasmCommand(allocator: std.mem.Allocator, io: std.Io, args: []const []cons
         if (disable_jit) std.debug.print("[Trace] JIT disabled by --disable-jit.\n", .{});
         if (lazy_jit) std.debug.print("[Trace] Lazy JIT enabled by --lazy-jit.\n", .{});
     }
-    const instance = try zygos.vm.instantiateUnchecked(allocator, &store, module, &linker);
+    const instance = try zygos.vm.instantiateUnchecked(store.allocator, &store, module, &linker);
     defer instance.deinit();
     if (checkpoint_in) |ckpt_path| {
         try cli_hooks.loadCheckpoint(allocator, io, &store, instance, ckpt_path);
@@ -491,8 +503,8 @@ fn runWasmCommand(allocator: std.mem.Allocator, io: std.Io, args: []const []cons
         }
     }
     if (trace_mode) std.debug.print("[Trace] Invoking '_start'...\n", .{});
-    if (instance.invokeFunctionName(allocator, &store, "_start", &.{})) |res| {
-        defer allocator.free(res);
+    if (instance.invokeFunctionName(store.allocator, &store, "_start", &.{})) |res| {
+        defer store.allocator.free(res);
         if (trace_mode) std.debug.print("[Trace] Execution completed gracefully.\n", .{});
     } else |err| if (err == error.ExportNotFound) {
         std.debug.print("[Warning] No '_start' export found in module. Nothing to execute.\n", .{});

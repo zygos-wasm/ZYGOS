@@ -184,10 +184,10 @@ test "component LTO: hostIfComponent routes a component with --lto-out to the LT
     const invoke: cli_component.InvokeRequest = .{};
     const lto = cli_component.LtoRequest{ .out_path = out_path, .shared = true };
     if (!zygos.llvm_aot.has_llvm) {
-        try std.testing.expectError(error.LlvmBackendUnavailable, cli_component.hostIfComponent(allocator, std.Options.debug_io, &mod, &invoke, &lto, false));
+        try std.testing.expectError(error.LlvmBackendUnavailable, cli_component.hostIfComponent(allocator, std.Options.debug_io, &mod, &invoke, &lto, false, null));
         return;
     }
-    try std.testing.expect(try cli_component.hostIfComponent(allocator, std.Options.debug_io, &mod, &invoke, &lto, false));
+    try std.testing.expect(try cli_component.hostIfComponent(allocator, std.Options.debug_io, &mod, &invoke, &lto, false, null));
 }
 
 test "component LTO: component without core modules is a named error, never a silent success" {
@@ -209,7 +209,7 @@ test "component LTO: --lto-out on a core module is a named error" {
     try std.testing.expect(!mod.is_component);
     const invoke: cli_component.InvokeRequest = .{};
     const lto = cli_component.LtoRequest{ .out_path = "unused-lto-out" };
-    try std.testing.expectError(error.LtoRequiresComponent, cli_component.hostIfComponent(allocator, std.Options.debug_io, &mod, &invoke, &lto, false));
+    try std.testing.expectError(error.LtoRequiresComponent, cli_component.hostIfComponent(allocator, std.Options.debug_io, &mod, &invoke, &lto, false, null));
 }
 
 test "component LTO: --lto-out combined with --invoke is a named error" {
@@ -220,7 +220,7 @@ test "component LTO: --lto-out combined with --invoke is a named error" {
     var invoke: cli_component.InvokeRequest = .{};
     invoke.name = "go";
     const lto = cli_component.LtoRequest{ .out_path = "unused-lto-out" };
-    try std.testing.expectError(error.LtoOutWithInvoke, cli_component.hostIfComponent(allocator, std.Options.debug_io, &mod, &invoke, &lto, false));
+    try std.testing.expectError(error.LtoOutWithInvoke, cli_component.hostIfComponent(allocator, std.Options.debug_io, &mod, &invoke, &lto, false, null));
 }
 
 test "component LTO: flag parsing consumes pairs and rejects duplicates" {

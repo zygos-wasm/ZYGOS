@@ -5,6 +5,7 @@ const vm = zygos.vm;
 const types = zygos.types;
 
 pub const cli_bindgen = @import("cli_bindgen.zig");
+pub const cli_preinit = @import("cli_preinit.zig");
 pub const cli_repl = @import("cli_repl.zig");
 pub const wasi_ebpf_bridge = @import("wasi/ebpf_bridge.zig");
 

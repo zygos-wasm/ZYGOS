@@ -59,9 +59,28 @@ pub export fn zygos_store_init() ?*vm.Store {
     return store_ptr;
 }
 
+/// Creates a store with a host memory ceiling of `max_mem` bytes:
+/// every allocation routed through the store allocator, guest
+/// memory included, is charged against the ceiling and fails with
+/// OutOfMemory past it. Pairs with zygos_store_deinit.
+pub export fn zygos_store_init_limited(max_mem: usize) ?*vm.Store {
+    const allocator = vm.allocator.getDefaultAllocator();
+    const store_ptr = allocator.create(vm.Store) catch return null;
+    store_ptr.* = vm.Store.initLimited(allocator, max_mem) catch {
+        allocator.destroy(store_ptr);
+        return null;
+    };
+    return store_ptr;
+}
+
 pub export fn zygos_store_deinit(store: ?*vm.Store) void {
     const s = store orelse return;
-    const allocator = s.allocator;
+    // The store struct is allocated by the parent allocator in both
+    // store constructors. A limited store's own allocator is its
+    // quota allocator, which deinit destroys through the parent, so
+    // the struct is destroyed through the parent as well; destroying
+    // it through the quota allocator would use it after its release.
+    const allocator = if (s.quota_allocator) |qa| qa.parent_allocator else s.allocator;
     s.deinit();
     allocator.destroy(s);
 }

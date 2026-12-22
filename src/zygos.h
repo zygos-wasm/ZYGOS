@@ -76,6 +76,7 @@ typedef struct zygos_instance_t zygos_instance_t;
 uint32_t zygos_version(void);
 
 zygos_store_t* zygos_store_init(void);
+zygos_store_t* zygos_store_init_limited(size_t max_mem);
 void zygos_store_deinit(zygos_store_t* store);
 
 zygos_linker_t* zygos_linker_init(void);

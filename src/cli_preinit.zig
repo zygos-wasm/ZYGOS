@@ -59,17 +59,26 @@ fn appendGlobalInitExpr(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(u
 }
 
 pub fn preinitWasmBytes(allocator: std.mem.Allocator, wasm_bytes: []const u8, init_func_name: ?[]const u8) ![]u8 {
+    return preinitWasmBytesWithLimit(allocator, wasm_bytes, init_func_name, null);
+}
+
+/// `preinitWasmBytes` with an optional host memory ceiling: when
+/// `memory_limit` is set, the store that runs the initializer is
+/// created with that ceiling and instantiation and the initializer
+/// invocation route through the store allocator, so the
+/// initializer's guest state is charged against the ceiling.
+pub fn preinitWasmBytesWithLimit(allocator: std.mem.Allocator, wasm_bytes: []const u8, init_func_name: ?[]const u8, memory_limit: ?usize) ![]u8 {
     var module = try zygos.parseAndValidate(allocator, wasm_bytes);
     defer module.deinit();
     if (module.is_component) return error.Unsupported;
 
-    var store = zygos.Store.init(allocator);
+    var store = if (memory_limit) |limit| try zygos.Store.initLimited(allocator, limit) else zygos.Store.init(allocator);
     defer store.deinit();
     var linker = zygos.Linker.init(allocator);
     defer linker.deinit();
     try zygos.wasi.defineWasi(allocator, &store, &linker);
 
-    var instance = try zygos.vm.instantiateUnchecked(allocator, &store, &module, &linker);
+    var instance = try zygos.vm.instantiateUnchecked(store.allocator, &store, &module, &linker);
     defer instance.deinit();
 
     const chosen: ?[]const u8 = init_func_name orelse blk: {
@@ -78,7 +87,7 @@ pub fn preinitWasmBytes(allocator: std.mem.Allocator, wasm_bytes: []const u8, in
         }
         break :blk null;
     };
-    if (chosen) |fname| allocator.free(try instance.invokeFunctionName(allocator, &store, fname, &.{})) else if (module.start == null) return error.ExportNotFound;
+    if (chosen) |fname| store.allocator.free(try instance.invokeFunctionName(store.allocator, &store, fname, &.{})) else if (module.start == null) return error.ExportNotFound;
 
     var imp_mems: usize = 0;
     var imp_globs: usize = 0;

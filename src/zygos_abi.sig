@@ -5,6 +5,7 @@ zygos_value_ffi 16 8 0 8
 # Format: fn <func_name> <param_count> <return_type_name> <param_1_type> <param_2_type> ...
 fn zygos_version 0 u32
 fn zygos_store_init 0 ?*Store
+fn zygos_store_init_limited 1 ?*Store usize
 fn zygos_store_deinit 1 void ?*Store
 fn zygos_linker_init 0 ?*Linker
 fn zygos_linker_deinit 1 void ?*Linker

@@ -4,6 +4,7 @@ const zygos = @import("zygos_ffi");
 const known_ffi_functions = [_][]const u8{
     "zygos_version",
     "zygos_store_init",
+    "zygos_store_init_limited",
     "zygos_store_deinit",
     "zygos_linker_init",
     "zygos_linker_deinit",

@@ -380,6 +380,9 @@ pub fn build(b: *std.Build) void {
         // CLI-level EH probe regression (the library corpus cannot see CLI-only paths)
         build_tests.registerCliTryProbes(b, cli_exe, test_step);
 
+        // CLI-level host memory ceiling probes (same reason)
+        build_tests.registerCliCeilingProbes(b, cli_exe, test_step);
+
         // Optional Developer & Release Tools
         const dump_ir_exe = b.addExecutable(.{
             .name = "dump_ir",

@@ -6,6 +6,9 @@ const MAX_REPL_FILE_BYTES: usize = 64 * 1024 * 1024;
 pub const ReplSession = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    /// Optional host memory ceiling in bytes for every module this
+    /// session loads; null loads without a ceiling.
+    memory_limit: ?usize = null,
     store: ?zygos.Store = null,
     linker: ?zygos.Linker = null,
     module: ?zygos.Module = null,
@@ -51,13 +54,13 @@ pub const ReplSession = struct {
         errdefer mod.deinit();
         if (mod.is_component) return error.Unsupported;
 
-        var store = zygos.Store.init(self.allocator);
+        var store = if (self.memory_limit) |limit| try zygos.Store.initLimited(self.allocator, limit) else zygos.Store.init(self.allocator);
         errdefer store.deinit();
         var linker = zygos.Linker.init(self.allocator);
         errdefer linker.deinit();
         try zygos.wasi.defineWasi(self.allocator, &store, &linker);
 
-        var inst = try zygos.vm.instantiateUnchecked(self.allocator, &store, &mod, &linker);
+        var inst = try zygos.vm.instantiateUnchecked(store.allocator, &store, &mod, &linker);
         errdefer inst.deinit();
 
         const path_copy = try self.allocator.dupe(u8, label);
@@ -326,11 +329,11 @@ pub const ReplSession = struct {
             };
         }
 
-        const res = zygos.vm.invokeFunction(self.allocator, st, func_addr, parsed_args) catch |err| {
+        const res = zygos.vm.invokeFunction(st.allocator, st, func_addr, parsed_args) catch |err| {
             try writer.print("Trap/Error calling '{s}': {s}\n", .{ name, @errorName(err) });
             return;
         };
-        defer self.allocator.free(res);
+        defer st.allocator.free(res);
 
         if (res.len == 0) {
             try writer.writeAll("ok (void)\n");
@@ -372,19 +375,28 @@ pub fn runReplCli(allocator: std.mem.Allocator, io: std.Io, args: []const []cons
     defer session.deinit();
 
     var initial_path: ?[]const u8 = null;
-    for (args) |arg| {
+    var memory_limit: ?usize = null;
+    var idx: usize = 0;
+    while (idx < args.len) : (idx += 1) {
+        const arg = args[idx];
         if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
             var out_buf: [1024]u8 = undefined;
             var fw = std.Io.File.Writer.init(std.Io.File.stdout(), io, &out_buf);
             try ReplSession.writeHelp(&fw.interface);
             try fw.interface.flush();
             return;
+        } else if (std.mem.eql(u8, arg, "--memory-limit")) {
+            if (memory_limit != null) return error.InvalidCliArguments;
+            idx += 1;
+            if (idx >= args.len) return error.InvalidCliArguments;
+            memory_limit = std.fmt.parseInt(usize, args[idx], 0) catch return error.InvalidCliArguments;
         } else if (initial_path == null and arg.len > 0 and arg[0] != '-') {
             initial_path = arg;
         } else {
             return error.InvalidCliArguments;
         }
     }
+    session.memory_limit = memory_limit;
 
     var in_buf: [4096]u8 = undefined;
     var out_buf: [4096]u8 = undefined;

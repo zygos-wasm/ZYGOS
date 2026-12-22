@@ -243,6 +243,8 @@ pub fn runPreinitCommand(allocator: std.mem.Allocator, io: std.Io, args: []const
     var input_path: ?[]const u8 = null;
     var output_path: ?[]const u8 = null;
     var func_name: ?[]const u8 = null;
+    var memory_limit: ?usize = null;
+    var memory_limit_raw: ?[]const u8 = null;
     var i: usize = 0;
     while (i < args.len) {
         const arg = args[i];
@@ -250,7 +252,11 @@ pub fn runPreinitCommand(allocator: std.mem.Allocator, io: std.Io, args: []const
             printUsage();
             return;
         }
-        if (std.mem.eql(u8, arg, "--func") or std.mem.eql(u8, arg, "-f")) func_name = try nextFlagVal(args, &i, func_name) else if (input_path == null and arg.len > 0 and arg[0] != '-') {
+        if (std.mem.eql(u8, arg, "--memory-limit")) {
+            const raw = try nextFlagVal(args, &i, memory_limit_raw);
+            memory_limit_raw = raw;
+            memory_limit = std.fmt.parseInt(usize, raw, 0) catch return error.InvalidCliArguments;
+        } else if (std.mem.eql(u8, arg, "--func") or std.mem.eql(u8, arg, "-f")) func_name = try nextFlagVal(args, &i, func_name) else if (input_path == null and arg.len > 0 and arg[0] != '-') {
             input_path = arg;
             i += 1;
         } else if (output_path == null and arg.len > 0 and arg[0] != '-') {
@@ -260,7 +266,7 @@ pub fn runPreinitCommand(allocator: std.mem.Allocator, io: std.Io, args: []const
     }
     const input_bytes = try readAllFile(allocator, io, input_path orelse return error.InvalidCliArguments);
     defer allocator.free(input_bytes);
-    const out_bytes = try cli_preinit.preinitWasmBytes(allocator, input_bytes, func_name);
+    const out_bytes = try cli_preinit.preinitWasmBytesWithLimit(allocator, input_bytes, func_name, memory_limit);
     defer allocator.free(out_bytes);
     const out_p = output_path orelse return error.InvalidCliArguments;
     try writeAllFile(io, out_p, out_bytes);
@@ -306,11 +312,11 @@ pub fn printUsage() void {
         \\ZYGOS OCI Runtime CLI
         \\Usage: zygos [--root <root-path>] <command> [options]
         \\Commands:
-        \\  run <file.wasm|file.zygos_mod> [--trace] [--disable-jit] [--lazy-jit] [--security-audit] [--trusted-image] [--simd-offload] [--invoke <name> <scalar args...>] [--lto-out <path> [--lto-shared]] [--migrate-in <path> | --migrate-out <path>] [--migration-key <64 hex chars>] [--coverage <path>]  Execute a WebAssembly or .zygos_mod file natively; --invoke runs a named export of a Component Model binary; --lto-out writes a native artifact produced by inter-module LLVM LTO over a component's core modules; --simd-offload (off by default) scans the module for GPU-eligible SIMD loops, dispatches them, and prints how many eligible loops were found and executed; --migrate-out hands the guest's live connections to a waiting destination at <path> after the run, --migrate-in adopts connections handed over at <path> before the run; both require --migration-key and embed the guest under WASI preview 2; --coverage writes the JIT block coverage report (format=1) to <path> after the run and requires the eager JIT path
-        \\  preinit <in.wasm> <out.wasm> [--func <fn>] Snapshot initialized memory and globals
+        \\  run <file.wasm|file.zygos_mod> [--trace] [--disable-jit] [--lazy-jit] [--security-audit] [--trusted-image] [--simd-offload] [--invoke <name> <scalar args...>] [--lto-out <path> [--lto-shared]] [--migrate-in <path> | --migrate-out <path>] [--migration-key <64 hex chars>] [--coverage <path>] [--memory-limit <bytes>]  Execute a WebAssembly or .zygos_mod file natively; --invoke runs a named export of a Component Model binary; --lto-out writes a native artifact produced by inter-module LLVM LTO over a component's core modules; --simd-offload (off by default) scans the module for GPU-eligible SIMD loops, dispatches them, and prints how many eligible loops were found and executed; --migrate-out hands the guest's live connections to a waiting destination at <path> after the run, --migrate-in adopts connections handed over at <path> before the run; both require --migration-key and embed the guest under WASI preview 2; --coverage writes the JIT block coverage report (format=1) to <path> after the run and requires the eager JIT path; --memory-limit caps the host memory the guest's store may allocate
+        \\  preinit <in.wasm> <out.wasm> [--func <fn>] [--memory-limit <bytes>] Snapshot initialized memory and globals
         \\  package <in.wasm> <out> [--func <fn>] [--target pe64|elf-x64|elf-arm64]  Emit standalone native PE/ELF binary
         \\  bindgen <in.wasm|in.wit> --lang c|python|rust|go --out <file>  Generate typed FFI bindings
-        \\  repl [file.wasm]                           Start interactive WebAssembly inspection REPL
+        \\  repl [--memory-limit <bytes>] [file.wasm]  Start interactive WebAssembly inspection REPL
         \\  zk-vk <file.wasm> --out <program.vk>       Compile and export deterministic zkWASM VK
         \\  zk-prove <file.wasm> --export <fn> --out <proof> [--arg N]... [--vk-out <vk>] [--high-security] [--max-steps N]
         \\  zk-verify --vk <vk> [--wasm <file.wasm>] --proof <proof> --export <fn> --output N [--arg N]... [--high-security]
