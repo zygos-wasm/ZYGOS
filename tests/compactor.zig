@@ -87,18 +87,20 @@ fn dirtyAndReclaimCycle(mem_instance: *zygos.vm.MemoryInstance, vmem: *zygos.vm.
     try vmem.reset_pages();
 }
 
-// Per-mapping RSS breakdown for the failure branch of the test below,
-// ported from the round-2 smaps probe (validated on the failing runner
-// by the A' run of that round): totals by mapping category plus the
-// largest resident mappings, read from /proc/self/smaps. The categories
-// are the probe's: the VM region by address range, anonymous, heap,
-// stack, the test binary's own file pages, libc file pages, other file
-// pages, and kernel-named special mappings. The test records the
-// breakdown at the baseline point and, only if the bound fails, again
-// at the failure point, and the failure branch prints both plus the
-// per-category delta -- the same record-silently, print-on-failure
-// pattern as the poll trace. Neither snapshot changes the sampling,
-// the bound, or the reclaim procedure under test.
+// Per-mapping RSS breakdown for the failure branches of the test
+// below, ported from the round-2 smaps probe (validated on the
+// failing runner by the A' run of that round): totals by mapping
+// category plus the largest resident mappings, read from
+// /proc/self/smaps. The categories are the probe's: the VM region
+// by address range, anonymous, heap, stack, the test binary's own
+// file pages, libc file pages, other file pages, and kernel-named
+// special mappings. The test records the breakdown at the peak
+// point, at the baseline point and, only if the bound fails, again
+// at the failure point; each failure branch prints the records its
+// check compares, plus the per-category delta -- the same
+// record-silently, print-on-failure pattern as the poll trace. No
+// snapshot changes the sampling, the checks, or the reclaim
+// procedure under test.
 const MappingCats = struct {
     vmregion: usize = 0,
     anon: usize = 0,
@@ -320,8 +322,8 @@ fn catDelta(fin: usize, base: usize) i64 {
     return @as(i64, @intCast(fin)) - @as(i64, @intCast(base));
 }
 
-fn printMappingDelta(base: MappingCats, fin: MappingCats) void {
-    std.debug.print("compactor RSS mapping delta failure-minus-baseline (bytes): vmregion={d} anon={d} heap={d} stack={d} file_self={d} file_libc={d} file_other={d} special={d} total={d}\n", .{ catDelta(fin.vmregion, base.vmregion), catDelta(fin.anon, base.anon), catDelta(fin.heap, base.heap), catDelta(fin.stack, base.stack), catDelta(fin.file_self, base.file_self), catDelta(fin.file_libc, base.file_libc), catDelta(fin.file_other, base.file_other), catDelta(fin.special, base.special), catDelta(fin.total(), base.total()) });
+fn printMappingDelta(label: []const u8, base: MappingCats, fin: MappingCats) void {
+    std.debug.print("compactor RSS mapping delta {s} (bytes): vmregion={d} anon={d} heap={d} stack={d} file_self={d} file_libc={d} file_other={d} special={d} total={d}\n", .{ label, catDelta(fin.vmregion, base.vmregion), catDelta(fin.anon, base.anon), catDelta(fin.heap, base.heap), catDelta(fin.stack, base.stack), catDelta(fin.file_self, base.file_self), catDelta(fin.file_libc, base.file_libc), catDelta(fin.file_other, base.file_other), catDelta(fin.special, base.special), catDelta(fin.total(), base.total()) });
 }
 
 fn printLargestMappings(label: []const u8, bd: MappingBreakdown) void {
@@ -354,6 +356,14 @@ test "Long-Duration RSS Memory Stability & Zero Degradation Test" {
     mem_instance.markMemoryWrite(0, mem_instance.data.len);
     const rss_peak = getCurrentRssBytes() orelse return error.SkipZigTest;
     try std.testing.expect(rss_peak >= rss_initial + 8 * 1024 * 1024);
+    // Record the per-mapping breakdown at the peak point, right
+    // after the peak sample: the snapshot runs after the sample, so
+    // the pages it touches cannot move the peak figure, and the
+    // baseline snapshot below re-touches the same pages before the
+    // post-reclaim sample, so that sample is unchanged either. The
+    // record is silent here; only the peak check's failure branch
+    // prints it, next to the baseline record.
+    const mapping_peak = snapshotMappingBreakdown(vmem);
 
     // Real decommit / MADV_DONTNEED reclamation must drop physical RSS significantly
     try vmem.reset_pages();
@@ -398,6 +408,26 @@ test "Long-Duration RSS Memory Stability & Zero Degradation Test" {
     // fault-in raises the baseline it is compared against.
     var mapping_baseline = snapshotMappingBreakdown(vmem);
     var rss_after_reclaim = getCurrentRssBytes() orelse return error.SkipZigTest;
+    // If the peak check below fails, print the three samples and
+    // the two recorded breakdowns first, so the log decomposes the
+    // shortfall instead of showing a bare assertion line; the check
+    // itself is unchanged.
+    if (rss_after_reclaim >= rss_peak - 8 * 1024 * 1024) {
+        std.debug.print("compactor RSS peak check failure: rss_initial={d} rss_peak={d} rss_after_reclaim={d} required_drop={d} actual_drop={d}\n", .{ rss_initial, rss_peak, rss_after_reclaim, @as(usize, 8 * 1024 * 1024), @as(i64, @intCast(rss_peak)) - @as(i64, @intCast(rss_after_reclaim)) });
+        if (mapping_peak) |peak| {
+            if (mapping_baseline) |reclaim| {
+                printMappingCats("at peak", peak.cats);
+                printMappingCats("at reclaim", reclaim.cats);
+                printMappingDelta("reclaim-minus-peak", peak.cats, reclaim.cats);
+                printLargestMappings("at peak", peak);
+                printLargestMappings("at reclaim", reclaim);
+            } else {
+                std.debug.print("compactor RSS mapping breakdown unavailable at the reclaim point (smaps read failed)\n", .{});
+            }
+        } else {
+            std.debug.print("compactor RSS mapping breakdown unavailable at the peak point (smaps read failed)\n", .{});
+        }
+    }
     try std.testing.expect(rss_after_reclaim < rss_peak - 8 * 1024 * 1024);
     faultInOwnFileBackedPages();
     mapping_baseline = snapshotMappingBreakdown(vmem);
@@ -445,7 +475,7 @@ test "Long-Duration RSS Memory Stability & Zero Degradation Test" {
             if (snapshotMappingBreakdown(vmem)) |failure_breakdown| {
                 printMappingCats("at baseline", baseline.cats);
                 printMappingCats("at failure", failure_breakdown.cats);
-                printMappingDelta(baseline.cats, failure_breakdown.cats);
+                printMappingDelta("failure-minus-baseline", baseline.cats, failure_breakdown.cats);
                 printLargestMappings("at baseline", baseline);
                 printLargestMappings("at failure", failure_breakdown);
             } else {
