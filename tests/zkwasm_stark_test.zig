@@ -99,14 +99,20 @@ test "3. End-to-End O(log^2 T) scaling: fib(10) and fib(1000) < 250KB proof size
     var lkp = try LookupTableData.build(alloc);
     defer lkp.deinit(alloc);
 
+    // Phase timings print as each phase completes, so a timeout leaves the
+    // finished phases and their cost in the log instead of a bare overrun.
+    const t_prove_10 = getTimestampNs();
     var proof_10 = try ZkWasmProver.provePrepared(alloc, &prog, &lkp, "fib", &.{10});
     defer proof_10.deinit(alloc);
+    std.debug.print("[zkwasm-test] phase prove fib(10) completed in {d} ms\n", .{(getTimestampNs() -| t_prove_10) / 1_000_000});
     try std.testing.expect(proof_10.serializedSize() < 250 * 1024);
 
     // Long trace: fib(1000) takes ~16,000+ execution rows (N >= 16,384).
     const exp_1000 = fibExpectedMod32(1000);
+    const t_prove_1k = getTimestampNs();
     var proof_1k = try ZkWasmProver.provePrepared(alloc, &prog, &lkp, "fib", &.{1000});
     defer proof_1k.deinit(alloc);
+    std.debug.print("[zkwasm-test] phase prove fib(1000) completed in {d} ms\n", .{(getTimestampNs() -| t_prove_1k) / 1_000_000});
     try std.testing.expect(proof_1k.exec_domain_len >= 16384);
     try std.testing.expectEqual(exp_1000, proof_1k.public_output);
 
@@ -115,6 +121,7 @@ test "3. End-to-End O(log^2 T) scaling: fib(10) and fib(1000) < 250KB proof size
     try std.testing.expect(sz_1k < 250 * 1024);
 
     // Warm up then time preprocessed verification without re-executing Wasm.
+    const t_verify = getTimestampNs();
     try std.testing.expect(try ZkWasmVerifier.verify(alloc, &proof_1k, &prog.vk, &lkp, "fib", &.{1000}, exp_1000));
     var min_ns: u64 = std.math.maxInt(u64);
     for (0..5) |_| {
@@ -123,6 +130,7 @@ test "3. End-to-End O(log^2 T) scaling: fib(10) and fib(1000) < 250KB proof size
         const elapsed = getTimestampNs() -| t0;
         if (elapsed < min_ns) min_ns = elapsed;
     }
+    std.debug.print("[zkwasm-test] phase verify completed in {d} ms\n", .{(getTimestampNs() -| t_verify) / 1_000_000});
     std.debug.print("\n[zkwasm-test] fib(1000) domain={d} size={d} B verify_min_us={d}\n", .{
         proof_1k.exec_domain_len,
         sz_1k,
