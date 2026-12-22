@@ -19,6 +19,10 @@ fn readI64(data: []const u8, offset: usize) i64 {
     return std.mem.readInt(i64, data[offset..][0..8], .little);
 }
 
+fn writeI32(data: []u8, offset: usize, value: i32) void {
+    std.mem.writeInt(i32, data[offset..][0..4], value, .little);
+}
+
 fn sleepMs(ms: u32) void {
     if (comptime @import("builtin").os.tag == .windows) {
         const kernel32 = struct {
@@ -58,6 +62,42 @@ const worker_code = [_]u8{
     0x6A, // i32.add
     0x41, 0x01, // i32.const 1
     0xFE, 0x17, 0x02, 0x00, // i32.atomic.store
+    0x0B, // end
+};
+
+// gated_worker_code is worker_code plus a host-controlled gate: after
+// publishing its base and setting its done flag, the worker spins on
+// the gate word at 2080 until the host opens it. The imported-memory
+// test uses it to keep the first instance's blocks live while the
+// second instance spawns.
+const gated_worker_code = [_]u8{
+    0xFE, 0x51, // thread.tls_base
+    0x21, 0x01, // local.set 1
+    0x41, 0x80, 0x10, // i32.const 2048
+    0x20, 0x00, // local.get 0
+    0x41, 0x04, // i32.const 4
+    0x6C, // i32.mul
+    0x6A, // i32.add
+    0x20, 0x01, // local.get 1
+    0xFE, 0x17, 0x02, 0x00, // i32.atomic.store
+    0x20, 0x01, // local.get 1
+    0x41, 0x10, // i32.const 16
+    0x6A, // i32.add
+    0x41, 0xB4, 0x24, // i32.const 4660
+    0x36, 0x02, 0x00, // i32.store
+    0x41, 0x90, 0x10, // i32.const 2064
+    0x20, 0x00, // local.get 0
+    0x41, 0x04, // i32.const 4
+    0x6C, // i32.mul
+    0x6A, // i32.add
+    0x41, 0x01, // i32.const 1
+    0xFE, 0x17, 0x02, 0x00, // i32.atomic.store
+    0x03, 0x40, // loop
+    0x41, 0xA0, 0x10, // i32.const 2080
+    0xFE, 0x10, 0x02, 0x00, // i32.atomic.load
+    0x45, // i32.eqz
+    0x0D, 0x00, // br_if 0
+    0x0B, // end loop
     0x0B, // end
 };
 
@@ -274,6 +314,9 @@ test "guest TLS hardening: imported memory anchors the arena shared by two insta
 
     var sc: Scenario = undefined;
     sc.build(allocator, .{ .imported = .{ .limits = .{ .min = 1, .max = 4, .shared = true } } }, &globals, &exports);
+    // The first instance runs the gated worker: its two blocks stay
+    // live until the host opens the gate further below.
+    sc.codes[0] = .{ .locals = &sc.worker_locals, .code = &gated_worker_code };
     sc.openStore(allocator);
     // The host provides the memory both instances import.
     const mem_addr: u32 = @intCast(sc.store.mems.items.len);
@@ -297,7 +340,9 @@ test "guest TLS hardening: imported memory anchors the arena shared by two insta
     // A second instance importing the same memory: its worker's block
     // continues the shared arena cursor instead of colliding with the
     // first instance's blocks.
-    var b_worker_code = [_]u8{
+    // The second instance's worker is gated too (gate word at 2084),
+    // so its first block stays live while a later spawn recycles.
+    var b_gated_worker_code = [_]u8{
         0xFE, 0x51, // thread.tls_base
         0x21, 0x01, // local.set 1
         0x41, 0x80, 0x20, // i32.const 4096
@@ -311,6 +356,12 @@ test "guest TLS hardening: imported memory anchors the arena shared by two insta
         0x41, 0x88, 0x20, // i32.const 4104
         0x41, 0x01, // i32.const 1
         0xFE, 0x17, 0x02, 0x00, // i32.atomic.store -> done flag
+        0x03, 0x40, // loop
+        0x41, 0xA4, 0x10, // i32.const 2084
+        0xFE, 0x10, 0x02, 0x00, // i32.atomic.load
+        0x45, // i32.eqz
+        0x0D, 0x00, // br_if 0
+        0x0B, // end loop
         0x0B, // end
     };
     var b_worker_locals = [_]zygos.module.Locals{.{ .count = 1, .type = .i32 }};
@@ -322,7 +373,7 @@ test "guest TLS hardening: imported memory anchors the arena shared by two insta
         0x0B, // end
     };
     var b_codes = [_]zygos.module.FuncBody{
-        .{ .locals = &b_worker_locals, .code = &b_worker_code },
+        .{ .locals = &b_worker_locals, .code = &b_gated_worker_code },
         .{ .locals = &.{}, .code = &b_main_code },
     };
     var b_functions = [_]u32{ 0, 1 };
@@ -360,6 +411,49 @@ test "guest TLS hardening: imported memory anchors the arena shared by two insta
     // The first instance's blocks are untouched.
     try std.testing.expectEqual(@as(i32, 4660), readI32(data2, base0 + 16));
     try std.testing.expectEqual(@as(i32, 4660), readI32(data2, base1 + 16));
+
+    // Open the first instance's gate: its workers exit and their
+    // blocks return to the shared free list. The runner releases a
+    // block before it decrements the active-thread count, so once
+    // only the second instance's gated worker remains active, both
+    // blocks are back.
+    writeI32(sc.store.mems.items[mem_addr].data, 2080, 1);
+    polls = 0;
+    while (polls < 10000) : (polls += 1) {
+        if (sc.store.thread_manager.active_count.load(.acquire) == 1) break;
+        sleepMs(1);
+    }
+    try std.testing.expectEqual(@as(i32, 1), sc.store.thread_manager.active_count.load(.acquire));
+
+    // The second instance's next worker recycles one of the freed
+    // blocks instead of advancing the cursor (its own first block is
+    // still live behind its gate), and the arena does not grow.
+    writeI32(sc.store.mems.items[mem_addr].data, 4104, 0);
+    const res_b2 = try zygos.invoke(allocator, &sc.store, inst_b.func_addrs[1], &.{});
+    defer allocator.free(res_b2);
+    try std.testing.expectEqual(@as(i32, 0), res_b2[0].i32);
+    polls = 0;
+    while (polls < 10000) : (polls += 1) {
+        if (readI32(sc.store.mems.items[mem_addr].data, 4104) == 1) break;
+        sleepMs(1);
+    }
+    const data3 = sc.store.mems.items[mem_addr].data;
+    try std.testing.expectEqual(@as(i32, 1), readI32(data3, 4104));
+    const base_b2: usize = @intCast(readI32(data3, 4096));
+    try std.testing.expect(base_b2 == 65536 or base_b2 == 65600);
+    try std.testing.expectEqualSlices(u8, &.{ 0xAA, 0xBB, 0xCC, 0xDD }, data3[base_b2..][0..4]);
+    try std.testing.expectEqual(@as(i32, 4660), readI32(data3, base_b2 + 16));
+    try std.testing.expectEqual(@as(usize, 131072), data3.len);
+
+    // Open the second instance's gate and let every worker drain, so
+    // no spinning thread outlives the test.
+    writeI32(sc.store.mems.items[mem_addr].data, 2084, 1);
+    polls = 0;
+    while (polls < 10000) : (polls += 1) {
+        if (sc.store.thread_manager.active_count.load(.acquire) == 0) break;
+        sleepMs(1);
+    }
+    try std.testing.expectEqual(@as(i32, 0), sc.store.thread_manager.active_count.load(.acquire));
 }
 
 // Builds a one-function module whose main returns thread.tls_base and

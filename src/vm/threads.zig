@@ -136,6 +136,7 @@ pub const ThreadManager = struct {
         errdefer if (self.active_threads) |*map| {
             _ = map.remove(tid);
         };
+        errdefer guest_tls.releaseBlock(store, instance, tls_base);
         if (self.active_threads) |*map| {
             map.put(tid, .{ .os_id = 0, .is_ready = false, .store_ptr = store, .tls_base = tls_base, .tls_instance = instance }) catch return error.OutOfMemory;
         }
@@ -183,11 +184,22 @@ pub const ThreadManager = struct {
                 }
 
                 defer {
+                    var exit_tls_instance: ?*vm.Instance = null;
+                    var exit_tls_base: u64 = 0;
                     ctx.store.thread_manager.lock();
                     if (ctx.store.thread_manager.active_threads) |*map| {
+                        if (map.get(ctx.tid)) |state| {
+                            exit_tls_instance = state.tls_instance;
+                            exit_tls_base = state.tls_base;
+                        }
                         _ = map.remove(ctx.tid);
                     }
                     ctx.store.thread_manager.unlock();
+                    // Guest TLS (item 331c, unit U3): the exited thread's
+                    // block returns to the memory's recycled-block list.
+                    if (exit_tls_instance) |inst| {
+                        guest_tls.releaseBlock(ctx.store, inst, exit_tls_base);
+                    }
                     _ = ctx.store.thread_manager.active_count.fetchSub(1, .release);
                 }
 

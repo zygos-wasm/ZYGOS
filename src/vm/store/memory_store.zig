@@ -79,6 +79,23 @@ pub const MemorySharedState = struct {
     /// past the last per-thread TLS block carved from this memory, or 0
     /// before the first block. Guarded by `mutex`.
     tls_cursor: u64 = 0,
+    /// Recycled guest TLS blocks of this memory, in release order.
+    /// Guarded by `mutex`, like `tls_cursor`.
+    tls_free_blocks: [max_tls_free_blocks]TlsFreeBlock = @splat(.{}),
+    tls_free_count: usize = 0,
+
+    /// One recycled guest TLS block (item 331c): the base and size of a
+    /// block whose owning thread exited, kept for reuse by a later
+    /// allocation with the same size and a compatible alignment.
+    pub const TlsFreeBlock = struct {
+        base: u64 = 0,
+        size: u64 = 0,
+    };
+
+    /// How many recycled TLS blocks are kept per memory at most. A
+    /// block released past this bound is not kept; it stays consumed
+    /// until the memory is torn down (named limit, item 331c unit U3).
+    pub const max_tls_free_blocks: usize = 64;
 };
 
 pub const MemoryInstance = struct {

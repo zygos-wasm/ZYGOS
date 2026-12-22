@@ -13,8 +13,11 @@
 //! blocks never collide across instances sharing one memory. The guest
 //! reads its own base with the `thread.tls_base` operation (0xFE 0x51).
 //!
-//! Blocks are not recycled when a thread exits yet; the arena cursor is
-//! monotonic per memory (named limit of this unit).
+//! When a thread exits, its block returns to a recycled-block list in
+//! the shared state, and a later allocation with the same size and a
+//! compatible alignment reuses it instead of advancing the cursor
+//! (unit U3). The cursor itself never moves backwards and the memory
+//! never shrinks.
 
 const std = @import("std");
 const vm = @import("../vm.zig");
@@ -106,19 +109,44 @@ pub fn allocateBlock(allocator: std.mem.Allocator, store: *Store, instance: *Ins
     mem.shared_state.mutex.lock();
     defer mem.shared_state.mutex.unlock();
 
-    if (mem.shared_state.tls_cursor == 0) {
-        mem.shared_state.tls_cursor = mem.data.len;
+    // A block recycled by an exited thread (unit U3) is reused when its
+    // size matches the declared image size exactly and its base
+    // satisfies the declared alignment; anything else falls through to
+    // the bump cursor below. A reused block is re-initialized by the
+    // same template copy and zero fill as a freshly carved one.
+    var base: u64 = undefined;
+    var end: u64 = undefined;
+    var reused = false;
+    var free_idx: usize = 0;
+    while (free_idx < mem.shared_state.tls_free_count) : (free_idx += 1) {
+        const blk = mem.shared_state.tls_free_blocks[free_idx];
+        if (blk.size == lay.size and blk.base % lay.alignment == 0) {
+            base = blk.base;
+            end = blk.base + lay.size;
+            mem.shared_state.tls_free_count -= 1;
+            mem.shared_state.tls_free_blocks[free_idx] =
+                mem.shared_state.tls_free_blocks[mem.shared_state.tls_free_count];
+            mem.shared_state.tls_free_blocks[mem.shared_state.tls_free_count] = .{};
+            reused = true;
+            break;
+        }
     }
-    const base = (mem.shared_state.tls_cursor + (lay.alignment - 1)) & ~(lay.alignment - 1);
-    const end = std.math.add(u64, base, lay.size) catch return error.OutOfMemory;
 
-    if (end > mem.data.len) {
-        const missing = end - mem.data.len;
-        const pages = (missing + memory_store.PAGE_SIZE - 1) / memory_store.PAGE_SIZE;
-        const old_pages = mem.grow(allocator, pages) catch return error.OutOfMemory;
-        if (old_pages < 0) return error.OutOfMemory;
+    if (!reused) {
+        if (mem.shared_state.tls_cursor == 0) {
+            mem.shared_state.tls_cursor = mem.data.len;
+        }
+        base = (mem.shared_state.tls_cursor + (lay.alignment - 1)) & ~(lay.alignment - 1);
+        end = std.math.add(u64, base, lay.size) catch return error.OutOfMemory;
+
+        if (end > mem.data.len) {
+            const missing = end - mem.data.len;
+            const pages = (missing + memory_store.PAGE_SIZE - 1) / memory_store.PAGE_SIZE;
+            const old_pages = mem.grow(allocator, pages) catch return error.OutOfMemory;
+            if (old_pages < 0) return error.OutOfMemory;
+        }
+        mem.shared_state.tls_cursor = end;
     }
-    mem.shared_state.tls_cursor = end;
 
     var copied: u64 = 0;
     if (lay.static_base < mem.data.len) {
@@ -134,4 +162,31 @@ pub fn allocateBlock(allocator: std.mem.Allocator, store: *Store, instance: *Ins
         @memset(mem.data[@intCast(base + copied)..@intCast(end)], 0);
     }
     return base;
+}
+
+/// Return one per-thread TLS block to the memory's recycled-block list
+/// (item 331c, unit U3), so a later allocation with the same size and a
+/// compatible alignment can reuse it instead of advancing the arena
+/// cursor. Called when the owning thread exits and when a spawn fails
+/// after its block was allocated. A base of 0 (no TLS image), a block
+/// outside the carved arena, an already-recycled block and a full list
+/// are all ignored: the block then simply stays consumed.
+pub fn releaseBlock(store: *Store, instance: *Instance, base: u64) void {
+    if (base == 0) return;
+    const lay = layout(store, instance) orelse return;
+    if (instance.mem_addrs.len == 0) return;
+    const mem = &store.mems.items[instance.mem_addrs[0]];
+
+    mem.shared_state.mutex.lock();
+    defer mem.shared_state.mutex.unlock();
+
+    const end = std.math.add(u64, base, lay.size) catch return;
+    if (end > mem.shared_state.tls_cursor) return;
+    if (base % lay.alignment != 0) return;
+    for (mem.shared_state.tls_free_blocks[0..mem.shared_state.tls_free_count]) |blk| {
+        if (blk.base == base) return;
+    }
+    if (mem.shared_state.tls_free_count >= memory_store.MemorySharedState.max_tls_free_blocks) return;
+    mem.shared_state.tls_free_blocks[mem.shared_state.tls_free_count] = .{ .base = base, .size = lay.size };
+    mem.shared_state.tls_free_count += 1;
 }

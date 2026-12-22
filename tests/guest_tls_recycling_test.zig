@@ -1,0 +1,361 @@
+const std = @import("std");
+const zygos = @import("zygos");
+const vm = zygos.vm;
+
+// Guest TLS (item 331c, unit U3): blocks of exited threads are recycled.
+//
+// Unit U1 allocated each thread's TLS block by bumping a cursor in the
+// memory's shared state, so the arena only grew while any thread of the
+// memory had ever run. Unit U3 recycles: when a thread exits, its block
+// returns to a free list in the shared state, and a later allocation
+// with the same size and a compatible alignment reuses it (after the
+// same static-template and zero initialization a fresh block gets)
+// instead of advancing the cursor.
+//
+// These tests drive allocations through the host-side thread manager
+// (`store.thread_manager.spawn`), which runs the same runner production
+// uses. Synchronization is deterministic: the runner releases the block
+// before it decrements the active-thread count, so observing
+// `active_count == 0` implies every spawned thread has exited AND its
+// block is back on the free list.
+//
+// Worker shape (param i32 arg, local i32 base):
+//   base = thread.tls_base
+//   results[arg] = base            (atomic store, at results_base)
+//   [base+16] = 4660 + arg         (the per-thread static write)
+//   [base+32] = 7000 + arg
+//   done[arg] = 1                  (atomic store, at done_base)
+// The gated variant then spins on an atomic load of the gate word until
+// the host opens it, which keeps its block live while the test spawns
+// more threads. Static template: 4 bytes AA BB CC DD at offset 0 of the
+// __tls_base area (guest address 1024); the rest of the static area is
+// zero. __tls_align is per-fixture, __tls_size likewise.
+
+const quick_worker_2048 = [_]u8{ 0xFE, 0x51, 0x21, 0x01, 0x41, 0x80, 0x10, 0x20, 0x00, 0x41, 0x04, 0x6C, 0x6A, 0x20, 0x01, 0xFE, 0x17, 0x02, 0x00, 0x20, 0x01, 0x41, 0x10, 0x6A, 0x41, 0xB4, 0x24, 0x20, 0x00, 0x6A, 0x36, 0x02, 0x00, 0x20, 0x01, 0x41, 0x20, 0x6A, 0x41, 0xD8, 0x36, 0x20, 0x00, 0x6A, 0x36, 0x02, 0x00, 0x41, 0x90, 0x10, 0x20, 0x00, 0x41, 0x04, 0x6C, 0x6A, 0x41, 0x01, 0xFE, 0x17, 0x02, 0x00, 0x0B };
+const quick_worker_3072 = [_]u8{ 0xFE, 0x51, 0x21, 0x01, 0x41, 0x80, 0x10, 0x20, 0x00, 0x41, 0x04, 0x6C, 0x6A, 0x20, 0x01, 0xFE, 0x17, 0x02, 0x00, 0x20, 0x01, 0x41, 0x10, 0x6A, 0x41, 0xB4, 0x24, 0x20, 0x00, 0x6A, 0x36, 0x02, 0x00, 0x20, 0x01, 0x41, 0x20, 0x6A, 0x41, 0xD8, 0x36, 0x20, 0x00, 0x6A, 0x36, 0x02, 0x00, 0x41, 0x80, 0x18, 0x20, 0x00, 0x41, 0x04, 0x6C, 0x6A, 0x41, 0x01, 0xFE, 0x17, 0x02, 0x00, 0x0B };
+const gated_worker_3072 = [_]u8{ 0xFE, 0x51, 0x21, 0x01, 0x41, 0x80, 0x10, 0x20, 0x00, 0x41, 0x04, 0x6C, 0x6A, 0x20, 0x01, 0xFE, 0x17, 0x02, 0x00, 0x20, 0x01, 0x41, 0x10, 0x6A, 0x41, 0xB4, 0x24, 0x20, 0x00, 0x6A, 0x36, 0x02, 0x00, 0x20, 0x01, 0x41, 0x20, 0x6A, 0x41, 0xD8, 0x36, 0x20, 0x00, 0x6A, 0x36, 0x02, 0x00, 0x41, 0x80, 0x18, 0x20, 0x00, 0x41, 0x04, 0x6C, 0x6A, 0x41, 0x01, 0xFE, 0x17, 0x02, 0x00, 0x03, 0x40, 0x41, 0xA0, 0x10, 0xFE, 0x10, 0x02, 0x00, 0x45, 0x0D, 0x00, 0x0B, 0x0B };
+const quick_worker_4096 = [_]u8{ 0xFE, 0x51, 0x21, 0x01, 0x41, 0x80, 0x20, 0x20, 0x00, 0x41, 0x04, 0x6C, 0x6A, 0x20, 0x01, 0xFE, 0x17, 0x02, 0x00, 0x20, 0x01, 0x41, 0x10, 0x6A, 0x41, 0xB4, 0x24, 0x20, 0x00, 0x6A, 0x36, 0x02, 0x00, 0x20, 0x01, 0x41, 0x20, 0x6A, 0x41, 0xD8, 0x36, 0x20, 0x00, 0x6A, 0x36, 0x02, 0x00, 0x41, 0x90, 0x20, 0x20, 0x00, 0x41, 0x04, 0x6C, 0x6A, 0x41, 0x01, 0xFE, 0x17, 0x02, 0x00, 0x0B };
+const quick_worker_6144 = [_]u8{ 0xFE, 0x51, 0x21, 0x01, 0x41, 0x80, 0x30, 0x20, 0x00, 0x41, 0x04, 0x6C, 0x6A, 0x20, 0x01, 0xFE, 0x17, 0x02, 0x00, 0x20, 0x01, 0x41, 0x10, 0x6A, 0x41, 0xB4, 0x24, 0x20, 0x00, 0x6A, 0x36, 0x02, 0x00, 0x20, 0x01, 0x41, 0x20, 0x6A, 0x41, 0xD8, 0x36, 0x20, 0x00, 0x6A, 0x36, 0x02, 0x00, 0x41, 0x90, 0x30, 0x20, 0x00, 0x41, 0x04, 0x6C, 0x6A, 0x41, 0x01, 0xFE, 0x17, 0x02, 0x00, 0x0B };
+
+fn readI32(data: []const u8, addr: usize) i32 {
+    return std.mem.readInt(i32, data[addr..][0..4], .little);
+}
+
+fn writeI32(data: []u8, addr: usize, value: i32) void {
+    std.mem.writeInt(i32, data[addr..][0..4], value, .little);
+}
+
+fn sleepMs(ms: u32) void {
+    if (comptime @import("builtin").os.tag == .windows) {
+        const kernel32 = struct {
+            pub extern "kernel32" fn Sleep(dwMilliseconds: u32) callconv(.winapi) void;
+        };
+        kernel32.Sleep(ms);
+    } else {
+        const ts: std.c.timespec = if (comptime @hasField(std.c.timespec, "sec"))
+            .{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) }
+        else
+            .{ .tv_sec = @intCast(ms / 1000), .tv_nsec = @intCast((ms % 1000) * 1_000_000) };
+        _ = std.c.nanosleep(&ts, null);
+    }
+}
+
+/// Poll until the store's active-thread count equals `want`.
+fn waitActiveCount(store: *vm.Store, want: usize) bool {
+    var polls: usize = 0;
+    while (polls < 30000) : (polls += 1) {
+        if (store.thread_manager.active_count.load(.acquire) == want) return true;
+        sleepMs(1);
+    }
+    return false;
+}
+
+/// Poll until the guest word at `addr` equals `want`.
+fn waitWord(data: []const u8, addr: usize, want: i32) bool {
+    var polls: usize = 0;
+    while (polls < 30000) : (polls += 1) {
+        if (readI32(data, addr) == want) return true;
+        sleepMs(1);
+    }
+    return false;
+}
+
+fn spawnAndWait(store: *vm.Store, instance: *vm.Instance, func_idx: u32, arg: i32) !void {
+    _ = try store.thread_manager.spawn(std.testing.allocator, store, instance, func_idx, arg);
+    try std.testing.expect(waitActiveCount(store, 0));
+}
+
+/// Encode `i32.const value; end` into `buf` and return the used slice.
+fn constExpr(buf: *[8]u8, value: i32) []u8 {
+    buf[0] = 0x41; // i32.const
+    var v: u64 = @bitCast(@as(i64, value));
+    var n: usize = 1;
+    while (true) {
+        const byte: u8 = @truncate(v & 0x7F);
+        v >>= 7;
+        const sign_set = (byte & 0x40) != 0;
+        const done = (v == 0 and !sign_set) or (v == 0xFFFF_FFFF_FFFF_FFFF and sign_set);
+        if (done) {
+            buf[n] = byte;
+            n += 1;
+            break;
+        }
+        buf[n] = byte | 0x80;
+        n += 1;
+    }
+    buf[n] = 0x0B; // end
+    return buf[0 .. n + 1];
+}
+
+/// A module with a guest TLS declaration (__tls_size / __tls_align /
+/// __tls_base = 1024) and up to two worker functions of type (i32) -> (),
+/// over a defined shared memory or an imported one ("env"."memory").
+const Fixture = struct {
+    types_list: [1]zygos.types.CompositeType,
+    params: [1]zygos.types.ValType,
+    results: [0]zygos.types.ValType,
+    memories: [1]zygos.module.MemoryType,
+    imports: [1]zygos.module.Import,
+    globals: [3]zygos.module.Global,
+    exports: [3]zygos.module.Export,
+    functions: [2]u32,
+    codes: [2]zygos.module.FuncBody,
+    locals: [1]zygos.module.Locals,
+    size_buf: [8]u8,
+    align_buf: [8]u8,
+    base_buf: [8]u8,
+    mod: zygos.Module,
+
+    fn build(self: *Fixture, allocator: std.mem.Allocator, size: i32, alignment: i32, imported: bool, workers: []const []const u8) void {
+        std.debug.assert(workers.len >= 1 and workers.len <= 2);
+        self.params = .{.i32};
+        self.results = .{};
+        self.types_list = .{.{
+            .def = .{ .func = .{ .params = &self.params, .results = &self.results } },
+            .super_types = &.{},
+            .is_final = true,
+            .rec_group_id = 0,
+        }};
+        const mt = zygos.module.MemoryType{ .limits = .{ .min = 1, .max = 4, .shared = true } };
+        self.memories = .{mt};
+        self.imports = .{.{ .module = "env", .name = "memory", .desc = .{ .memory = mt } }};
+        self.globals = .{
+            .{ .type = .{ .val_type = .i32, .mutable = false }, .init_expr = constExpr(&self.size_buf, size) },
+            .{ .type = .{ .val_type = .i32, .mutable = false }, .init_expr = constExpr(&self.align_buf, alignment) },
+            .{ .type = .{ .val_type = .i32, .mutable = false }, .init_expr = constExpr(&self.base_buf, 1024) },
+        };
+        self.exports = .{
+            .{ .name = "__tls_size", .desc = .{ .global = 0 } },
+            .{ .name = "__tls_align", .desc = .{ .global = 1 } },
+            .{ .name = "__tls_base", .desc = .{ .global = 2 } },
+        };
+        self.locals = .{.{ .count = 1, .type = .i32 }};
+        for (workers, 0..) |code, i| {
+            self.functions[i] = 0;
+            self.codes[i] = .{ .code = code, .locals = &self.locals };
+        }
+        self.mod = .{
+            .allocator = allocator,
+            .types = &self.types_list,
+            .imports = if (imported) &self.imports else &.{},
+            .functions = self.functions[0..workers.len],
+            .tables = &.{},
+            .memories = if (imported) &.{} else &self.memories,
+            .globals = &self.globals,
+            .exports = &self.exports,
+            .start = null,
+            .elements = &.{},
+            .codes = self.codes[0..workers.len],
+            .datas = &.{},
+        };
+    }
+
+    fn instantiate(self: *Fixture, allocator: std.mem.Allocator, store: *vm.Store, linker: *vm.Linker) !*vm.Instance {
+        return zygos.instantiate(allocator, store, &self.mod, linker);
+    }
+};
+
+fn definedStore(allocator: std.mem.Allocator) !vm.Store {
+    return vm.Store.init(allocator);
+}
+
+fn deinitStore(store: *vm.Store) void {
+    store.deinit();
+}
+
+/// Host-created shared memory (1 page, max 4) linked as "env"."memory".
+fn importedSetup(allocator: std.mem.Allocator, store: *vm.Store, linker: *vm.Linker) !*vm.MemoryInstance {
+    const mem_addr: u32 = @intCast(store.mems.items.len);
+    const host_mem = try vm.MemoryInstance.init(allocator, .{ .min = 1, .max = 4, .shared = true });
+    try store.mems.append(allocator, host_mem);
+    try linker.define("env", "memory", .{ .memory = mem_addr });
+    return &store.mems.items[mem_addr];
+}
+
+fn writeTemplate(mem: *vm.MemoryInstance) void {
+    @memcpy(mem.data[1024..1028], &[_]u8{ 0xAA, 0xBB, 0xCC, 0xDD });
+}
+
+test "guest TLS recycling: a freed block is reused and reinitialized, the arena does not grow" {
+    const allocator = std.testing.allocator;
+    var fx: Fixture = undefined;
+    fx.build(allocator, 64, 16, false, &.{&quick_worker_2048});
+    var store = try definedStore(allocator);
+    defer deinitStore(&store);
+    var linker = vm.Linker.init(allocator);
+    defer linker.deinit();
+    const instance = try fx.instantiate(allocator, &store, &linker);
+    defer instance.deinit();
+    const mem = &store.mems.items[instance.mem_addrs[0]];
+    writeTemplate(mem);
+
+    try spawnAndWait(&store, instance, 0, 0);
+    var data = mem.data;
+    try std.testing.expectEqual(@as(i32, 65536), readI32(data, 2048));
+    try std.testing.expectEqual(@as(usize, 131072), data.len);
+    try std.testing.expectEqual(@as(i32, 4660), readI32(data, 65536 + 16));
+    try std.testing.expectEqual(@as(i32, 7000), readI32(data, 65536 + 32));
+
+    // Poison bytes the first owner never wrote: a recycled block must
+    // come back reinitialized (template + zeros), never resurrected.
+    data[65536 + 8] = 0xEE;
+    data[65536 + 40] = 0xEE;
+
+    try spawnAndWait(&store, instance, 0, 1);
+    data = mem.data;
+    try std.testing.expectEqual(@as(i32, 65536), readI32(data, 2048 + 4));
+    try std.testing.expectEqual(@as(usize, 131072), data.len);
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 0xAA, 0xBB, 0xCC, 0xDD }, data[65536..][0..4]);
+    try std.testing.expectEqual(@as(u8, 0), data[65536 + 8]);
+    try std.testing.expectEqual(@as(u8, 0), data[65536 + 40]);
+    try std.testing.expectEqual(@as(i32, 4661), readI32(data, 65536 + 16));
+    try std.testing.expectEqual(@as(i32, 7001), readI32(data, 65536 + 32));
+
+    // And once more: recycling is the steady state, not a one-off.
+    try spawnAndWait(&store, instance, 0, 2);
+    try std.testing.expectEqual(@as(i32, 65536), readI32(mem.data, 2048 + 8));
+    try std.testing.expectEqual(@as(usize, 131072), mem.data.len);
+}
+
+test "guest TLS recycling: live blocks are never handed out twice" {
+    const allocator = std.testing.allocator;
+    var fx: Fixture = undefined;
+    fx.build(allocator, 64, 16, false, &.{ &gated_worker_3072, &quick_worker_3072 });
+    var store = try definedStore(allocator);
+    defer deinitStore(&store);
+    var linker = vm.Linker.init(allocator);
+    defer linker.deinit();
+    const instance = try fx.instantiate(allocator, &store, &linker);
+    defer instance.deinit();
+    const mem = &store.mems.items[instance.mem_addrs[0]];
+    writeTemplate(mem);
+
+    // Two gated workers stay alive, holding the first two blocks. The
+    // first allocation grows the memory, so fetch `data` after spawning.
+    _ = try store.thread_manager.spawn(allocator, &store, instance, 0, 0);
+    _ = try store.thread_manager.spawn(allocator, &store, instance, 0, 1);
+    var data = mem.data;
+    try std.testing.expect(waitWord(data, 3072, 1));
+    try std.testing.expect(waitWord(data, 3076, 1));
+    data = mem.data;
+    try std.testing.expectEqual(@as(i32, 65536), readI32(data, 2048));
+    try std.testing.expectEqual(@as(i32, 65600), readI32(data, 2052));
+
+    // A third thread runs to completion while both are alive: nothing
+    // is free, so it must take a fresh block past the cursor.
+    _ = try store.thread_manager.spawn(allocator, &store, instance, 1, 2);
+    try std.testing.expect(waitActiveCount(&store, 2));
+    try std.testing.expectEqual(@as(i32, 65664), readI32(mem.data, 2056));
+
+    // Open the gate: all three blocks come back. Sequential spawns now
+    // land inside the recycled set and the arena never grows again.
+    writeI32(mem.data, 2080, 1);
+    try std.testing.expect(waitActiveCount(&store, 0));
+    var arg: i32 = 3;
+    while (arg < 6) : (arg += 1) {
+        try spawnAndWait(&store, instance, 1, arg);
+        const base = readI32(mem.data, 2048 + @as(usize, @intCast(arg)) * 4);
+        try std.testing.expect(base == 65536 or base == 65600 or base == 65664);
+        try std.testing.expectEqual(@as(usize, 131072), mem.data.len);
+    }
+}
+
+test "guest TLS recycling: size classes stay separate across instances on one imported memory" {
+    const allocator = std.testing.allocator;
+    var store = try definedStore(allocator);
+    defer deinitStore(&store);
+    var linker = vm.Linker.init(allocator);
+    defer linker.deinit();
+    const mem = try importedSetup(allocator, &store, &linker);
+    writeTemplate(mem);
+
+    var fx_a: Fixture = undefined;
+    fx_a.build(allocator, 64, 16, true, &.{&quick_worker_2048});
+    const inst_a = try fx_a.instantiate(allocator, &store, &linker);
+    defer inst_a.deinit();
+    var fx_b: Fixture = undefined;
+    fx_b.build(allocator, 128, 16, true, &.{&quick_worker_4096});
+    const inst_b = try fx_b.instantiate(allocator, &store, &linker);
+    defer inst_b.deinit();
+
+    // Instance A (size 64) takes the first block and exits.
+    try spawnAndWait(&store, inst_a, 0, 0);
+    try std.testing.expectEqual(@as(i32, 65536), readI32(mem.data, 2048));
+
+    // Instance B (size 128) must not be served A's freed 64-byte block:
+    // it continues past the cursor instead.
+    try spawnAndWait(&store, inst_b, 0, 0);
+    try std.testing.expectEqual(@as(i32, 65600), readI32(mem.data, 4096));
+
+    // Each size class then recycles its own block.
+    try spawnAndWait(&store, inst_a, 0, 1);
+    try std.testing.expectEqual(@as(i32, 65536), readI32(mem.data, 2048 + 4));
+    try spawnAndWait(&store, inst_b, 0, 1);
+    try std.testing.expectEqual(@as(i32, 65600), readI32(mem.data, 4096 + 4));
+    try std.testing.expectEqual(@as(i32, 4661), readI32(mem.data, 65536 + 16));
+    try std.testing.expectEqual(@as(i32, 4661), readI32(mem.data, 65600 + 16));
+    try std.testing.expectEqual(@as(usize, 131072), mem.data.len);
+}
+
+test "guest TLS recycling: a freed block that fails the alignment is skipped, not served" {
+    const allocator = std.testing.allocator;
+    var store = try definedStore(allocator);
+    defer deinitStore(&store);
+    var linker = vm.Linker.init(allocator);
+    defer linker.deinit();
+    const mem = try importedSetup(allocator, &store, &linker);
+    writeTemplate(mem);
+
+    // X: size 40, align 16 — block at 65536, cursor ends at 65576.
+    var fx_x: Fixture = undefined;
+    fx_x.build(allocator, 40, 16, true, &.{&quick_worker_2048});
+    const inst_x = try fx_x.instantiate(allocator, &store, &linker);
+    defer inst_x.deinit();
+    // Y: size 64, align 16 — bump lands on 65584, which is 64-aligned
+    // only to 16 (65584 % 64 == 48).
+    var fx_y: Fixture = undefined;
+    fx_y.build(allocator, 64, 16, true, &.{&quick_worker_4096});
+    const inst_y = try fx_y.instantiate(allocator, &store, &linker);
+    defer inst_y.deinit();
+    // Z: size 64, align 64.
+    var fx_z: Fixture = undefined;
+    fx_z.build(allocator, 64, 64, true, &.{&quick_worker_6144});
+    const inst_z = try fx_z.instantiate(allocator, &store, &linker);
+    defer inst_z.deinit();
+
+    try spawnAndWait(&store, inst_x, 0, 0);
+    try std.testing.expectEqual(@as(i32, 65536), readI32(mem.data, 2048));
+    try spawnAndWait(&store, inst_y, 0, 0);
+    try std.testing.expectEqual(@as(i32, 65584), readI32(mem.data, 4096));
+
+    // The free list now holds {65536:40} (wrong size) and {65584:64}
+    // (right size, wrong alignment for 64). Z must bump to the next
+    // 64-aligned cursor position instead of taking either.
+    try spawnAndWait(&store, inst_z, 0, 0);
+    try std.testing.expectEqual(@as(i32, 65664), readI32(mem.data, 6144));
+
+    // Once Z's own aligned block is free, Z recycles exactly it.
+    try spawnAndWait(&store, inst_z, 0, 1);
+    try std.testing.expectEqual(@as(i32, 65664), readI32(mem.data, 6144 + 4));
+    try std.testing.expectEqual(@as(usize, 131072), mem.data.len);
+}
