@@ -544,6 +544,13 @@ pub fn encodeRiscV64GcEh(e: *RiscV64Encoder, instr: MachInstr) !bool {
             try emit_fp.emitRestoreCallerRegs(e, instr.rd);
             return true;
         },
+        .tls_base_helper => {
+            try emit_fp.emitSaveCallerRegs(e);
+            try e.emitLoadSignedOffset(RV_A0, RV_FP, instr.mem_offset, RV_T0, 3);
+            try emit_fp.emitCallFn(e, @intFromPtr(&jit.jit_tls_base));
+            try emit_fp.emitRestoreCallerRegs(e, instr.rd);
+            return true;
+        },
         .global_set_helper => {
             try emit_fp.emitSaveCallerRegs(e);
             try e.emitLoadSignedOffset(RV_A0, RV_FP, instr.mem_offset, RV_T0, 3);

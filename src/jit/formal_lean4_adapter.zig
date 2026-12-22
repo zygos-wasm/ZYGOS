@@ -244,6 +244,7 @@ pub fn classifyOpcode(op: ir.IrOpcode) OpClass {
         .atomic_rmw8_add_u,
         .atomic_rmw16_add_u,
         .atomic_rmw32_add_u,
+        .tls_base,
         .other,
         => .unrepresentable,
     };

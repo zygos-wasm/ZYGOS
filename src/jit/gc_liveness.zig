@@ -334,6 +334,9 @@ fn inferInstr(
             if (instr.extra >= mod.globals.len) break :blk null;
             break :blk isHeapRefType(mod.globals[@intCast(instr.extra)].type.val_type);
         },
+        // A guest TLS base is a linear-memory address, never a GC heap
+        // reference, so it is never a collector root.
+        .tls_base => false,
         // A funcref is a store address, never a GC heap reference, so
         // the value ref.func produces is never a collector root.
         .ref_func => false,

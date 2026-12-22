@@ -271,6 +271,12 @@ pub fn selectGcEhOrCallRiscV64(
             try storeIfSpilled(output, instr.dst, reg_map, num_locals, dst);
             return true;
         },
+        .tls_base => {
+            const dst = resolveDstRiscV64(instr.dst, reg_map, RV_T0);
+            try output.append(.{ .kind = .tls_base_helper, .rd = dst, .mem_offset = ctx_slot });
+            try storeIfSpilled(output, instr.dst, reg_map, num_locals, dst);
+            return true;
+        },
         .ref_func => {
             const dst = resolveDstRiscV64(instr.dst, reg_map, RV_T0);
             try output.append(.{ .kind = .ref_func_helper, .rd = dst, .imm = @intCast(instr.extra), .mem_offset = ctx_slot });

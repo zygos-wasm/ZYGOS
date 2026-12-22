@@ -298,6 +298,10 @@ pub fn selectGcEhOrCallArm64(
             try output.append(.{ .kind = .global_get_helper, .rd = resolveRegGeneric(instr.dst, reg_map, 0), .imm = @intCast(instr.extra), .mem_offset = ctx_slot });
             return true;
         },
+        .tls_base => {
+            try output.append(.{ .kind = .tls_base_helper, .rd = resolveRegGeneric(instr.dst, reg_map, 0), .mem_offset = ctx_slot });
+            return true;
+        },
         .ref_func => {
             try output.append(.{ .kind = .ref_func_helper, .rd = resolveRegGeneric(instr.dst, reg_map, 0), .imm = @intCast(instr.extra), .mem_offset = ctx_slot });
             return true;

@@ -601,6 +601,15 @@ pub fn emitPrefixOp(
                     var bb = cfg.getBlock(current_block);
                     try bb.addInstr(.{ .op = .atomic_fence });
                 },
+                0x51 => { // thread.tls_base
+                    const mod = cfg.module orelse return error.UnsupportedOpcode;
+                    if (mod.memories.len == 0) return error.UnsupportedOpcode;
+                    const dst = try cfg.allocVreg();
+                    var bb = cfg.getBlock(current_block);
+                    try bb.addInstr(.{ .op = .tls_base, .dst = .{ .vreg = dst } });
+                    try cfg.setVregType(dst, if (mod.memories[0].limits.is_64) .i64 else .i32);
+                    try vstack.append(dst);
+                },
                 else => return error.UnsupportedOpcode,
             }
         },

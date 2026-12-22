@@ -615,6 +615,11 @@ pub fn encodeGcEhOrTailCall(self: *X64Encoder, instr: MachInstr) !bool {
             try emitCallR11(self, @intFromPtr(&jit.jit_global_get), 0);
             if (instr.rd != @backingInt(X64Reg.rax)) try self.emitMovRegReg(instr.rd, @backingInt(X64Reg.rax), 64);
         },
+        .tls_base_helper => {
+            try self.emitMemOp(&[_]u8{0x8B}, cArgReg(0), @backingInt(X64Reg.rbp), ctx_off, true);
+            try emitCallR11(self, @intFromPtr(&jit.jit_tls_base), 0);
+            if (instr.rd != @backingInt(X64Reg.rax)) try self.emitMovRegReg(instr.rd, @backingInt(X64Reg.rax), 64);
+        },
         .global_set_helper => {
             try self.emitMovRegReg(@backingInt(X64Reg.r10), instr.rn, 64);
             try self.emitMovRegReg(cArgReg(2), @backingInt(X64Reg.r10), 64);

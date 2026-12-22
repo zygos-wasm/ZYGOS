@@ -609,6 +609,13 @@ pub fn encodeArm64GcEh(encoder: anytype, instr: MachInstr) !bool {
             try emitRestoreX0To15(encoder, @intCast(instr.rd & 31));
             return true;
         },
+        .tls_base_helper => {
+            try emitSaveX0To15(encoder);
+            try encoder.emitLoadSignedOffset(0, 29, instr.mem_offset, true);
+            try emitCallFnPtr(encoder, @intFromPtr(&jit.jit_tls_base));
+            try emitRestoreX0To15(encoder, @intCast(instr.rd & 31));
+            return true;
+        },
         .global_set_helper => {
             try emitSaveX0To15(encoder);
             try encoder.emitLoadSignedOffset(0, 29, instr.mem_offset, true);

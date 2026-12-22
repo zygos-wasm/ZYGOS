@@ -123,6 +123,7 @@ pub const jit_gc_array_set = glue_helpers.jit_gc_array_set;
 pub const jit_gc_array_len = glue_helpers.jit_gc_array_len;
 pub const jit_global_get = glue_helpers.jit_global_get;
 pub const jit_global_set = glue_helpers.jit_global_set;
+pub const jit_tls_base = glue_helpers.jit_tls_base;
 pub const jit_ref_func = glue_helpers.jit_ref_func;
 pub const jit_ref_as_non_null = glue_helpers.jit_ref_as_non_null;
 pub const jit_gc_ref_test = glue_helpers.jit_gc_ref_test;

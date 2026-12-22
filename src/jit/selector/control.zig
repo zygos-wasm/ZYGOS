@@ -343,6 +343,10 @@ fn selectControlAndCallX64Body(
             try output.append(.{ .kind = .global_get_helper, .rd = resolveReg(instr.dst, reg_map), .imm = @intCast(instr.extra) });
             return true;
         },
+        .tls_base => {
+            try output.append(.{ .kind = .tls_base_helper, .rd = resolveReg(instr.dst, reg_map) });
+            return true;
+        },
         .global_set => {
             if (@import("mach.zig").globalAccessStaysDeopt(cfg, instr)) return false;
             try output.append(.{ .kind = .global_set_helper, .rn = x64MaterializeReg(instr.src1, reg_map, true), .imm = @intCast(instr.extra) });

@@ -176,7 +176,7 @@ pub fn attachOsrFrames(
 
 fn isEffectFree(op: ir.IrOpcode) bool {
     switch (op) {
-        .mov, .load_local, .global_get, .select, .branch_if, .jump, .ret, .nop, .drop, .unreachable_trap, .br_table => return true,
+        .mov, .load_local, .global_get, .tls_base, .select, .branch_if, .jump, .ret, .nop, .drop, .unreachable_trap, .br_table => return true,
         else => {},
     }
     const name = @tagName(op);

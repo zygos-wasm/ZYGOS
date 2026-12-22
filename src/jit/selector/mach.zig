@@ -314,6 +314,7 @@ pub const MachInstrKind = enum {
     gc_ref_cast_helper,
     global_get_helper,
     global_set_helper,
+    tls_base_helper,
     ref_func_helper,
     ref_as_non_null_helper,
     lfence,

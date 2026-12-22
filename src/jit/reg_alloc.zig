@@ -170,6 +170,7 @@ pub const LinearScanAllocator = struct {
                     .table_set,
                     .global_get,
                     .global_set,
+                    .tls_base,
                     .atomic_wait32,
                     .atomic_notify,
                     .simd_v128_load,

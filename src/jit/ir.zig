@@ -315,6 +315,7 @@ pub const IrOpcode = enum(u8) {
     // -- Globals --
     global_get,
     global_set,
+    tls_base,
 
     // -- Tables --
     table_get,
@@ -630,7 +631,7 @@ pub const ControlFlowGraph = struct {
         for (self.blocks.items) |bb| {
             for (bb.instructions.items) |instr| {
                 switch (instr.op) {
-                    .call, .call_indirect, .call_ref, .return_call, .return_call_indirect, .return_call_ref, .atomic_notify, .atomic_wait32, .memory_copy, .memory_fill, .throw_exception, .rethrow_exception => return false,
+                    .call, .call_indirect, .call_ref, .return_call, .return_call_indirect, .return_call_ref, .tls_base, .atomic_notify, .atomic_wait32, .memory_copy, .memory_fill, .throw_exception, .rethrow_exception => return false,
                     else => {},
                 }
             }

@@ -700,6 +700,23 @@ pub fn jit_global_set(ctx: *JitContext, global_idx: u32, raw: u64) callconv(.c) 
     global_inst.value = globalRawToValue(global_inst.value.getType(), raw);
 }
 
+/// Guest TLS base for the calling thread (thread.tls_base, 0xFE 0x51):
+/// the block the thread manager registered for this thread on the
+/// active instance, or the static base when the calling thread owns no
+/// block (the main context). The calling thread is identified through
+/// the interpreter running on this OS thread, the same channel the
+/// interpreter's own tls_base arm reads its thread id from; with no
+/// interpreter on the thread the read is the main context's. Mirrors
+/// the interpreter arm in vm/instructions/atomic.zig.
+pub fn jit_tls_base(ctx: *JitContext) callconv(.c) u64 {
+    const store = ctx.store;
+    const instance = store.active_instance orelse traps.zygosLongJmp(&traps.active_jmp_buf, 1);
+    const interp_mod = @import("../vm/interpreter.zig");
+    const tid: i32 = if (interp_mod.active_interpreter) |interp| interp.thread_id else 0;
+    return store.thread_manager.tlsBaseFor(tid, instance) orelse
+        @import("../vm/guest_tls.zig").staticBase(store, instance);
+}
+
 /// Materializes the funcref for `ref.func`: the store address of the
 /// function at `func_idx` in the active instance, in the same raw i64
 /// representation the call_ref path consumes (store address, with -1

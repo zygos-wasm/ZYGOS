@@ -45,6 +45,7 @@ pub const MemoryAliasAnalyzer = struct {
         return switch (inst.op) {
             .i32_load, .i64_load, .f32_load, .f64_load, .i32_load8_s, .i32_load8_u, .i32_load16_s, .i32_load16_u, .i64_load8_s, .i64_load8_u, .i64_load16_s, .i64_load16_u, .i64_load32_s, .i64_load32_u => !self.has_memory_stores,
             .global_get => !self.has_global_stores,
+            .tls_base => true,
             .load_local => !self.has_global_stores,
             else => false,
         };
