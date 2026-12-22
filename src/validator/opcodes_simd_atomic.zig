@@ -272,6 +272,10 @@ pub fn validateSimdAtomicOpcode(
                     try val.popExpected(type_stack, current_frame, .i32);
                 }
                 try type_stack.append(val.allocator, .i32);
+            } else if (sub_op == 0x51) { // thread.tls_base
+                if (!val.hasMemory()) return error.InvalidMemoryAccess;
+                const tls_mem_type = try val.getMemoryType(0);
+                try type_stack.append(val.allocator, if (tls_mem_type.limits.is_64) .i64 else .i32);
             } else {
                 if (!val.hasMemory()) return error.InvalidMemoryAccess;
                 const raw_align = try dec.readVarUint(u32);

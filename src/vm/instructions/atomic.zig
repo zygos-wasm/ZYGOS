@@ -5,6 +5,7 @@ const types = @import("../../types.zig");
 const errors = @import("../../errors.zig");
 const decoder_mod = @import("../../decoder.zig");
 const vm_module = @import("../../vm.zig");
+const guest_tls = @import("../guest_tls.zig");
 
 const Value = types.Value;
 const WasmError = errors.WasmError;
@@ -47,6 +48,20 @@ pub fn executeAtomic(
 
         const tid = try self.store.thread_manager.spawn(self.allocator, self.store, active_inst, func_idx, arg);
         try self.pushValue(.{ .i32 = tid });
+    } else if (sub_op == 0x51) { // thread.tls_base (custom extension)
+        const active_inst = current_frame.module_instance;
+        const base = self.store.thread_manager.tlsBaseFor(self.thread_id, active_inst) orelse
+            guest_tls.staticBase(self.store, active_inst);
+        if (active_inst.mem_addrs.len > 0) {
+            const mem = self.store.mems.items[active_inst.mem_addrs[0]];
+            if (mem.limits.is_64) {
+                try self.pushValue(.{ .i64 = @intCast(base) });
+            } else {
+                try self.pushValue(.{ .i32 = @intCast(base) });
+            }
+        } else {
+            try self.pushValue(.{ .i32 = 0 });
+        }
     } else {
         // Spec memarg order: align, then the memory index when the 0x40
         // flag is set (multi-memory), then the offset.

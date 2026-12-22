@@ -75,6 +75,10 @@ pub const MemorySharedState = struct {
     rwlock: SpinRwLock = .{},
     waiters: ?*Waiter = null,
     atomic64_stripes: @import("../../sync/atomic64.zig").GuestAtomic64Stripes = .{},
+    /// Bump cursor of the guest TLS arena (item 331c): the offset just
+    /// past the last per-thread TLS block carved from this memory, or 0
+    /// before the first block. Guarded by `mutex`.
+    tls_cursor: u64 = 0,
 };
 
 pub const MemoryInstance = struct {

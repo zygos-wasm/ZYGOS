@@ -44,6 +44,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/bounds_check_fallback_test.zig", .step_name = "bounds-check-fallback-test", .step_desc = "Run software memory fallback bounds-checker regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/endianness_regression_test.zig", .step_name = "endianness-regression-test", .step_desc = "Run linear memory, atomic, and ABI3 little-endian regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/atomic64_emulation_test.zig", .step_name = "atomic64-emulation-test", .step_desc = "Run portable 64-bit atomic wrapper and Wasm i64.atomic/wait64 tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/guest_tls_test.zig", .step_name = "guest-tls-test", .step_desc = "Run guest TLS tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/pgo_counters_switch_test.zig", .step_name = "pgo-counters-test", .step_desc = "Run PGO branch counter switch tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/coverage_registration_test.zig", .step_name = "coverage-registration-test", .step_desc = "Run JIT coverage registration tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/coverage_entry_test.zig", .step_name = "coverage-entry-test", .step_desc = "Run JIT coverage entry instrumentation tests", .install_bin = false, .in_test_step = true },

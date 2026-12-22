@@ -5,6 +5,7 @@ const types = @import("../types.zig");
 const Value = types.Value;
 const WasmError = @import("../errors.zig").WasmError;
 const builtin = @import("builtin");
+const guest_tls = @import("guest_tls.zig");
 
 const CONTEXT = extern struct {
     P1Home: u64 = 0,
@@ -63,6 +64,8 @@ pub const ThreadState = struct {
     is_ready: bool = false,
     interp_ptr: ?*anyopaque = null,
     store_ptr: ?*vm.Store = null,
+    tls_base: u64 = 0,
+    tls_instance: ?*vm.Instance = null,
     in_host_call: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 };
 
@@ -125,6 +128,17 @@ pub const ThreadManager = struct {
         errdefer _ = self.active_count.fetchSub(1, .release);
 
         const tid = self.next_id.fetchAdd(1, .monotonic);
+
+        // Guest TLS (item 331c): allocate the new thread's block before
+        // the thread starts and register the state up front, so the
+        // thread can read its base from its first instruction.
+        const tls_base = try guest_tls.allocateBlock(allocator, store, instance);
+        errdefer if (self.active_threads) |*map| {
+            _ = map.remove(tid);
+        };
+        if (self.active_threads) |*map| {
+            map.put(tid, .{ .os_id = 0, .is_ready = false, .store_ptr = store, .tls_base = tls_base, .tls_instance = instance }) catch return error.OutOfMemory;
+        }
 
         const Args = struct {
             store: *vm.Store,
@@ -256,7 +270,7 @@ pub const ThreadManager = struct {
         if (comptime builtin.os.tag == .windows) {
             const thread_os_id = GetThreadId(thread.getHandle());
             if (self.active_threads) |*map| {
-                map.put(tid, .{ .os_id = thread_os_id, .is_ready = false, .store_ptr = store }) catch {};
+                map.put(tid, .{ .os_id = thread_os_id, .is_ready = false, .store_ptr = store, .tls_base = tls_base, .tls_instance = instance }) catch {};
             }
         } else {
             const raw_id: u32 = @truncate(switch (@typeInfo(std.Thread.Handle)) {
@@ -270,6 +284,8 @@ pub const ThreadManager = struct {
                     .posix_handle = thread.getHandle(),
                     .is_ready = false,
                     .store_ptr = store,
+                    .tls_base = tls_base,
+                    .tls_instance = instance,
                 }) catch {};
             }
         }
@@ -277,6 +293,17 @@ pub const ThreadManager = struct {
         // Detaching allows system resources to be automatically reclaimed by the OS immediately when the thread exits
         thread.detach();
         return tid;
+    }
+
+    /// The TLS block base registered for a live thread, when that thread
+    /// was spawned for the given instance; null otherwise.
+    pub fn tlsBaseFor(self: *ThreadManager, tid: i32, instance: *vm.Instance) ?u64 {
+        self.lock();
+        defer self.unlock();
+        const map = self.active_threads orelse return null;
+        const state = map.get(tid) orelse return null;
+        if (state.tls_instance != instance) return null;
+        return state.tls_base;
     }
 
     pub fn preemptivelyAbortThread(self: *ThreadManager, tid: i32) !void {

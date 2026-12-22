@@ -464,6 +464,8 @@ pub fn skipInstructionArgs(dec: *Decoder, byte: u8, func_type: FuncType) !void {
                 _ = try dec.readByte();
             } else if (sub_op == 0x50) {
                 _ = try dec.readVarUint(u32);
+            } else if (sub_op == 0x51) {
+                // thread.tls_base: no arguments
             } else {
                 try skipMemArg(dec);
             }
