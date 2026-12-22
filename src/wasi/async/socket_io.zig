@@ -28,14 +28,24 @@ pub fn readRawStatus(self: *AsyncSocket, buf: []u8) !ReadStatus {
     if (buf.len == 0) return .{ .data = 0 };
     if (comptime builtin.os.tag == .windows) {
         const chunk_len: i32 = @intCast(@min(buf.len, std.math.maxInt(i32)));
-        const rc = recv(self.fd, buf.ptr, chunk_len, 0);
-        if (rc == 0) return .eof;
-        if (rc < 0) {
-            const err = WSAGetLastError();
-            if (err == 10035) return .would_block;
-            return error.Unsupported;
+        while (true) {
+            const rc = recv(self.fd, buf.ptr, chunk_len, 0);
+            if (rc == 0) return .eof;
+            if (rc < 0) {
+                const err = WSAGetLastError();
+                // WSAEINTR: std.posix.read retries an interrupted call
+                // instead of surfacing it, so the recv is issued again.
+                if (err == 10004) continue;
+                // WSAEWOULDBLOCK, and WSAETIMEDOUT when the receive
+                // timeout armed through SO_RCVTIMEO expires, both mean
+                // the wait produced no data. POSIX reports that
+                // condition as EAGAIN, which std.posix.read maps to
+                // WouldBlock.
+                if (err == 10035 or err == 10060) return .would_block;
+                return os.recvErrorFromWsa(err);
+            }
+            return .{ .data = @intCast(rc) };
         }
-        return .{ .data = @intCast(rc) };
     } else {
         const n = std.posix.read(self.fd, buf) catch |err| {
             if (err == error.WouldBlock) return .would_block;

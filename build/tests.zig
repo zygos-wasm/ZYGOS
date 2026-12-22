@@ -67,6 +67,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/fuzz_runner_test.zig", .step_name = "fuzz-targets-test", .step_desc = "Run project fuzz targets suite", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi_nn_gpu_test.zig", .step_name = "wasi-nn-gpu-test", .step_desc = "Run WASI-NN AI & WASI-WebGPU GPU acceleration tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi03_component_test.zig", .step_name = "wasi03-component-test", .step_desc = "Run WASI 0.3 Component Model & WASI-Cloud unit tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/wasi03_wsa_recv_error_test.zig", .step_name = "wasi03-wsa-recv-error-test", .step_desc = "Run WASI 0.3 Windows recv error mapping tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/polyglot_bindings_test.zig", .step_name = "polyglot-bindings-test", .step_desc = "Run polyglot bindings & cross-language FFI unit tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/observability_dwarf_test.zig", .step_name = "observability-dwarf-test", .step_desc = "Run DWARF 5, Linux perf & eBPF user_events observability unit tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/cow_serverless_test.zig", .step_name = "cow-serverless-test", .step_desc = "Run Copy-on-Write instant serverless micro-cloning unit tests", .install_bin = false, .in_test_step = true },

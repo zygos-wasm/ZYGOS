@@ -52,6 +52,31 @@ pub extern "ws2_32" fn closesocket(s: std.posix.socket_t) callconv(.winapi) i32;
 pub extern "ws2_32" fn ioctlsocket(s: std.posix.socket_t, cmd: i32, argp: *u32) callconv(.winapi) i32;
 pub extern "ws2_32" fn WSAGetLastError() callconv(.winapi) i32;
 
+pub const RecvError = error{
+    ConnectionResetByPeer,
+    SystemResources,
+    SocketUnconnected,
+    Unexpected,
+};
+
+/// Reports a failed Windows recv under the same name std.posix.read
+/// gives the equivalent condition on POSIX: WSAECONNRESET is
+/// ConnectionResetByPeer, WSAENOBUFS is SystemResources and WSAENOTCONN
+/// is SocketUnconnected. Any other code takes the fallback
+/// std.posix.read uses for an errno it does not name. Three codes
+/// never reach this function because the caller resolves them first:
+/// WSAEINTR is retried and WSAEWOULDBLOCK is WouldBlock, both as in
+/// std.posix.read, and WSAETIMEDOUT means the receive timeout the
+/// caller armed expired without data, which POSIX reports as EAGAIN.
+pub fn recvErrorFromWsa(wsa_err: i32) RecvError {
+    return switch (wsa_err) {
+        10054 => error.ConnectionResetByPeer,
+        10055 => error.SystemResources,
+        10057 => error.SocketUnconnected,
+        else => error.Unexpected,
+    };
+}
+
 // ConnectEx / WSAIoctl definitions
 pub const GUID = extern struct {
     Data1: u32,
