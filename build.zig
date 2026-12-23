@@ -443,6 +443,25 @@ pub fn build(b: *std.Build) void {
         const gdb_e2e_host_step = b.step("gdb-e2e-host", "Build the gdb end-to-end test host (zygos-gdb-e2e-host)");
         gdb_e2e_host_step.dependOn(&gdb_e2e_host_install.step);
 
+        // Standalone driver for the ZYGOS x wasmtime differential
+        // harness (fuzz/differential/): loads one module, invokes one
+        // export and prints a single canonical outcome line.
+        // Install-only; fuzz/differential/run_differential.sh runs the
+        // binary from zig-out/bin.
+        const diff_driver_exe = b.addExecutable(.{
+            .name = "zygos_diff_driver",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("fuzz/differential/zygos_diff_driver.zig"),
+                .target = target,
+                .optimize = optimize,
+            }),
+        });
+        diff_driver_exe.root_module.addImport("zygos", zygos_module);
+        diff_driver_exe.root_module.link_libc = true;
+        const diff_driver_install = b.addInstallArtifact(diff_driver_exe, .{});
+        const diff_driver_step = b.step("diff-driver", "Build the standalone wasmtime differential driver (fuzz/differential/)");
+        diff_driver_step.dependOn(&diff_driver_install.step);
+
         // UEFI Bare-Metal Bootloader Executable (BOOTX64.EFI)
         const uefi_target = b.resolveTargetQuery(.{
             .cpu_arch = .x86_64,
