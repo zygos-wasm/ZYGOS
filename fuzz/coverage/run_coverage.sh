@@ -24,23 +24,48 @@
 # Without them a failing step below (e.g. the aggregator, when
 # llvm-symbolizer is missing) would not stop the script, and it would
 # still print the success line and exit 0.
+#
+# Each step is also wrapped so that its failure is reported with the
+# step named: a tool that fails without printing anything, or whose
+# message does not say which stage died, must not leave the run as a
+# silent stop. The exit status alone is not a report.
 set -eu
 
-cd "$(dirname "$0")/../.."
+if ! cd "$(dirname "$0")/../.."; then
+    echo "[coverage] error: cannot change to the repository root" >&2
+    exit 1
+fi
 
 ZIG="${ZIG:-zig}"
 LLVM_SYMBOLIZER="${LLVM_SYMBOLIZER:-llvm-symbolizer}"
 OUTDIR="${OUTDIR:-zig-out/coverage}"
 CORPUS="${CORPUS:-fuzz/corpus}"
 
-mkdir -p "$OUTDIR"
+if ! mkdir -p "$OUTDIR"; then
+    echo "[coverage] error: cannot create output directory $OUTDIR" >&2
+    exit 1
+fi
+
+# The driver that runs must be the one this run's build produces:
+# remove any binary an earlier build left behind, so a build that
+# produces nothing cannot leave this run measuring a stale driver.
+if ! rm -f ./zig-out/bin/zygos_coverage_driver; then
+    echo "[coverage] error: cannot remove the previous coverage driver binary" >&2
+    exit 1
+fi
 
 echo "[coverage] building instrumented target and coverage driver"
-"$ZIG" build zygos-fuzz-target fuzz-coverage-driver \
-    -Duse-fuzz=true -Doptimize=ReleaseSafe
+if ! "$ZIG" build zygos-fuzz-target fuzz-coverage-driver \
+    -Duse-fuzz=true -Doptimize=ReleaseSafe; then
+    echo "[coverage] error: build failed; no coverage was measured" >&2
+    exit 1
+fi
 
 echo "[coverage] running the seed corpus through the instrumented target"
-./zig-out/bin/zygos_coverage_driver "$OUTDIR/coverage.dump" "$CORPUS"
+if ! ./zig-out/bin/zygos_coverage_driver "$OUTDIR/coverage.dump" "$CORPUS"; then
+    echo "[coverage] error: coverage driver failed; no dump was produced" >&2
+    exit 1
+fi
 
 echo "[coverage] symbolizing and aggregating per file"
 if ! python3 fuzz/coverage/aggregate_coverage.py \
