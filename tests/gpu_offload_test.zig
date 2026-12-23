@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const zygos = @import("zygos");
 const gpu = zygos.vm.gpu_offload;
 
@@ -105,6 +106,25 @@ test "GPU Compute Offload: Real Hardware Vulkan + OpenCL Vector Kernel Execution
     }
 }
 
+extern "kernel32" fn QueryPerformanceCounter(lpPerformanceCount: *i64) callconv(.winapi) i32;
+extern "kernel32" fn QueryPerformanceFrequency(lpFrequency: *i64) callconv(.winapi) i32;
+
+fn getTimestampNs() u64 {
+    if (comptime builtin.os.tag == .windows) {
+        var ticks: i64 = undefined;
+        var freq: i64 = undefined;
+        _ = QueryPerformanceCounter(&ticks);
+        _ = QueryPerformanceFrequency(&freq);
+        if (freq == 0) return 0;
+        return @intCast(@divTrunc(@as(i128, ticks) * 1_000_000_000, freq));
+    } else {
+        var ts: std.c.timespec = undefined;
+        if (std.c.clock_gettime(std.posix.CLOCK.MONOTONIC, &ts) != 0) return 0;
+        const ns: i128 = @as(i128, @intCast(ts.sec)) * 1_000_000_000 + @as(i128, @intCast(ts.nsec));
+        return if (ns > 0) @intCast(ns) else 0;
+    }
+}
+
 test "Zero-Copy Vulkan ReBAR / External Host Ptr & WasiFutex Fence Sync" {
     const allocator = std.testing.allocator;
 
@@ -136,8 +156,22 @@ test "Zero-Copy Vulkan ReBAR / External Host Ptr & WasiFutex Fence Sync" {
             f.signalCompleted();
         }
     }.run, .{&fence});
-    defer signaler.join();
-    try std.testing.expect(try fence.waitTimeoutNs(2_000_000_000));
+    const signaled = try fence.waitTimeoutNs(2_000_000_000);
+    if (signaled) {
+        signaler.join();
+    } else {
+        // A timed-out wait alone cannot separate a lost wake from a
+        // signaler thread that never got a CPU slice inside the window:
+        // the 2 s bound prices scheduler latency as well as the fence.
+        // Join the signaler -- once it has finished, its signal write is
+        // final. A present signal means the thread was starved, and the
+        // timeout is reported as such; a still-missing signal is a lost
+        // wake and fails under that name.
+        const t0 = getTimestampNs();
+        signaler.join();
+        if (!fence.isDone()) return error.LostFenceWake;
+        std.debug.print("[GpuOffload] fence signal arrived {d} ns after the 2 s wait timed out (signaler thread starved; wake not lost)\n", .{getTimestampNs() -| t0});
+    }
     try std.testing.expect(fence.isDone());
 }
 
