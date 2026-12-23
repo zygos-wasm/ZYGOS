@@ -751,3 +751,4 @@ pub fn selectInstructionsX64WithRoots(
 pub const selectInstructionsArm64 = @import("arm64.zig").selectInstructionsArm64;
 
 pub const selectInstructionsRiscV64 = @import("riscv64.zig").selectInstructionsRiscV64;
+pub const selectInstructionsLoongArch64 = @import("loongarch64.zig").selectInstructionsLoongArch64;

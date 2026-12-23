@@ -343,3 +343,98 @@ test "LoongArch64 LP64D Register Banks Exclude Reserved/FP & Preserve Callee-Sav
         try std.testing.expectEqual(@as(i64, 42), fn_ptr(19, 23));
     }
 }
+
+test "LoongArch64 Mach Selection: Founding Subset Kinds" {
+    const allocator = std.testing.allocator;
+    // (func (param i32 i32) (result i32) local.get 0 local.get 1 i32.add)
+    const wasm = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x07, 0x01, 0x60, 0x02, 0x7F, 0x7F, 0x01,
+        0x7F, 0x03, 0x02, 0x01, 0x00, 0x0A, 0x09, 0x01,
+        0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6A, 0x0B,
+    };
+    var module = try zygos.parseAndValidate(allocator, &wasm);
+    defer module.deinit();
+    const func_type = module.types[0].def.func;
+    var cfg = try jit_impl.buildCfg(allocator, func_type, module.codes[0], false, &module, false);
+    defer cfg.deinit();
+    var alloc_ls = LinearScanAllocator.init(allocator);
+    defer alloc_ls.deinit();
+    const reg_map = try alloc_ls.allocateForArch(.loongarch64, &cfg);
+    var num_locals: u32 = @intCast(func_type.params.len);
+    for (module.codes[0].locals) |loc| num_locals += loc.count;
+    var mach = try jit_impl.selectInstructionsLoongArch64(allocator, &cfg, reg_map, 0, num_locals, 0);
+    defer mach.deinit();
+
+    try std.testing.expect(mach.items.len >= 6);
+    try std.testing.expect(mach.items[0].kind == .label);
+    try std.testing.expect(mach.items[1].kind == .epoch_check);
+    var load_count: usize = 0;
+    var add_count: usize = 0;
+    for (mach.items) |mi| {
+        try std.testing.expect(mi.kind != .deopt_trap);
+        if (mi.kind == .load_mem) load_count += 1;
+        if (mi.kind == .add_reg) {
+            add_count += 1;
+            try std.testing.expectEqual(@as(u8, 32), mi.op_size);
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 2), load_count);
+    try std.testing.expectEqual(@as(usize, 1), add_count);
+    const last = mach.items[mach.items.len - 1];
+    try std.testing.expect(last.kind == .jmp);
+    try std.testing.expectEqual(@as(u32, 0xFFFFFFFE), last.jump_target);
+}
+
+test "LoongArch64 Mach Selection: Outside the Subset Refused by Name" {
+    const allocator = std.testing.allocator;
+    // (func (param i32 i32) (result i32) local.get 0 local.get 1 i32.mul)
+    const wasm = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x07, 0x01, 0x60, 0x02, 0x7F, 0x7F, 0x01,
+        0x7F, 0x03, 0x02, 0x01, 0x00, 0x0A, 0x09, 0x01,
+        0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6C, 0x0B,
+    };
+    var module = try zygos.parseAndValidate(allocator, &wasm);
+    defer module.deinit();
+    const func_type = module.types[0].def.func;
+    var cfg = try jit_impl.buildCfg(allocator, func_type, module.codes[0], false, &module, false);
+    defer cfg.deinit();
+    var alloc_ls = LinearScanAllocator.init(allocator);
+    defer alloc_ls.deinit();
+    const reg_map = try alloc_ls.allocateForArch(.loongarch64, &cfg);
+    var num_locals: u32 = @intCast(func_type.params.len);
+    for (module.codes[0].locals) |loc| num_locals += loc.count;
+    try std.testing.expectError(
+        error.UnsupportedLoongArchOp,
+        jit_impl.selectInstructionsLoongArch64(allocator, &cfg, reg_map, 0, num_locals, 0),
+    );
+}
+
+test "LoongArch64 Mach Selection: Spilled Allocation Refused by Name" {
+    const allocator = std.testing.allocator;
+    // (func (param i32 i32) (result i32) local.get 0 local.get 1 i32.add)
+    const wasm = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x07, 0x01, 0x60, 0x02, 0x7F, 0x7F, 0x01,
+        0x7F, 0x03, 0x02, 0x01, 0x00, 0x0A, 0x09, 0x01,
+        0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6A, 0x0B,
+    };
+    var module = try zygos.parseAndValidate(allocator, &wasm);
+    defer module.deinit();
+    const func_type = module.types[0].def.func;
+    var cfg = try jit_impl.buildCfg(allocator, func_type, module.codes[0], false, &module, false);
+    defer cfg.deinit();
+    var alloc_ls = LinearScanAllocator.init(allocator);
+    defer alloc_ls.deinit();
+    const reg_map = try alloc_ls.allocateForArch(.loongarch64, &cfg);
+    var num_locals: u32 = @intCast(func_type.params.len);
+    for (module.codes[0].locals) |loc| num_locals += loc.count;
+    const forged = try allocator.dupe(u8, reg_map);
+    defer allocator.free(forged);
+    forged[0] = 0x80;
+    try std.testing.expectError(
+        error.UnsupportedLoongArchSpill,
+        jit_impl.selectInstructionsLoongArch64(allocator, &cfg, forged, 0, num_locals, 0),
+    );
+}

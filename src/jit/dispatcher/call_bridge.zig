@@ -27,9 +27,11 @@ const X64Reg = disp.X64Reg;
 const selectInstructionsX64 = disp.selectInstructionsX64;
 const selectInstructionsArm64 = disp.selectInstructionsArm64;
 const selectInstructionsRiscV64 = disp.selectInstructionsRiscV64;
+const selectInstructionsLoongArch64 = disp.selectInstructionsLoongArch64;
 const X64Encoder = disp.X64Encoder;
 const Arm64Encoder = disp.Arm64Encoder;
 const RiscV64Encoder = disp.RiscV64Encoder;
+const LoongArch64MachEncoder = disp.LoongArch64MachEncoder;
 const emitPrologueX64 = disp.emitPrologueX64;
 const emitEpilogueX64 = disp.emitEpilogueX64;
 const emitPrologueArm64 = disp.emitPrologueArm64;
@@ -38,6 +40,9 @@ const emitEpilogueArm64 = disp.emitEpilogueArm64;
 const emitPrologueRiscV64WithSpills = disp.emitPrologueRiscV64WithSpills;
 const emitRiscV64ParamSave = disp.emitRiscV64ParamSave;
 const emitEpilogueRiscV64 = disp.emitEpilogueRiscV64;
+const emitPrologueLoongArch64WithSpills = disp.emitPrologueLoongArch64WithSpills;
+const emitLoongArch64ParamSave = disp.emitLoongArch64ParamSave;
+const emitEpilogueLoongArch64 = disp.emitEpilogueLoongArch64;
 const DeoptKey = disp.DeoptKey;
 const DeoptMetadata = disp.DeoptMetadata;
 const freeDeoptMetadata = disp.freeDeoptMetadata;
@@ -61,6 +66,7 @@ fn selectMachForArch(
         .x86_64 => select_ctrl.selectInstructionsX64WithRoots(allocator, cfg, reg_map, imported_funcs, num_locals, ic_index_offset, func_idx, site_roots),
         .aarch64 => selectInstructionsArm64(allocator, cfg, reg_map, imported_funcs, num_locals, ic_index_offset),
         .riscv64 => selectInstructionsRiscV64(allocator, cfg, reg_map, imported_funcs, num_locals, ic_index_offset),
+        .loongarch64 => selectInstructionsLoongArch64(allocator, cfg, reg_map, imported_funcs, num_locals, ic_index_offset),
         else => error.UnsupportedArchitecture,
     };
 }
@@ -579,10 +585,10 @@ pub fn compileFunctionJitFull(
             .gc_statepoints = gc_sites,
             .gc_root_locations = gc_root_locations,
         };
-    } else if (comptime builtin.cpu.arch == .aarch64 or builtin.cpu.arch == .riscv64) {
-        const EncoderT = if (comptime builtin.cpu.arch == .aarch64) Arm64Encoder else RiscV64Encoder;
-        const emitParamSaveFn = if (comptime builtin.cpu.arch == .aarch64) emitArm64ParamSave else emitRiscV64ParamSave;
-        const emitEpilogueFn = if (comptime builtin.cpu.arch == .aarch64) emitEpilogueArm64 else emitEpilogueRiscV64;
+    } else if (comptime builtin.cpu.arch == .aarch64 or builtin.cpu.arch == .riscv64 or builtin.cpu.arch == .loongarch64) {
+        const EncoderT = if (comptime builtin.cpu.arch == .aarch64) Arm64Encoder else if (comptime builtin.cpu.arch == .riscv64) RiscV64Encoder else LoongArch64MachEncoder;
+        const emitParamSaveFn = if (comptime builtin.cpu.arch == .aarch64) emitArm64ParamSave else if (comptime builtin.cpu.arch == .riscv64) emitRiscV64ParamSave else emitLoongArch64ParamSave;
+        const emitEpilogueFn = if (comptime builtin.cpu.arch == .aarch64) emitEpilogueArm64 else if (comptime builtin.cpu.arch == .riscv64) emitEpilogueRiscV64 else emitEpilogueLoongArch64;
 
         // Every tier registers the function's heap-typed locals, as
         // on x86_64: locals are memory-resident in all tiers and the
@@ -606,8 +612,10 @@ pub fn compileFunctionJitFull(
         if (comptime builtin.cpu.arch == .aarch64) {
             encoder.num_params = @intCast(func_type.params.len);
             try emitPrologueArm64(&encoder, num_locals);
-        } else {
+        } else if (comptime builtin.cpu.arch == .riscv64) {
             try emitPrologueRiscV64WithSpills(&encoder, num_locals, encode_spill_slots);
+        } else {
+            try emitPrologueLoongArch64WithSpills(&encoder, num_locals, encode_spill_slots);
         }
         try emitParamSaveFn(&encoder, num_locals, @intCast(func_type.params.len));
 

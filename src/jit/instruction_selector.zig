@@ -18,6 +18,7 @@ pub const resolveRegGeneric = scalar.resolveRegGeneric;
 pub const selectInstructionsX64 = control.selectInstructionsX64;
 pub const selectInstructionsArm64 = control.selectInstructionsArm64;
 pub const selectInstructionsRiscV64 = control.selectInstructionsRiscV64;
+pub const selectInstructionsLoongArch64 = control.selectInstructionsLoongArch64;
 pub const isPurePrimitiveImport = control.isPurePrimitiveImport;
 
 pub const promoteRelaxedSimdToNative = simd.promoteRelaxedSimdToNative;

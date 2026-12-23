@@ -516,6 +516,11 @@ pub const emitPrologueRiscV64WithSpills = unwind_riscv64.emitPrologueRiscV64With
 pub const emitRiscV64ParamSave = unwind_riscv64.emitRiscV64ParamSave;
 pub const emitFramePopOnlyRiscV64 = unwind_riscv64.emitFramePopOnlyRiscV64;
 pub const emitEpilogueRiscV64 = unwind_riscv64.emitEpilogueRiscV64;
+const unwind_loongarch64 = @import("unwind_loongarch64.zig");
+pub const emitPrologueLoongArch64 = unwind_loongarch64.emitPrologueLoongArch64;
+pub const emitPrologueLoongArch64WithSpills = unwind_loongarch64.emitPrologueLoongArch64WithSpills;
+pub const emitLoongArch64ParamSave = unwind_loongarch64.emitLoongArch64ParamSave;
+pub const emitEpilogueLoongArch64 = unwind_loongarch64.emitEpilogueLoongArch64;
 
 // Dynamic Unwind Info Registration (SEH/DWARF)
 

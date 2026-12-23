@@ -29,6 +29,7 @@ pub const MachInstrKind = instruction_selector.MachInstrKind;
 pub const selectInstructionsX64 = instruction_selector.selectInstructionsX64;
 pub const selectInstructionsArm64 = instruction_selector.selectInstructionsArm64;
 pub const selectInstructionsRiscV64 = instruction_selector.selectInstructionsRiscV64;
+pub const selectInstructionsLoongArch64 = instruction_selector.selectInstructionsLoongArch64;
 
 pub const codegen_x64 = @import("jit/codegen_x86_64.zig");
 pub const codegen_arm64 = @import("jit/codegen_arm64.zig");
@@ -39,6 +40,7 @@ pub const unwind = @import("jit/unwind.zig");
 pub const X64Encoder = codegen_x64.X64Encoder;
 pub const Arm64Encoder = codegen_arm64.Arm64Encoder;
 pub const RiscV64Encoder = codegen_arm64.RiscV64Encoder;
+pub const LoongArch64MachEncoder = @import("jit/loongarch64/encoder.zig").LoongArch64MachEncoder;
 pub const LinearScanAllocator = reg_alloc_module.LinearScanAllocator;
 pub const GraphColoringAllocator = @import("jit/ssa/allocator.zig").GraphColoringAllocator;
 pub const jit_tsan_check_access = @import("jit/runtime_helpers.zig").jit_tsan_check_access;
@@ -56,6 +58,10 @@ pub const emitPrologueRiscV64 = unwind.emitPrologueRiscV64;
 pub const emitPrologueRiscV64WithSpills = unwind.emitPrologueRiscV64WithSpills;
 pub const emitRiscV64ParamSave = unwind.emitRiscV64ParamSave;
 pub const emitEpilogueRiscV64 = unwind.emitEpilogueRiscV64;
+pub const emitPrologueLoongArch64 = unwind.emitPrologueLoongArch64;
+pub const emitPrologueLoongArch64WithSpills = unwind.emitPrologueLoongArch64WithSpills;
+pub const emitLoongArch64ParamSave = unwind.emitLoongArch64ParamSave;
+pub const emitEpilogueLoongArch64 = unwind.emitEpilogueLoongArch64;
 pub const UnwindRegistration = unwind.UnwindRegistration;
 
 pub const glue_memory = @import("jit/glue/memory.zig");
