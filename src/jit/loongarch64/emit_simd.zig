@@ -105,7 +105,7 @@ fn deliverPtr(e: *LoongArch64MachEncoder, rd: u8) !void {
 /// vectors, apply the LSX operation, claim a pool slot, store
 /// the result vector into it and deliver its pointer. The op17
 /// values are the three-vector LSX opcode fields (bits [31:15])
-/// of the standalone encoder's table in codegen_loongarch64.zig.
+/// of the LoongArch64Encoder table in codegen_loongarch64.zig.
 fn emitVectorBinop(e: *LoongArch64MachEncoder, instr: MachInstr, op17: u17) !void {
     const a = try stagePtr(e, instr.rn, LA_T0);
     const b = try stagePtr(e, instr.rm, LA_T1);

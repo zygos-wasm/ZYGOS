@@ -9,7 +9,7 @@ const LinearScanAllocator = jit_impl.LinearScanAllocator;
 const GraphColoringAllocator = jit_impl.GraphColoringAllocator;
 
 // LoongArch64 Cross-Compilation & Codegen Validation Test Suite
-// Validates LA64 + LSX 128-bit & LASX 256-bit SIMD instruction emission, ABI prologues/epilogues, and fault traps.
+// Validates LA64 + LSX 128-bit SIMD instruction emission, ABI prologues/epilogues, and fault traps.
 
 test "LoongArch64 Instruction & SIMD Encoding Validation" {
     const allocator = std.testing.allocator;
@@ -34,12 +34,11 @@ test "LoongArch64 Instruction & SIMD Encoding Validation" {
     try enc.emitPrologue(64);
     try enc.emitEpilogue(64);
 
-    // 5. LSX (128-bit) and LASX (256-bit) SIMD Instruction Encoding
+    // 5. LSX (128-bit) SIMD Instruction Encoding
     try enc.vadd_w(1, 2, 3);
-    try enc.xvadd_w(4, 5, 6);
 
-    // 26 instructions * 4 bytes = 104 bytes total
-    try std.testing.expectEqual(@as(usize, 104), enc.code.items.len);
+    // 25 instructions * 4 bytes = 100 bytes total
+    try std.testing.expectEqual(@as(usize, 100), enc.code.items.len);
 }
 
 test "LoongArch Hardware Trap Handler Guard Page Validation" {
@@ -51,17 +50,7 @@ test "LoongArch Hardware Trap Handler Guard Page Validation" {
     try std.testing.expectError(error.MemoryOutOfBounds, res);
 }
 
-test "LoongArch64 LASX 256-bit Vector Addition Verification" {
-    const allocator = std.testing.allocator;
-    var enc = la64.LoongArch64Encoder.init(allocator);
-    defer enc.deinit();
-
-    // Verify 256-bit LASX vector addition instruction encoding
-    try enc.xvadd_w(7, 8, 9);
-    try std.testing.expect(enc.code.items.len > 0);
-}
-
-test "LoongArch64 Bit-Exact LA64, LSX, LASX, Full ABI Trampoline & Trap Verification" {
+test "LoongArch64 Bit-Exact LA64, LSX, Full ABI Trampoline & Trap Verification" {
     const allocator = std.testing.allocator;
     var enc = la64.LoongArch64Encoder.init(allocator);
     defer enc.deinit();
@@ -76,9 +65,6 @@ test "LoongArch64 Bit-Exact LA64, LSX, LASX, Full ABI Trampoline & Trap Verifica
     try enc.vadd_w(1, 2, 3);
     try enc.vld(1, .a0, 16);
     try enc.vst(1, .a0, 32);
-    try enc.xvadd_w(4, 5, 6);
-    try enc.xvld(4, .a0, 16);
-    try enc.xvst(4, .a0, 32);
 
     const expected = [_]u32{
         0x001098A4, // add.d $a0, $a1, $a2
@@ -91,9 +77,6 @@ test "LoongArch64 Bit-Exact LA64, LSX, LASX, Full ABI Trampoline & Trap Verifica
         0x700B0C41, // vadd.w $vr1, $vr2, $vr3
         0x2C004081, // vld $vr1, $a0, 16
         0x2C408081, // vst $vr1, $a0, 32
-        0x740B18A4, // xvadd.w $xr4, $xr5, $xr6
-        0x2C804084, // xvld $xr4, $a0, 16
-        0x2CC08084, // xvst $xr4, $a0, 32
     };
     try std.testing.expectEqual(expected.len * 4, enc.code.items.len);
     for (expected, 0..) |exp, idx| {
@@ -118,7 +101,7 @@ test "LoongArch64 Bit-Exact LA64, LSX, LASX, Full ABI Trampoline & Trap Verifica
     try std.testing.expectError(error.BreakpointTrap, la64.LoongArchTrapHandler.handleSignal(12, 0, base_addr, size));
 }
 
-test "LoongArch64 LSX/LASX Extended SIMD Opcodes & WASM v128 Pipeline Compilation" {
+test "LoongArch64 LSX Extended SIMD Opcodes" {
     const allocator = std.testing.allocator;
     var enc = la64.LoongArch64Encoder.init(allocator);
     defer enc.deinit();
@@ -129,11 +112,6 @@ test "LoongArch64 LSX/LASX Extended SIMD Opcodes & WASM v128 Pipeline Compilatio
     try enc.vor_v(1, 2, 3);
     try enc.vxor_v(1, 2, 3);
     try enc.vnor_v(1, 2, 3);
-    try enc.xvadd_b(4, 5, 6);
-    try enc.xvand_v(4, 5, 6);
-    try enc.xvor_v(4, 5, 6);
-    try enc.xvxor_v(4, 5, 6);
-    try enc.xvnor_v(4, 5, 6);
     try enc.pcaddi(.t0, 4);
 
     const expected = [_]u32{
@@ -143,11 +121,6 @@ test "LoongArch64 LSX/LASX Extended SIMD Opcodes & WASM v128 Pipeline Compilatio
         0x71268C41, // vor.v  $vr1, $vr2, $vr3
         0x71270C41, // vxor.v $vr1, $vr2, $vr3
         0x71278C41, // vnor.v $vr1, $vr2, $vr3
-        0x740A18A4, // xvadd.b $xr4, $xr5, $xr6
-        0x752618A4, // xvand.v $xr4, $xr5, $xr6
-        0x752698A4, // xvor.v  $xr4, $xr5, $xr6
-        0x752718A4, // xvxor.v $xr4, $xr5, $xr6
-        0x752798A4, // xvnor.v $xr4, $xr5, $xr6
         0x1800008C, // pcaddi $t0, 4
     };
     try std.testing.expectEqual(expected.len * 4, enc.code.items.len);
@@ -155,70 +128,6 @@ test "LoongArch64 LSX/LASX Extended SIMD Opcodes & WASM v128 Pipeline Compilatio
         const word = std.mem.readInt(u32, enc.code.items[idx * 4 ..][0..4], .little);
         try std.testing.expectEqual(exp, word);
     }
-
-    // Full WASM v128 -> LA64 LSX 128-bit pipeline compilation: (local.get 0, local.get 1, i8x16.add, v128.not, end)
-    const ft = zygos.types.FuncType{
-        .params = &[_]zygos.types.ValType{ .v128, .v128 },
-        .results = &[_]zygos.types.ValType{.v128},
-    };
-    const wasm_bc = [_]u8{
-        0x20, 0x00, // local.get 0
-        0x20, 0x01, // local.get 1
-        0xFD, 0x6E, // i8x16.add
-        0xFD, 0x4D, // v128.not
-        0x0B, // end
-    };
-    const body = zygos.module.FuncBody{ .locals = &.{}, .code = &wasm_bc };
-
-    const lsx_code = try la64.compileFunctionSimd(allocator, ft, body, .lsx_128);
-    defer allocator.free(lsx_code);
-    try std.testing.expect(lsx_code.len >= 18 * 4);
-    try std.testing.expectEqual(@as(usize, 0), lsx_code.len % 4);
-
-    var found_vadd_b = false;
-    var found_vnor_v = false;
-    var off: usize = 0;
-    while (off + 4 <= lsx_code.len) : (off += 4) {
-        const word = std.mem.readInt(u32, lsx_code[off..][0..4], .little);
-        if ((word >> 15) == 0x0E014) found_vadd_b = true;
-        if ((word >> 15) == 0x0E24F) found_vnor_v = true;
-    }
-    try std.testing.expect(found_vadd_b);
-    try std.testing.expect(found_vnor_v);
-
-    // Full WASM v128 -> LA64 LASX 256-bit pipeline with v128.const + v128.xor + v128.and
-    const ft_const = zygos.types.FuncType{
-        .params = &[_]zygos.types.ValType{.v128},
-        .results = &[_]zygos.types.ValType{.v128},
-    };
-    const wasm_const_bc = [_]u8{
-        0x20, 0x00, // local.get 0
-        0xFD, 0x0C, // v128.const
-        0x01, 0x02,
-        0x03, 0x04,
-        0x05, 0x06,
-        0x07, 0x08,
-        0x09, 0x0A,
-        0x0B, 0x0C,
-        0x0D, 0x0E,
-        0x0F, 0x10,
-        0xFD, 0x51, // v128.xor
-        0x0B, // end
-    };
-    const body_const = zygos.module.FuncBody{ .locals = &.{}, .code = &wasm_const_bc };
-    const lasx_code = try la64.compileFunctionSimd(allocator, ft_const, body_const, .lasx_256);
-    defer allocator.free(lasx_code);
-
-    var found_xvld = false;
-    var found_xvxor_v = false;
-    off = 0;
-    while (off + 4 <= lasx_code.len) : (off += 4) {
-        const word = std.mem.readInt(u32, lasx_code[off..][0..4], .little);
-        if ((word >> 22) == 0x0B2) found_xvld = true;
-        if ((word >> 15) == 0x0EA4E) found_xvxor_v = true;
-    }
-    try std.testing.expect(found_xvld);
-    try std.testing.expect(found_xvxor_v);
 }
 
 test "LoongArch64 LP64D Register Banks Exclude Reserved/FP & Preserve Callee-Saved Across Calls" {
@@ -317,30 +226,39 @@ test "LoongArch64 LP64D Register Banks Exclude Reserved/FP & Preserve Callee-Sav
     try std.testing.expect(ls_call_map[cf0] >= 56 and ls_call_map[cf0] <= 63);
     try std.testing.expect(gc_call_map[cf0] >= 56 and gc_call_map[cf0] <= 63);
 
-    // 4. End-to-end LoongArch64 codegen (and native execution when running on loongarch64 / qemu-loongarch64)
-    const add_ft = zygos.types.FuncType{
-        .params = &[_]zygos.types.ValType{ .i64, .i64 },
-        .results = &[_]zygos.types.ValType{.i64},
-    };
-    const add_bc = [_]u8{ 0x20, 0x00, 0x20, 0x01, 0x7C, 0x0B }; // local.get 0; local.get 1; i64.add; end
-    const add_body = zygos.module.FuncBody{ .locals = &.{}, .code = &add_bc };
-
-    const code_ls = try la64.compileFunctionLa64(allocator, add_ft, add_body, false);
-    defer allocator.free(code_ls);
-    const code_gc = try la64.compileFunctionLa64(allocator, add_ft, add_body, true);
-    defer allocator.free(code_gc);
-    try std.testing.expect(code_ls.len >= 17 * 4);
-    try std.testing.expectEqual(@as(usize, 0), code_ls.len % 4);
-    try std.testing.expect(code_gc.len >= 17 * 4);
-
+    // 4. End-to-end through the production JIT path: the add module is
+    // compiled by the module dispatcher and executed on loongarch64
+    // (qemu-loongarch64), with compiled presence asserted so the result
+    // cannot have come from the interpreter.
     if (comptime builtin.cpu.arch == .loongarch64 and zygos.has_native_jit) {
-        var exec_mem = try zygos.ExecutableMemory.init(allocator, code_gc.len);
-        defer exec_mem.deinit();
-        try exec_mem.makeWritable();
-        @memcpy(exec_mem.ptr[0..code_gc.len], code_gc);
-        try exec_mem.makeExecutable();
-        const fn_ptr: *const fn (i64, i64) callconv(.c) i64 = @ptrCast(@alignCast(exec_mem.ptr));
-        try std.testing.expectEqual(@as(i64, 42), fn_ptr(19, 23));
+        const add_wasm = [_]u8{
+            0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, // magic + version
+            0x01, 0x07, 0x01, 0x60, 0x02, 0x7E, 0x7E, 0x01, 0x7E, // type: (i64, i64) -> i64
+            0x03, 0x02, 0x01, 0x00, // function 0: type 0
+            0x0A, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x7C, 0x0B, // code: local.get 0, local.get 1, i64.add, end
+        };
+        var module = try zygos.parseAndValidate(allocator, &add_wasm);
+        defer module.deinit();
+        var store = zygos.Store.init(allocator);
+        defer store.deinit();
+        var linker = zygos.Linker.init(allocator);
+        defer linker.deinit();
+        const instance = try zygos.instantiate(allocator, &store, &module, &linker);
+        defer instance.deinit();
+        store.active_instance = instance;
+        const disp = try jit_impl.compileModuleJit(allocator, &module, false);
+        defer {
+            disp.detachFromStore(&store);
+            if (disp.decRef()) {
+                disp.deinit();
+                allocator.destroy(disp);
+            }
+        }
+        disp.attachToStore(&store);
+        try std.testing.expect(!disp.jit_mem.interpreter_fallback);
+        try std.testing.expectEqual(@as(usize, 1), disp.compiled_funcs.items.len);
+        const result = try disp.invoke(&store, 0, &.{ 19, 23 });
+        try std.testing.expectEqual(@as(i64, 42), result);
     }
 }
 

@@ -140,7 +140,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/gc_fase33_regression_test.zig", .step_name = "gc-arch-test", .step_desc = "Run GC Phase 3.3 cross-architecture statepoint regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/call_ref_pic_arch_test.zig", .step_name = "call-ref-pic-arch-test", .step_desc = "Run call_ref PIC cross-architecture tests (346a/346c port)", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/spill_sysv_test.zig", .step_name = "spill-sysv-test", .step_desc = "Run x86_64 baseline spill tests (bisection, C-PARAM, three occurrences, GC stress)", .install_bin = false, .in_test_step = true },
-    .{ .file = "tests/loongarch64_test.zig", .step_name = "loongarch64-test", .step_desc = "Run LoongArch64 LA64 + LSX/LASX SIMD tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/loongarch64_test.zig", .step_name = "loongarch64-test", .step_desc = "Run LoongArch64 LA64 + LSX SIMD tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/gpu_offload_test.zig", .step_name = "gpu-offload-test", .step_desc = "Run GPU Offloading & SPIR-V Shader Generator tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/gpu_stress_test.zig", .step_name = "gpu-stress-test", .step_desc = "Run Heavy Hardware GPU Stress Torture Test on physical GPU", .install_bin = false, .in_test_step = false },
     .{ .file = "tests/gpu_burn_test.zig", .step_name = "gpu-burn-test", .step_desc = "Run 90s sustained GPU burn on physical Vulkan device", .install_bin = false, .in_test_step = false },
