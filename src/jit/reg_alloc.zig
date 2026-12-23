@@ -130,10 +130,12 @@ pub const LinearScanAllocator = struct {
         40, 41, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
     };
 
-    /// Allocatable GPRs for LoongArch64 LP64D leaf functions: $a0-$a7 (r4..r11) and $t0-$t8 (r12..r20).
-    /// Excludes $zero (r0), $ra (r1), $tp (r2), $sp (r3), r21, and $fp (r22).
+    /// Allocatable GPRs for LoongArch64 LP64D leaf functions: $a0-$a7 (r4..r11) and $t0-$t7 (r12..r19).
+    /// Excludes $zero (r0), $ra (r1), $tp (r2), $sp (r3), $t8 (r20, the
+    /// encoder's second scratch), r21 (the encoder's first scratch),
+    /// and $fp (r22).
     pub const la64_allocatable = [_]u8{
-        4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+        4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
     };
 
     /// Callee-saved GPRs for LoongArch64 LP64D functions containing calls: $s0-$s8 (r23..r31), excluding $fp (r22).
@@ -147,9 +149,10 @@ pub const LinearScanAllocator = struct {
         44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
     };
 
-    /// Callee-saved FPRs for LoongArch64 LP64D functions containing calls: $fs0-$fs7 ($f24-$f31).
+    /// Callee-saved FPRs for LoongArch64 LP64D functions containing calls: $fs0-$fs5 ($f24-$f29).
+    /// $f30/$f31 are the encoder's FP scratch registers and are never allocated.
     pub const la64_fp_callee_saved = [_]u8{
-        56, 57, 58, 59, 60, 61, 62, 63,
+        56, 57, 58, 59, 60, 61,
     };
 
     pub fn cfgContainsCall(cfg: *const ControlFlowGraph) bool {

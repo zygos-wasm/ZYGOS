@@ -253,6 +253,10 @@ pub const MachInstrKind = enum {
     f_neg_gp,
     f_sqrt_gp,
     fcmp_gp,
+    f_min_gp,
+    f_max_gp,
+    f_round_gp,
+    f_copysign_gp,
     msub_reg,
     conv_op,
 

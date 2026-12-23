@@ -14,28 +14,25 @@ pub const LA_SP: u8 = 3;
 pub const LA_A0: u8 = 4;
 pub const LA_A1: u8 = 5;
 pub const LA_FP: u8 = 22;
-/// Encoder- and selector-private scratch register. The LoongArch
-/// allocator bank covers every caller-saved register (r4-r20), so no
-/// bank register is safe to clobber the way the riscv64 encoder
-/// clobbers t5/t6. r21 is reserved by the LP64D ABI, is never
-/// allocated, is not part of the frame convention, and no compiled
-/// sequence lets a value live in it across two instructions, which
-/// makes it the one sound scratch register for this backend.
+/// Encoder- and selector-private scratch registers. r21 is
+/// reserved by the LP64D ABI and never allocated. r20 is left
+/// out of the allocator bank in reg_alloc.zig for this backend,
+/// which makes it the second scratch; no compiled sequence lets
+/// a value live in either register across two instructions.
+/// FP temporaries are f30/f31, likewise left out of both FP
+/// banks (see reg_alloc.zig).
 pub const LA_SCRATCH: u8 = 21;
-/// Second scratch, used only where LA_SCRATCH itself carries the
-/// value being stored. r20 is inside the allocator bank, so callers
-/// may pass it only at points where no virtual register is live yet
-/// (frame setup) or where the stored value is known to sit in
-/// LA_SCRATCH; the encode cases below pick between the two by the
-/// value register, never by assumption.
 pub const LA_SCRATCH2: u8 = 20;
+pub const LA_FT0: u8 = 30;
+pub const LA_FT1: u8 = 31;
 
 /// Native LoongArch 64-bit (LA64, LP64D) Mach encoder: the third
 /// backend on the shared Mach pipeline, next to the aarch64 and
-/// riscv64 encoders. It encodes the founding subset selected by
-/// selector/loongarch64.zig and refuses every other Mach kind by
-/// name; widening the kind set is the job of the follow-up units
-/// that widen the selector.
+/// riscv64 encoders. The encode entry point dispatches each Mach
+/// kind to the emit module that owns it (emit_core for the
+/// scalar core, emit_fp for floating point and conversions,
+/// emit_ops for memory, emit_calls for calls and helpers) and
+/// refuses every remaining kind by name.
 pub const LoongArch64MachEncoder = struct {
     allocator: std.mem.Allocator,
     code: ArrayList(u8),
@@ -47,16 +44,24 @@ pub const LoongArch64MachEncoder = struct {
     cfg: ?*const ControlFlowGraph = null,
     func_idx: u32 = 0,
     /// JIT block coverage generator (359a). Set only for baseline
-    /// compiles with coverage on. The coverage entry sequence is
-    /// not emitted by this backend yet, so a compile that asks for
-    /// it is refused by name at the first label instead of silently
-    /// producing code that never counts.
+    /// compiles with coverage on; the .label case emits the
+    /// coverage entry increment through emitCoverageBlockEntry.
     coverage_generator: ?*coverage.JitCodeCoverageGenerator = null,
     gc_statepoints: ArrayList(gc_sp.GcStatepointSite),
     gc_root_count: u32 = 0,
     /// Frame-pointer offset of the *JitContext slot, recorded by
     /// the prologue, mirroring the other backends.
     ctx_stack_offset: i32 = 0,
+    /// The comparison recorded by the most recent cmp_reg /
+    /// cmp_imm, consumed by the setcc kinds, jcc and csel. A
+    /// cmp_imm with a non-zero immediate is recorded in the
+    /// normalized form the consumers expand inline.
+    cmp_rn: u8 = 0,
+    cmp_rm: u8 = 0,
+    cmp_imm_val: i64 = 0,
+    cmp_is_imm: bool = false,
+    cmp_size: u8 = 64,
+    cmp_valid: bool = false,
 
     pub const JumpPatch = struct {
         patch_pos: usize,
@@ -90,7 +95,7 @@ pub const LoongArch64MachEncoder = struct {
         try self.code.appendSlice(&buf);
     }
 
-    fn emit3R(self: *LoongArch64MachEncoder, op: u17, rd: u8, rj: u8, rk: u8) !void {
+    pub fn emit3R(self: *LoongArch64MachEncoder, op: u17, rd: u8, rj: u8, rk: u8) !void {
         const word: u32 = @as(u32, rd) |
             (@as(u32, rj) << 5) |
             (@as(u32, rk) << 10) |
@@ -98,12 +103,22 @@ pub const LoongArch64MachEncoder = struct {
         try self.emitWord(word);
     }
 
-    fn emit2RI12(self: *LoongArch64MachEncoder, op: u10, rd: u8, rj: u8, imm12: i32) !void {
+    pub fn emit2RI12(self: *LoongArch64MachEncoder, op: u10, rd: u8, rj: u8, imm12: i32) !void {
         const uimm: u32 = @bitCast(imm12);
         const word: u32 = @as(u32, rd) |
             (@as(u32, rj) << 5) |
             ((uimm & 0xFFF) << 10) |
             (@as(u32, op) << 22);
+        try self.emitWord(word);
+    }
+
+    /// Two-register format (op22 | rj | rd): the unary operations,
+    /// register moves between the GP and FP banks, float
+    /// conversions and the FCSR moves.
+    pub fn emit2R(self: *LoongArch64MachEncoder, op22: u32, rd: u8, rj: u8) !void {
+        const word: u32 = @as(u32, rd) |
+            (@as(u32, rj) << 5) |
+            (op22 << 10);
         try self.emitWord(word);
     }
 
@@ -114,7 +129,7 @@ pub const LoongArch64MachEncoder = struct {
         try self.emitWord(word);
     }
 
-    fn emitBranch16(self: *LoongArch64MachEncoder, op: u6, rj: u8, rd: u8, byte_offset: i32) !void {
+    pub fn emitBranch16(self: *LoongArch64MachEncoder, op: u6, rj: u8, rd: u8, byte_offset: i32) !void {
         if (@rem(byte_offset, 4) != 0) return error.UnalignedLoongArchBranch;
         const word_off: i32 = @divExact(byte_offset, 4);
         if (word_off < -32768 or word_off > 32767) return error.LoongArchBranchOutOfRange;
@@ -124,6 +139,35 @@ pub const LoongArch64MachEncoder = struct {
             ((uimm & 0xFFFF) << 10) |
             (@as(u32, op) << 26);
         try self.emitWord(word);
+    }
+
+    /// ll/sc pair: the offset is a signed word offset in the
+    /// instruction (byte offset divided by 4, 14 bits).
+    pub fn emitLlD(self: *LoongArch64MachEncoder, rd: u8, rj: u8, offset: i32) !void {
+        try self.emitLlSc(0x22, rd, rj, offset);
+    }
+
+    pub fn emitScD(self: *LoongArch64MachEncoder, rd: u8, rj: u8, offset: i32) !void {
+        try self.emitLlSc(0x23, rd, rj, offset);
+    }
+
+    pub fn emitLlW(self: *LoongArch64MachEncoder, rd: u8, rj: u8, offset: i32) !void {
+        try self.emitLlSc(0x20, rd, rj, offset);
+    }
+
+    pub fn emitScW(self: *LoongArch64MachEncoder, rd: u8, rj: u8, offset: i32) !void {
+        try self.emitLlSc(0x21, rd, rj, offset);
+    }
+
+    fn emitLlSc(self: *LoongArch64MachEncoder, op: u8, rd: u8, rj: u8, offset: i32) !void {
+        if (@rem(offset, 4) != 0) return error.UnalignedLoongArchLlSc;
+        const word_off: i32 = @divExact(offset, 4);
+        if (word_off < -8192 or word_off > 8191) return error.LoongArchLlScOutOfRange;
+        const uimm: u32 = @bitCast(word_off);
+        try self.emitWord((@as(u32, op) << 24) |
+            ((uimm & 0x3FFF) << 10) |
+            (@as(u32, rj) << 5) |
+            @as(u32, rd));
     }
 
     pub fn emitAddD(self: *LoongArch64MachEncoder, rd: u8, rj: u8, rk: u8) !void {
@@ -220,8 +264,88 @@ pub const LoongArch64MachEncoder = struct {
         std.mem.writeInt(u32, self.code.items[pos..][0..4], word, .little);
     }
 
+    /// Rewrites the imm26 field of a `b`/`bl` word already emitted
+    /// at byte position `pos` with the given byte offset,
+    /// preserving the opcode bits.
+    pub fn patchBAt(self: *LoongArch64MachEncoder, pos: usize, byte_offset: i64) !void {
+        if (@rem(byte_offset, 4) != 0) return error.UnalignedLoongArchBranch;
+        const word_off: i64 = @divExact(byte_offset, 4);
+        if (word_off < -(1 << 25) or word_off >= (1 << 25)) return error.LoongArchBranchOutOfRange;
+        const uimm: u64 = @bitCast(word_off);
+        var word = std.mem.readInt(u32, self.code.items[pos..][0..4], .little);
+        word = (word & 0xFC000000) |
+            ((@as(u32, @truncate(uimm)) & 0xFFFF) << 10) |
+            ((@as(u32, @truncate(uimm >> 16)) & 0x3FF));
+        std.mem.writeInt(u32, self.code.items[pos..][0..4], word, .little);
+    }
+
     pub fn emitRet(self: *LoongArch64MachEncoder) !void {
         try self.emitJirl(LA_ZERO, LA_RA, 0);
+    }
+
+    /// slli.d rd, rj, imm6 (op 0x41 at bit 16, count at bit 10).
+    pub fn emitSlliD(self: *LoongArch64MachEncoder, rd: u8, rj: u8, imm6: u8) !void {
+        const word: u32 = @as(u32, rd) |
+            (@as(u32, rj) << 5) |
+            (@as(u32, imm6 & 0x3F) << 10) |
+            (@as(u32, 0x41) << 16);
+        try self.emitWord(word);
+    }
+
+    /// srli.d rd, rj, imm6 (op 0x45 at bit 16, count at bit 10).
+    pub fn emitSraiD(self: *LoongArch64MachEncoder, rd: u8, rj: u8, imm6: u8) !void {
+        const word: u32 = @as(u32, rd) |
+            (@as(u32, rj) << 5) |
+            (@as(u32, imm6 & 0x3F) << 10) |
+            (@as(u32, 0x49) << 16);
+        try self.emitWord(word);
+    }
+
+    pub fn emitSrliD(self: *LoongArch64MachEncoder, rd: u8, rj: u8, imm6: u8) !void {
+        const word: u32 = @as(u32, rd) |
+            (@as(u32, rj) << 5) |
+            (@as(u32, imm6 & 0x3F) << 10) |
+            (@as(u32, 0x45) << 16);
+        try self.emitWord(word);
+    }
+
+    /// Calls a host function whose address is known at encode
+    /// time: the address is materialized in LA_SCRATCH and called
+    /// with jirl ra. LA_SCRATCH holds no live value at any call
+    /// site by the backend's register convention.
+    pub fn emitCallFn(self: *LoongArch64MachEncoder, addr: usize) !void {
+        try self.emitLoadImm(LA_SCRATCH, @bitCast(@as(i64, @intCast(addr))));
+        try self.emitJirl(LA_RA, LA_SCRATCH, 0);
+    }
+
+    /// Transfers control to a host function and never returns
+    /// (the trap handlers): same shape as emitCallFn with the
+    /// link register discarded.
+    pub fn emitJumpFn(self: *LoongArch64MachEncoder, addr: usize) !void {
+        try self.emitLoadImm(LA_SCRATCH, @bitCast(@as(i64, @intCast(addr))));
+        try self.emitJirl(LA_ZERO, LA_SCRATCH, 0);
+    }
+
+    /// Emits the coverage entry increment for one basic block: an
+    /// amadd.d of +1 on the block's heap counter, the LoongArch
+    /// form of the atomic add the other backends emit. The
+    /// address is materialized in LA_SCRATCH2, the +1 in
+    /// LA_SCRATCH and the discarded old value lands in LA_RA,
+    /// which is dead at every block entry.
+    pub fn emitCoverageBlockEntry(self: *LoongArch64MachEncoder, bb_idx: u32) !void {
+        const gen = self.coverage_generator orelse return;
+        const counter = gen.counterFor(self.func_idx, bb_idx) orelse return;
+        const addr: i64 = @intCast(@intFromPtr(&counter.hits));
+        try self.emitLoadImm(LA_SCRATCH2, addr);
+        try self.emitAddiD(LA_SCRATCH, LA_ZERO, 1);
+        // Increment through an ll.d/sc.d retry loop: the AMO
+        // forms fault under the user-mode emulator this code is
+        // proven on, while ll/sc executes there and on hardware.
+        const loop_pos = self.code.items.len;
+        try self.emitLlD(LA_RA, LA_SCRATCH2, 0);
+        try self.emitAddD(LA_RA, LA_RA, LA_SCRATCH);
+        try self.emitScD(LA_RA, LA_SCRATCH2, 0);
+        try self.emitBranch16(0x16, LA_RA, LA_ZERO, @intCast(@as(i64, @intCast(loop_pos)) - @as(i64, @intCast(self.code.items.len)))); // beq flag, zero, retry
     }
 
     /// Materializes any 64-bit immediate in rd. The sequence is
@@ -318,74 +442,30 @@ pub const LoongArch64MachEncoder = struct {
     pub fn encode(self: *LoongArch64MachEncoder, instr: MachInstr) !void {
         switch (instr.kind) {
             .label => {
-                if (instr.jump_target < 100000 and self.coverage_generator != null) {
-                    return error.UnsupportedLoongArchInstruction;
-                }
                 try self.label_offsets.put(instr.jump_target, self.code.items.len);
+                if (self.coverage_generator != null and instr.jump_target < 100000) {
+                    try self.emitCoverageBlockEntry(instr.jump_target);
+                }
+                return;
             },
             .epoch_check => {
                 // Epoch interruption touch, as on the other
-                // backends. The GC stop-the-world poll that rides
-                // on this kind on riscv64 is not emitted yet: the
-                // functions this unit compiles are straight-line
-                // (the selector refuses every control-flow kind),
-                // so no loop header exists that would need the
-                // poll, and the poll sequence belongs to the unit
-                // that wires the GC surface for this backend.
+                // backends, with the GC stop-the-world poll
+                // riding on it (see emit_calls.emitGcPollLoongArch64).
                 if (traps.getOrInitHardwareSafepointPage()) |page| {
                     try self.emitLoadImm(LA_SCRATCH, @bitCast(@intFromPtr(page)));
                     try self.emitLdW(LA_ZERO, LA_SCRATCH, 0);
                 }
+                try @import("emit_calls.zig").emitGcPollLoongArch64(self);
+                return;
             },
-            .mov_imm, .mov_imm64 => try self.emitLoadImm(instr.rd, instr.imm),
-            .mov_reg => {
-                // The 32-bit form zero-extends on the other
-                // backends; LoongArch has no single-instruction
-                // zero-extension in the founding set, so the kind
-                // is refused by name instead of approximated with
-                // a sign-extending addi.w. The selector of this
-                // unit only emits the 64-bit form.
-                if (instr.op_size != 64) return error.UnsupportedLoongArchInstruction;
-                try self.emitAddiD(instr.rd, instr.rn, 0);
-            },
-            .add_reg => {
-                if (instr.op_size == 64) {
-                    try self.emitAddD(instr.rd, instr.rn, instr.rm);
-                } else {
-                    try self.emitAddW(instr.rd, instr.rn, instr.rm);
-                }
-            },
-            .sub_reg => {
-                if (instr.op_size == 64) {
-                    try self.emitSubD(instr.rd, instr.rn, instr.rm);
-                } else {
-                    try self.emitSubW(instr.rd, instr.rn, instr.rm);
-                }
-            },
-            .load_mem => {
-                // Founding subset: frame-relative accesses only
-                // (base is the frame pointer), so the offset
-                // scratch never aliases the base.
-                if (instr.has_index) return error.UnsupportedLoongArchInstruction;
-                try self.emitLoadSignedOffset(instr.rd, instr.rn, instr.mem_offset, LA_SCRATCH, instr.op_size);
-            },
-            .store_mem => {
-                if (instr.has_index) return error.UnsupportedLoongArchInstruction;
-                const scratch: u8 = if (instr.rd == LA_SCRATCH) LA_SCRATCH2 else LA_SCRATCH;
-                try self.emitStoreSignedOffset(instr.rd, instr.rn, instr.mem_offset, scratch, instr.op_size);
-            },
-            .jmp => {
-                try self.jump_patches.append(.{
-                    .patch_pos = self.code.items.len,
-                    .target_label = instr.jump_target,
-                });
-                try self.emitWord(0);
-            },
-            .ret => try self.emitRet(),
-            .nop => try self.emitWord(0x03400000),
-            .ud2 => try self.emitWord(0x002A0000),
-            else => return error.UnsupportedLoongArchInstruction,
+            else => {},
         }
+        if (try @import("emit_core.zig").encodeLoongArch64Core(self, instr)) return;
+        if (try @import("emit_fp.zig").encodeLoongArch64Fp(self, instr)) return;
+        if (try @import("emit_ops.zig").encodeLoongArch64Ops(self, instr)) return;
+        if (try @import("emit_calls.zig").encodeLoongArch64Calls(self, instr)) return;
+        return error.UnsupportedLoongArchInstruction;
     }
 
     pub fn resolveJumps(self: *LoongArch64MachEncoder) !void {

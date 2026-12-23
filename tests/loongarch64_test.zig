@@ -225,9 +225,9 @@ test "LoongArch64 LP64D Register Banks Exclude Reserved/FP & Preserve Callee-Sav
     const allocator = std.testing.allocator;
 
     // 1. Validate LP64D register bank definitions
-    try std.testing.expectEqual(@as(usize, 17), LinearScanAllocator.la64_allocatable.len);
+    try std.testing.expectEqual(@as(usize, 16), LinearScanAllocator.la64_allocatable.len);
     for (LinearScanAllocator.la64_allocatable) |reg| {
-        try std.testing.expect(reg >= 4 and reg <= 20); // $a0-$a7 (4..11), $t0-$t8 (12..20)
+        try std.testing.expect(reg >= 4 and reg <= 19); // $a0-$a7 (4..11), $t0-$t7 (12..19)
     }
     try std.testing.expectEqual(@as(usize, 9), LinearScanAllocator.la64_callee_saved.len);
     for (LinearScanAllocator.la64_callee_saved) |reg| {
@@ -388,12 +388,16 @@ test "LoongArch64 Mach Selection: Founding Subset Kinds" {
 
 test "LoongArch64 Mach Selection: Outside the Subset Refused by Name" {
     const allocator = std.testing.allocator;
-    // (func (param i32 i32) (result i32) local.get 0 local.get 1 i32.mul)
+    // (func (param f64) (result i32) local.get 0 i32.trunc_sat_f64_s)
+    // trunc_sat stays outside the unit's coverage (it is refused
+    // by name, with the saturating conversions named in the
+    // unit's scope record), so the refusal-by-name contract is
+    // exercised with an op the widened selector still refuses.
     const wasm = [_]u8{
         0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
-        0x01, 0x07, 0x01, 0x60, 0x02, 0x7F, 0x7F, 0x01,
-        0x7F, 0x03, 0x02, 0x01, 0x00, 0x0A, 0x09, 0x01,
-        0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6C, 0x0B,
+        0x01, 0x06, 0x01, 0x60, 0x01, 0x7C, 0x01, 0x7F,
+        0x03, 0x02, 0x01, 0x00, 0x0A, 0x08, 0x01, 0x06,
+        0x00, 0x20, 0x00, 0xFC, 0x02, 0x0B,
     };
     var module = try zygos.parseAndValidate(allocator, &wasm);
     defer module.deinit();
@@ -437,4 +441,168 @@ test "LoongArch64 Mach Selection: Spilled Allocation Refused by Name" {
         error.UnsupportedLoongArchSpill,
         jit_impl.selectInstructionsLoongArch64(allocator, &cfg, forged, 0, num_locals, 0),
     );
+}
+
+test "LoongArch64 Mach Selection: Scalar Coverage Selects the Mul Family" {
+    const allocator = std.testing.allocator;
+    // (func (param i32 i32) (result i32) local.get 0 local.get 1 i32.mul)
+    const wasm = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x07, 0x01, 0x60, 0x02, 0x7F, 0x7F, 0x01,
+        0x7F, 0x03, 0x02, 0x01, 0x00, 0x0A, 0x09, 0x01,
+        0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6C, 0x0B,
+    };
+    var module = try zygos.parseAndValidate(allocator, &wasm);
+    defer module.deinit();
+    const func_type = module.types[0].def.func;
+    var cfg = try jit_impl.buildCfg(allocator, func_type, module.codes[0], false, &module, false);
+    defer cfg.deinit();
+    var alloc_ls = LinearScanAllocator.init(allocator);
+    defer alloc_ls.deinit();
+    const reg_map = try alloc_ls.allocateForArch(.loongarch64, &cfg);
+    var num_locals: u32 = @intCast(func_type.params.len);
+    for (module.codes[0].locals) |loc| num_locals += loc.count;
+    var mach = try jit_impl.selectInstructionsLoongArch64(allocator, &cfg, reg_map, 0, num_locals, 0);
+    defer mach.deinit();
+    var mul_count: usize = 0;
+    var deopt_count: usize = 0;
+    for (mach.items) |mi| {
+        switch (mi.kind) {
+            .mul_reg => mul_count += 1,
+            .deopt_trap => deopt_count += 1,
+            else => {},
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 1), mul_count);
+    try std.testing.expectEqual(@as(usize, 0), deopt_count);
+}
+
+test "LoongArch64 Mach Selection: Global Get and Set Emit the Helpers" {
+    const allocator = std.testing.allocator;
+    // (module (global (mut i32) (i32.const 0))
+    //   (func (result i32) global.get 0)
+    //   (func (param i32) local.get 0 global.set 0))
+    const wasm = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x09, 0x02, 0x60, 0x00, 0x01, 0x7F, 0x60,
+        0x01, 0x7F, 0x00, 0x03, 0x03, 0x02, 0x00, 0x01,
+        0x06, 0x06, 0x01, 0x7F, 0x01, 0x41, 0x00, 0x0B,
+        0x0A, 0x0D, 0x02, 0x04, 0x00, 0x23, 0x00, 0x0B,
+        0x06, 0x00, 0x20, 0x00, 0x24, 0x00, 0x0B,
+    };
+    var module = try zygos.parseAndValidate(allocator, &wasm);
+    defer module.deinit();
+    var alloc_ls = LinearScanAllocator.init(allocator);
+    defer alloc_ls.deinit();
+
+    const get_type = module.types[0].def.func;
+    var get_cfg = try jit_impl.buildCfg(allocator, get_type, module.codes[0], false, &module, false);
+    defer get_cfg.deinit();
+    const get_map = try alloc_ls.allocateForArch(.loongarch64, &get_cfg);
+    var get_mach = try jit_impl.selectInstructionsLoongArch64(allocator, &get_cfg, get_map, 0, 0, 0);
+    defer get_mach.deinit();
+    var get_count: usize = 0;
+    for (get_mach.items) |mi| {
+        if (mi.kind == .global_get_helper) get_count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), get_count);
+
+    const set_type = module.types[1].def.func;
+    var set_cfg = try jit_impl.buildCfg(allocator, set_type, module.codes[1], false, &module, false);
+    defer set_cfg.deinit();
+    const set_map = try alloc_ls.allocateForArch(.loongarch64, &set_cfg);
+    var set_mach = try jit_impl.selectInstructionsLoongArch64(allocator, &set_cfg, set_map, 0, 1, 0);
+    defer set_mach.deinit();
+    var set_count: usize = 0;
+    for (set_mach.items) |mi| {
+        if (mi.kind == .global_set_helper) set_count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), set_count);
+}
+
+test "LoongArch64 Mach Selection: Tls Base Emits the Helper" {
+    const allocator = std.testing.allocator;
+    // Module C of the guest TLS tests: memory (min 1), no TLS
+    // declaration, "probe" () -> i32 = thread.tls_base (0xFE 0x51).
+    const wasm = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7F, 0x03,
+        0x02, 0x01, 0x00, 0x05, 0x03, 0x01, 0x00, 0x01,
+        0x07, 0x09, 0x01, 0x05, 0x70, 0x72, 0x6F, 0x62,
+        0x65, 0x00, 0x00, 0x0A, 0x06, 0x01, 0x04, 0x00,
+        0xFE, 0x51, 0x0B,
+    };
+    var module = try zygos.parseAndValidate(allocator, &wasm);
+    defer module.deinit();
+    const func_type = module.types[0].def.func;
+    var cfg = try jit_impl.buildCfg(allocator, func_type, module.codes[0], false, &module, false);
+    defer cfg.deinit();
+    var alloc_ls = LinearScanAllocator.init(allocator);
+    defer alloc_ls.deinit();
+    const reg_map = try alloc_ls.allocateForArch(.loongarch64, &cfg);
+    var mach = try jit_impl.selectInstructionsLoongArch64(allocator, &cfg, reg_map, 0, 0, 0);
+    defer mach.deinit();
+    var tls_count: usize = 0;
+    var deopt_count: usize = 0;
+    for (mach.items) |mi| {
+        switch (mi.kind) {
+            .tls_base_helper => tls_count += 1,
+            .deopt_trap => deopt_count += 1,
+            else => {},
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 1), tls_count);
+    try std.testing.expectEqual(@as(usize, 0), deopt_count);
+}
+
+test "LoongArch64 Mach Selection: Direct and Indirect Calls Emit" {
+    const allocator = std.testing.allocator;
+    var alloc_ls = LinearScanAllocator.init(allocator);
+    defer alloc_ls.deinit();
+
+    // (module (func (param i32) (result i32) local.get 0)
+    //         (func (result i32) i32.const 41 call 0))
+    const direct_wasm = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x0A, 0x02, 0x60, 0x01, 0x7F, 0x01, 0x7F,
+        0x60, 0x00, 0x01, 0x7F, 0x03, 0x03, 0x02, 0x00,
+        0x01, 0x0A, 0x0D, 0x02, 0x04, 0x00, 0x20, 0x00,
+        0x0B, 0x06, 0x00, 0x41, 0x29, 0x10, 0x00, 0x0B,
+    };
+    var direct_mod = try zygos.parseAndValidate(allocator, &direct_wasm);
+    defer direct_mod.deinit();
+    const caller_type = direct_mod.types[1].def.func;
+    var caller_cfg = try jit_impl.buildCfg(allocator, caller_type, direct_mod.codes[1], false, &direct_mod, false);
+    defer caller_cfg.deinit();
+    const caller_map = try alloc_ls.allocateForArch(.loongarch64, &caller_cfg);
+    var caller_mach = try jit_impl.selectInstructionsLoongArch64(allocator, &caller_cfg, caller_map, 0, 0, 0);
+    defer caller_mach.deinit();
+    var direct_count: usize = 0;
+    for (caller_mach.items) |mi| {
+        if (mi.kind == .call_direct) direct_count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), direct_count);
+
+    // (module (table 1 funcref)
+    //   (func (result i32) i32.const 0 call_indirect (type 0)))
+    const indirect_wasm = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7F, 0x03,
+        0x02, 0x01, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00,
+        0x01, 0x0A, 0x09, 0x01, 0x07, 0x00, 0x41, 0x00,
+        0x11, 0x00, 0x00, 0x0B,
+    };
+    var indirect_mod = try zygos.parseAndValidate(allocator, &indirect_wasm);
+    defer indirect_mod.deinit();
+    const ind_type = indirect_mod.types[0].def.func;
+    var ind_cfg = try jit_impl.buildCfg(allocator, ind_type, indirect_mod.codes[0], false, &indirect_mod, false);
+    defer ind_cfg.deinit();
+    const ind_map = try alloc_ls.allocateForArch(.loongarch64, &ind_cfg);
+    var ind_mach = try jit_impl.selectInstructionsLoongArch64(allocator, &ind_cfg, ind_map, 0, 0, 0);
+    defer ind_mach.deinit();
+    var indirect_count: usize = 0;
+    for (ind_mach.items) |mi| {
+        if (mi.kind == .call_indirect_ic) indirect_count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), indirect_count);
 }

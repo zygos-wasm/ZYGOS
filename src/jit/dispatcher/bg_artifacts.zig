@@ -175,6 +175,19 @@ pub fn patchModuleCallOffsets(
             const orig_word = std.mem.readInt(u32, total_code[patch.patch_pos..][0..4], .little);
             const bl_word: u32 = (orig_word & 0xFC000000) | (imm26 & 0x03FFFFFF);
             std.mem.writeInt(u32, total_code[patch.patch_pos..][0..4], bl_word, .little);
+        } else if (comptime builtin.cpu.arch == .loongarch64) {
+            // The LoongArch bl offset field is split (imm26[15:0]
+            // in bits [25:10], imm26[25:16] in bits [9:0]), unlike
+            // the contiguous aarch64 field, so the patch is its
+            // own form; the offset is word-scaled from the bl
+            // instruction itself, as on aarch64.
+            const diff = @as(i64, @intCast(target_offset)) - @as(i64, @intCast(patch.patch_pos));
+            const word_off = diff >> 2;
+            if (word_off < -(1 << 25) or word_off >= (1 << 25)) return error.CallTargetOutOfRange;
+            const imm26: u32 = @bitCast(@as(i32, @intCast(word_off)));
+            const orig_word = std.mem.readInt(u32, total_code[patch.patch_pos..][0..4], .little);
+            const bl_word: u32 = (orig_word & 0xFC000000) | ((imm26 & 0xFFFF) << 10) | ((imm26 >> 16) & 0x3FF);
+            std.mem.writeInt(u32, total_code[patch.patch_pos..][0..4], bl_word, .little);
         } else if (comptime builtin.cpu.arch == .riscv64) {
             const diff = @as(i64, @intCast(target_offset)) - @as(i64, @intCast(patch.patch_pos));
             if (@mod(diff, 2) != 0 or diff < -(1 << 20) or diff >= (1 << 20)) return error.CallTargetOutOfRange;
