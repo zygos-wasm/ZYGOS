@@ -7,7 +7,6 @@
 # Entries are added only with the derivation behind the class: the
 # spec text, the spec expectation on the line, or the source on the
 # side at fault. No entry without a basis.
-w3c/align:1005:invalid	ours	spec text 'offset out of range': the memarg offset is a 10-byte u64 LEB of value 2^64-1 (decodable; wasm-objdump reads the module) but out of range for a 32-bit memory, which the spec classes as a validation error; the ZYGOS loader raises MalformedSection during decode instead, while wasmtime classes it invalid ('failed to compile')
 w3c/call_indirect:1038:invalid	theirs	spec text 'unknown function': both engines reject the module and ZYGOS classes it invalid, as the spec suite does; wasmtime's fused decode+validate reports the same rejection as 'failed to parse' - a CLI error-taxonomy divergence, no behavioral difference
 w3c/func:436:invalid	theirs	spec text 'unknown type': both engines reject the module and ZYGOS classes it invalid, as the spec suite does; wasmtime's fused decode+validate reports the same rejection as 'failed to parse' - a CLI error-taxonomy divergence, no behavioral difference
 w3c/func:631:invalid	theirs	spec text 'unknown type': both engines reject the module and ZYGOS classes it invalid, as the spec suite does; wasmtime's fused decode+validate reports the same rejection as 'failed to parse' - a CLI error-taxonomy divergence, no behavioral difference

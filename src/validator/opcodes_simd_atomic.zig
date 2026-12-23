@@ -20,7 +20,7 @@ fn validateSimdMemArg(val: anytype, dec: *Decoder, max_align: u32) WasmError!Val
     const offset_val = try dec.readVarUint(u64);
     if (align_val > max_align) return error.ValidationError;
     const mem_type = try val.getMemoryType(mem_idx);
-    if (!mem_type.limits.is_64 and offset_val > std.math.maxInt(u32)) return error.MalformedSection;
+    if (!mem_type.limits.is_64 and offset_val > std.math.maxInt(u32)) return error.ValidationError;
     return if (mem_type.limits.is_64) .i64 else .i32;
 }
 
@@ -283,7 +283,7 @@ pub fn validateSimdAtomicOpcode(
                 const align_val = raw_align & ~@as(u32, 0x40);
                 const offset_val = try dec.readVarUint(u64);
                 const mem_type = try val.getMemoryType(mem_idx);
-                if (!mem_type.limits.is_64 and offset_val > std.math.maxInt(u32)) return error.MalformedSection;
+                if (!mem_type.limits.is_64 and offset_val > std.math.maxInt(u32)) return error.ValidationError;
                 const addr_type: ValType = if (mem_type.limits.is_64) .i64 else .i32;
 
                 const expected_align: u32 = switch (sub_op) {

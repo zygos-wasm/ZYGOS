@@ -599,7 +599,7 @@ pub fn validateCoreOpcodeEx(
             if (align_val > max_align) return error.ValidationError;
 
             const mem_type = try val.getMemoryType(mem_idx);
-            if (!mem_type.limits.is_64 and offset_val > std.math.maxInt(u32)) return error.MalformedSection;
+            if (!mem_type.limits.is_64 and offset_val > std.math.maxInt(u32)) return error.ValidationError;
             try val.popExpected(type_stack, current_frame, if (mem_type.limits.is_64) .i64 else .i32);
             const ret_type: ValType = switch (byte) {
                 0x28, 0x2C, 0x2D, 0x2E, 0x2F => .i32,
@@ -635,7 +635,7 @@ pub fn validateCoreOpcodeEx(
             };
             try val.popExpected(type_stack, current_frame, val_type);
             const mem_type = try val.getMemoryType(mem_idx);
-            if (!mem_type.limits.is_64 and offset_val > std.math.maxInt(u32)) return error.MalformedSection;
+            if (!mem_type.limits.is_64 and offset_val > std.math.maxInt(u32)) return error.ValidationError;
             try val.popExpected(type_stack, current_frame, if (mem_type.limits.is_64) .i64 else .i32);
         },
         0x3F => { // memory.size
