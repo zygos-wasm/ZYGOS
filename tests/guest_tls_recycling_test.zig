@@ -359,3 +359,54 @@ test "guest TLS recycling: a freed block that fails the alignment is skipped, no
     try std.testing.expectEqual(@as(i32, 65664), readI32(mem.data, 6144 + 4));
     try std.testing.expectEqual(@as(usize, 131072), mem.data.len);
 }
+
+test "guest TLS exit: the block is recycled from the layout recorded at spawn, not re-derived at exit" {
+    const allocator = std.testing.allocator;
+    var fx: Fixture = undefined;
+    fx.build(allocator, 64, 16, false, &.{ &gated_worker_3072, &quick_worker_2048 });
+    var store = try definedStore(allocator);
+    defer deinitStore(&store);
+    var linker = vm.Linker.init(allocator);
+    defer linker.deinit();
+    const instance = try fx.instantiate(allocator, &store, &linker);
+    defer instance.deinit();
+    const mem = &store.mems.items[instance.mem_addrs[0]];
+    writeTemplate(mem);
+
+    // The gated worker publishes its base and spins on the gate word, so
+    // its block is live and its exit teardown has not run yet.
+    _ = try store.thread_manager.spawn(allocator, &store, instance, 0, 0);
+    try std.testing.expect(waitWord(mem.data, 3072, 1));
+    try std.testing.expectEqual(@as(i32, 65536), readI32(mem.data, 2048));
+
+    // Rewrite the declared __tls_size while the worker is still inside
+    // the gate. A release that re-derives the layout from the instance
+    // at exit now computes end = 65536 + 128, past the arena cursor,
+    // and drops the block instead of recycling it; a release working
+    // from the values recorded at spawn is unaffected.
+    const size_addr = blk: {
+        for (instance.exports) |exp| {
+            if (!std.mem.eql(u8, exp.name, "__tls_size")) continue;
+            switch (exp.value) {
+                .global => |addr| break :blk addr,
+                else => {},
+            }
+        }
+        unreachable;
+    };
+    store.globals.items[size_addr].value = .{ .i32 = 128 };
+
+    // Open the gate and wait for the exit teardown to finish: the
+    // runner releases the block before it decrements the active count,
+    // so a zero count means the release already happened.
+    writeI32(mem.data, 2080, 1);
+    try std.testing.expect(waitActiveCount(&store, 0));
+
+    // Restore the declaration. The next allocation must be served the
+    // exited worker's block, recycled from the values recorded at
+    // spawn, and the arena must not grow.
+    store.globals.items[size_addr].value = .{ .i32 = 64 };
+    try spawnAndWait(&store, instance, 1, 1);
+    try std.testing.expectEqual(@as(i32, 65536), readI32(mem.data, 2048 + 4));
+    try std.testing.expectEqual(@as(usize, 131072), mem.data.len);
+}

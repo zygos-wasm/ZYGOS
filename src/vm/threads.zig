@@ -65,6 +65,9 @@ pub const ThreadState = struct {
     interp_ptr: ?*anyopaque = null,
     store_ptr: ?*vm.Store = null,
     tls_base: u64 = 0,
+    tls_size: u64 = 0,
+    tls_alignment: u64 = 0,
+    tls_mem_idx: usize = 0,
     tls_instance: ?*vm.Instance = null,
     in_host_call: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 };
@@ -131,14 +134,16 @@ pub const ThreadManager = struct {
 
         // Guest TLS (item 331c): allocate the new thread's block before
         // the thread starts and register the state up front, so the
-        // thread can read its base from its first instruction.
-        const tls_base = try guest_tls.allocateBlock(allocator, store, instance);
+        // thread can read its base from its first instruction. The
+        // block's layout is recorded in the state with it, so the exit
+        // path can release the block from the record alone.
+        const tls_alloc = try guest_tls.allocateBlock(allocator, store, instance);
         errdefer if (self.active_threads) |*map| {
             _ = map.remove(tid);
         };
-        errdefer guest_tls.releaseBlock(store, instance, tls_base);
+        errdefer guest_tls.releaseBlock(store, tls_alloc.mem_idx, tls_alloc.base, tls_alloc.size, tls_alloc.alignment);
         if (self.active_threads) |*map| {
-            map.put(tid, .{ .os_id = 0, .is_ready = false, .store_ptr = store, .tls_base = tls_base, .tls_instance = instance }) catch return error.OutOfMemory;
+            map.put(tid, .{ .os_id = 0, .is_ready = false, .store_ptr = store, .tls_base = tls_alloc.base, .tls_size = tls_alloc.size, .tls_alignment = tls_alloc.alignment, .tls_mem_idx = tls_alloc.mem_idx, .tls_instance = instance }) catch return error.OutOfMemory;
         }
 
         const Args = struct {
@@ -184,21 +189,30 @@ pub const ThreadManager = struct {
                 }
 
                 defer {
-                    var exit_tls_instance: ?*vm.Instance = null;
                     var exit_tls_base: u64 = 0;
+                    var exit_tls_size: u64 = 0;
+                    var exit_tls_alignment: u64 = 0;
+                    var exit_tls_mem_idx: usize = 0;
+                    var exit_tls_recorded = false;
                     ctx.store.thread_manager.lock();
                     if (ctx.store.thread_manager.active_threads) |*map| {
                         if (map.get(ctx.tid)) |state| {
-                            exit_tls_instance = state.tls_instance;
                             exit_tls_base = state.tls_base;
+                            exit_tls_size = state.tls_size;
+                            exit_tls_alignment = state.tls_alignment;
+                            exit_tls_mem_idx = state.tls_mem_idx;
+                            exit_tls_recorded = true;
                         }
                         _ = map.remove(ctx.tid);
                     }
                     ctx.store.thread_manager.unlock();
                     // Guest TLS (item 331c, unit U3): the exited thread's
                     // block returns to the memory's recycled-block list.
-                    if (exit_tls_instance) |inst| {
-                        guest_tls.releaseBlock(ctx.store, inst, exit_tls_base);
+                    // The release works from the layout recorded in the
+                    // thread state at spawn, so it does not read the
+                    // instance on the way out.
+                    if (exit_tls_recorded) {
+                        guest_tls.releaseBlock(ctx.store, exit_tls_mem_idx, exit_tls_base, exit_tls_size, exit_tls_alignment);
                     }
                     _ = ctx.store.thread_manager.active_count.fetchSub(1, .release);
                 }
@@ -282,7 +296,7 @@ pub const ThreadManager = struct {
         if (comptime builtin.os.tag == .windows) {
             const thread_os_id = GetThreadId(thread.getHandle());
             if (self.active_threads) |*map| {
-                map.put(tid, .{ .os_id = thread_os_id, .is_ready = false, .store_ptr = store, .tls_base = tls_base, .tls_instance = instance }) catch {};
+                map.put(tid, .{ .os_id = thread_os_id, .is_ready = false, .store_ptr = store, .tls_base = tls_alloc.base, .tls_size = tls_alloc.size, .tls_alignment = tls_alloc.alignment, .tls_mem_idx = tls_alloc.mem_idx, .tls_instance = instance }) catch {};
             }
         } else {
             const raw_id: u32 = @truncate(switch (@typeInfo(std.Thread.Handle)) {
@@ -296,7 +310,10 @@ pub const ThreadManager = struct {
                     .posix_handle = thread.getHandle(),
                     .is_ready = false,
                     .store_ptr = store,
-                    .tls_base = tls_base,
+                    .tls_base = tls_alloc.base,
+                    .tls_size = tls_alloc.size,
+                    .tls_alignment = tls_alloc.alignment,
+                    .tls_mem_idx = tls_alloc.mem_idx,
                     .tls_instance = instance,
                 }) catch {};
             }

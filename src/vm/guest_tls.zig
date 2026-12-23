@@ -18,6 +18,11 @@
 //! compatible alignment reuses it instead of advancing the cursor
 //! (unit U3). The cursor itself never moves backwards and the memory
 //! never shrinks.
+//!
+//! Allocation records the block's layout (size, alignment and memory)
+//! in the returned `Allocation`, and release works from those recorded
+//! values: the exit path of a thread returns its block without reading
+//! the instance again.
 
 const std = @import("std");
 const vm = @import("../vm.zig");
@@ -32,6 +37,18 @@ pub const Layout = struct {
     size: u64,
     alignment: u64,
     static_base: u64,
+};
+
+/// One allocated per-thread TLS block, recorded at allocation time:
+/// the block base plus the layout values it was carved with and the
+/// index of the memory it belongs to. A zero base means no block was
+/// allocated (the module declares no usable TLS image, or the instance
+/// has no memory); the remaining fields are then zero as well.
+pub const Allocation = struct {
+    base: u64,
+    size: u64 = 0,
+    alignment: u64 = 0,
+    mem_idx: usize = 0,
 };
 
 const max_alignment: u64 = 1 << 20;
@@ -98,12 +115,13 @@ pub fn staticBase(store: *Store, instance: *Instance) u64 {
 }
 
 /// Allocate and initialize one per-thread TLS block in the instance's
-/// memory 0. Returns 0 when the module declares no TLS image or the
-/// instance has no memory. The block is initialized from the static
-/// area (its in-bounds prefix) with the remainder zeroed.
-pub fn allocateBlock(allocator: std.mem.Allocator, store: *Store, instance: *Instance) WasmError!u64 {
-    const lay = layout(store, instance) orelse return 0;
-    if (instance.mem_addrs.len == 0) return 0;
+/// memory 0. Returns a zeroed record (base 0) when the module declares
+/// no TLS image or the instance has no memory. The block is initialized
+/// from the static area (its in-bounds prefix) with the remainder
+/// zeroed.
+pub fn allocateBlock(allocator: std.mem.Allocator, store: *Store, instance: *Instance) WasmError!Allocation {
+    const lay = layout(store, instance) orelse return .{ .base = 0 };
+    if (instance.mem_addrs.len == 0) return .{ .base = 0 };
     const mem = &store.mems.items[instance.mem_addrs[0]];
 
     mem.shared_state.mutex.lock();
@@ -161,32 +179,40 @@ pub fn allocateBlock(allocator: std.mem.Allocator, store: *Store, instance: *Ins
     if (copied < lay.size) {
         @memset(mem.data[@intCast(base + copied)..@intCast(end)], 0);
     }
-    return base;
+    return .{
+        .base = base,
+        .size = lay.size,
+        .alignment = lay.alignment,
+        .mem_idx = instance.mem_addrs[0],
+    };
 }
 
 /// Return one per-thread TLS block to the memory's recycled-block list
 /// (item 331c, unit U3), so a later allocation with the same size and a
 /// compatible alignment can reuse it instead of advancing the arena
 /// cursor. Called when the owning thread exits and when a spawn fails
-/// after its block was allocated. A base of 0 (no TLS image), a block
-/// outside the carved arena, an already-recycled block and a full list
-/// are all ignored: the block then simply stays consumed.
-pub fn releaseBlock(store: *Store, instance: *Instance, base: u64) void {
-    if (base == 0) return;
-    const lay = layout(store, instance) orelse return;
-    if (instance.mem_addrs.len == 0) return;
-    const mem = &store.mems.items[instance.mem_addrs[0]];
+/// after its block was allocated. The size and alignment are the values
+/// recorded when the block was allocated, so this path never reads the
+/// instance: a thread releases its block on its way out, before the
+/// active-thread count drops, and the release cannot depend on the
+/// instance still being intact at that point. A base of 0 (no TLS
+/// image), a block outside the carved arena, an already-recycled block
+/// and a full list are all ignored: the block then simply stays
+/// consumed.
+pub fn releaseBlock(store: *Store, mem_idx: usize, base: u64, size: u64, alignment: u64) void {
+    if (base == 0 or size == 0) return;
+    const mem = &store.mems.items[mem_idx];
 
     mem.shared_state.mutex.lock();
     defer mem.shared_state.mutex.unlock();
 
-    const end = std.math.add(u64, base, lay.size) catch return;
+    const end = std.math.add(u64, base, size) catch return;
     if (end > mem.shared_state.tls_cursor) return;
-    if (base % lay.alignment != 0) return;
+    if (base % alignment != 0) return;
     for (mem.shared_state.tls_free_blocks[0..mem.shared_state.tls_free_count]) |blk| {
         if (blk.base == base) return;
     }
     if (mem.shared_state.tls_free_count >= memory_store.MemorySharedState.max_tls_free_blocks) return;
-    mem.shared_state.tls_free_blocks[mem.shared_state.tls_free_count] = .{ .base = base, .size = lay.size };
+    mem.shared_state.tls_free_blocks[mem.shared_state.tls_free_count] = .{ .base = base, .size = size };
     mem.shared_state.tls_free_count += 1;
 }
