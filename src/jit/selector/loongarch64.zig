@@ -27,8 +27,8 @@ const loongArch64MaterializeOperand = la_mem.loongArch64MaterializeOperand;
 /// shape, direct and indirect calls, the global_get /
 /// global_set / tls_base runtime helpers and the SIMD surface
 /// the CFG builder lowers (v128 load and constant, the bitwise
-/// operations and the lane-wise additions and subtractions) are
-/// selected; the SIMD dot products, the atomic memory
+/// operations, the lane-wise additions and subtractions and
+/// the dot products) are selected; the atomic memory
 /// operations, the GC/EH operations, tail calls and call_ref
 /// are refused with error.UnsupportedLoongArchOp, which the
 /// compile driver turns into a per-function interpreter
@@ -407,13 +407,16 @@ pub fn selectInstructionsLoongArch64(
                     try storeIfSpilled(&output, instr.dst, reg_map, num_locals, dst);
                 },
                 .other => {
-                    // The lane-wise additions and subtractions
-                    // and the shuffle the builder tags onto .other
-                    // select to the helper kinds the shared SIMD
-                    // selector names; every other tag (the dot
-                    // products among them) refuses by name below.
+                    // The lane-wise additions and subtractions,
+                    // the shuffle and the relaxed dot products
+                    // the builder tags onto .other select to the
+                    // helper kinds the shared SIMD selector
+                    // names; every other tag refuses by name
+                    // below.
                     const kind: scalar.MachInstrKind = switch (instr.alignment) {
                         mach.IrOtherTag.simd_i8x16_shuffle => .simd_i8x16_shuffle_helper,
+                        mach.IrOtherTag.simd_i32x4_dot_i8x16_s => .simd_i32x4_dot_i8x16_s_helper,
+                        mach.IrOtherTag.simd_i32x4_dot_i8x16_u => .simd_i32x4_dot_i8x16_u_helper,
                         mach.IrOtherTag.simd_i16x8_add => .simd_i16x8_add_helper,
                         mach.IrOtherTag.simd_i16x8_sub => .simd_i16x8_sub_helper,
                         mach.IrOtherTag.simd_i32x4_add => .simd_i32x4_add_helper,
@@ -429,7 +432,14 @@ pub fn selectInstructionsLoongArch64(
                     try output.append(.{ .kind = kind, .rd = dst, .rn = a, .rm = b, .imm = @intCast(instr.extra), .mem_offset = ctx_slot });
                     try storeIfSpilled(&output, instr.dst, reg_map, num_locals, dst);
                 },
-                .avx512_vpmaddwd => return error.UnsupportedLoongArchOp,
+                .avx512_vpmaddwd => {
+                    const dst = resolveDstLoongArch64(instr.dst, reg_map, LA_T0);
+                    const a = try loongArch64MaterializeOperand(&output, instr.src1, reg_map, num_locals, LA_T0, 64);
+                    const b = try loongArch64MaterializeOperand(&output, instr.src2, reg_map, num_locals, LA_T1, 64);
+                    const ctx_slot: i32 = -@as(i32, @intCast((num_locals + 1) * 8));
+                    try output.append(.{ .kind = .simd_i32x4_dot_i16x8_s_helper, .rd = dst, .rn = a, .rm = b, .mem_offset = ctx_slot });
+                    try storeIfSpilled(&output, instr.dst, reg_map, num_locals, dst);
+                },
                 .unreachable_trap => try output.append(.{ .kind = .ud2 }),
                 .jump => {
                     const target: u32 = if (instr.extra == 0 and instr.src1 == .imm_i32 and instr.src1.imm_i32 >= 0)

@@ -179,6 +179,41 @@ fn emitVectorShuffle(e: *LoongArch64MachEncoder, instr: MachInstr) !void {
     try deliverPtr(e, instr.rd);
 }
 
+/// The dot products share one staged shape. The result slot
+/// is claimed first and its address stays in LA_T2; the
+/// widening multiplies vmulwev / vmulwod compute the
+/// even-lane and odd-lane products of the two operands,
+/// widened to the result element. The even products park in
+/// the result slot while the odd products are computed, and
+/// a final add combines them: the pairwise forms add at the
+/// product width with wrapping, exactly the interpreter's
+/// arithmetic, and the four-lane form first runs vhaddw.w.h
+/// on each product vector (vd.w[i] = vj.h[2i] + vk.h[2i+1],
+/// exact in 32 bits) and then adds with vadd.w, so no
+/// intermediate wraps at 16 bits. Only the two scratch
+/// vector registers are live at any point.
+fn emitVectorDot(e: *LoongArch64MachEncoder, instr: MachInstr, ev_op: u17, od_op: u17, add_op: u17, group4: bool) !void {
+    try emitAllocSimdSlot(e, instr.mem_offset);
+    const a = try stagePtr(e, instr.rn, LA_T0);
+    const b = try stagePtr(e, instr.rm, LA_T1);
+    try emitVld(e, LA_VT0, a, 0);
+    try emitVld(e, LA_VT1, b, 0);
+    try e.emit3R(ev_op, LA_VT0, LA_VT0, LA_VT1);
+    try emitVst(e, LA_VT0, LA_T2, 0);
+    try emitVld(e, LA_VT0, a, 0);
+    try e.emit3R(od_op, LA_VT0, LA_VT0, LA_VT1);
+    if (group4) {
+        try e.emit3R(0x0E0A9, LA_VT0, LA_VT0, LA_VT0); // vhaddw.w.h
+        try emitVld(e, LA_VT1, LA_T2, 0);
+        try e.emit3R(0x0E0A9, LA_VT1, LA_VT1, LA_VT1); // vhaddw.w.h
+    } else {
+        try emitVld(e, LA_VT1, LA_T2, 0);
+    }
+    try e.emit3R(add_op, LA_VT0, LA_VT1, LA_VT0);
+    try emitVst(e, LA_VT0, LA_T2, 0);
+    try deliverPtr(e, instr.rd);
+}
+
 /// v128.const: the constant's two halves are stored into a
 /// fresh pool slot. With no CFG at hand (hand-built encodings in
 /// tests) the immediate itself is the low half, mirroring the
@@ -276,6 +311,9 @@ pub fn encodeLoongArch64Simd(e: *LoongArch64MachEncoder, instr: MachInstr) !bool
             try emitVst(e, LA_VT0, LA_T2, 0);
             try deliverPtr(e, instr.rd);
         },
+        .simd_i32x4_dot_i16x8_s_helper => try emitVectorDot(e, instr, 0x0E121, 0x0E125, 0x0E016, false), // vmulwev.w.h, vmulwod.w.h, vadd.w
+        .simd_i32x4_dot_i8x16_s_helper => try emitVectorDot(e, instr, 0x0E120, 0x0E124, 0x0E015, false), // vmulwev.h.b, vmulwod.h.b, vadd.h
+        .simd_i32x4_dot_i8x16_u_helper => try emitVectorDot(e, instr, 0x0E120, 0x0E124, 0x0E016, true), // vmulwev.h.b, vmulwod.h.b, vhaddw.w.h, vadd.w
         .simd_i8x16_shuffle_helper => try emitVectorShuffle(e, instr),
         .simd_v128_const_helper => try emitVectorConst(e, instr),
         .simd_v128_load_helper => try emitVectorLoad(e, instr),

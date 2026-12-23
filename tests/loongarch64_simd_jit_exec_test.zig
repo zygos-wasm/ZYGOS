@@ -466,3 +466,146 @@ test "LoongArch 64 SIMD JIT: i8x16.shuffle Gather Values per Pattern" {
         try std.testing.expectEqual(refShuffle(x, y, lanes), got);
     }
 }
+
+// ----------------------------------------------------------------
+// LA-DOT-U1: the dot products. The reference transcriptions
+// follow the interpreter's three forms (simd_ext.zig): the
+// strict pairwise i16 dot into i32, the relaxed pairwise i8
+// dot into wrapping i16, and the relaxed four-lane i8 dot
+// into i32. The compiled _add_s form adds into a zero
+// accumulator: the CFG builder consumes the accumulator
+// operand before selection on every backend, so the compiled
+// result is the plain four-lane dot product.
+// ----------------------------------------------------------------
+
+fn refDotI16x8S(x: u128, y: u128) u128 {
+    const a: [8]i16 = @bitCast(x);
+    const b: [8]i16 = @bitCast(y);
+    var r: [4]i32 = undefined;
+    for (0..4) |i| {
+        r[i] = @as(i32, a[2 * i]) *% @as(i32, b[2 * i]) +% @as(i32, a[2 * i + 1]) *% @as(i32, b[2 * i + 1]);
+    }
+    return @bitCast(r);
+}
+
+fn refDotI8x16S(x: u128, y: u128) u128 {
+    const a: [16]i8 = @bitCast(x);
+    const b: [16]i8 = @bitCast(y);
+    var r: [8]i16 = undefined;
+    for (0..8) |i| {
+        r[i] = @as(i16, a[2 * i]) *% @as(i16, b[2 * i]) +% @as(i16, a[2 * i + 1]) *% @as(i16, b[2 * i + 1]);
+    }
+    return @bitCast(r);
+}
+
+fn refDotI8x16AddS(x: u128, y: u128) u128 {
+    const a: [16]i8 = @bitCast(x);
+    const b: [16]i8 = @bitCast(y);
+    var r: [4]i32 = undefined;
+    for (0..4) |i| {
+        var d: i32 = 0;
+        for (0..4) |j| {
+            d +%= @as(i32, a[4 * i + j]) *% @as(i32, b[4 * i + j]);
+        }
+        r[i] = d;
+    }
+    return @bitCast(r);
+}
+
+// (module
+//   (func (export "dot_s") (param v128 v128) (result v128)
+//     local.get 0 local.get 1 i32x4.dot_i16x8_s)
+//   (func (export "dot_pair") (param v128 v128) (result v128)
+//     local.get 0 local.get 1 i32x4.relaxed_dot_i8x16_i7x16_s)
+//   (func (export "dot_add") (param v128 v128 v128)
+//     (result v128) local.get 0 local.get 1 local.get 2
+//     i32x4.relaxed_dot_i8x16_i7x16_add_s))
+const dot_module_bytes = [_]u8{
+    0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x0E, 0x02, 0x60, 0x02, 0x7B, 0x7B, 0x01,
+    0x7B, 0x60, 0x03, 0x7B, 0x7B, 0x7B, 0x01, 0x7B,
+    0x03, 0x04, 0x03, 0x00, 0x00, 0x01, 0x07, 0x1E,
+    0x03, 0x05, 0x64, 0x6F, 0x74, 0x5F, 0x73, 0x00,
+    0x00, 0x08, 0x64, 0x6F, 0x74, 0x5F, 0x70, 0x61,
+    0x69, 0x72, 0x00, 0x01, 0x07, 0x64, 0x6F, 0x74,
+    0x5F, 0x61, 0x64, 0x64, 0x00, 0x02, 0x0A, 0x21,
+    0x03, 0x09, 0x00, 0x20, 0x00, 0x20, 0x01, 0xFD,
+    0xBA, 0x01, 0x0B, 0x09, 0x00, 0x20, 0x00, 0x20,
+    0x01, 0xFD, 0x92, 0x02, 0x0B, 0x0B, 0x00, 0x20,
+    0x00, 0x20, 0x01, 0x20, 0x02, 0xFD, 0x93, 0x02,
+    0x0B,
+};
+
+test "LoongArch 64 SIMD JIT: Dot Products Compiled Presence, by Index" {
+    if (comptime builtin.cpu.arch != .loongarch64) return;
+    const a = std.testing.allocator;
+    var module = try zygos.parseAndValidate(a, &dot_module_bytes);
+    defer module.deinit();
+    var store = zygos.Store.init(a);
+    defer store.deinit();
+    var linker = zygos.Linker.init(a);
+    defer linker.deinit();
+    const instance = try zygos.instantiate(a, &store, &module, &linker);
+    defer instance.deinit();
+    store.active_instance = instance;
+    const disp = try jit.compileModuleJit(a, &module, false);
+    defer {
+        disp.detachFromStore(&store);
+        if (disp.decRef()) {
+            disp.deinit();
+            a.destroy(disp);
+        }
+    }
+    disp.attachToStore(&store);
+    try std.testing.expect(!disp.jit_mem.interpreter_fallback);
+    try std.testing.expectEqual(@as(usize, 3), disp.compiled_funcs.items.len);
+    for (0..3) |idx| {
+        var found = false;
+        for (disp.compiled_funcs.items) |cf| {
+            if (cf.func_idx == idx) found = true;
+        }
+        try std.testing.expect(found);
+    }
+}
+
+test "LoongArch 64 SIMD JIT: Dot Product Values" {
+    if (comptime builtin.cpu.arch != .loongarch64) return;
+    const a = std.testing.allocator;
+    // Strict form: the wrapping corner (every product 2^30,
+    // every sum 2^31), mixed signs, and a zero operand.
+    const s_min = pack(16, &.{ 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000 });
+    try checkBinop(a, .simd_i32x4_dot_i16x8_s_helper, s_min, s_min, refDotI16x8S(s_min, s_min));
+    const s_a = pack(16, &.{ 0xFFFC, 0x0003, 0x8000, 0x7FFF, 0xFFFF, 0x0001, 0x4000, 0xC000 });
+    const s_b = pack(16, &.{ 0x03E8, 0xF830, 0x0002, 0xFFFE, 0x8000, 0x7FFF, 0xFFFF, 0x0001 });
+    try checkBinop(a, .simd_i32x4_dot_i16x8_s_helper, s_a, s_b, refDotI16x8S(s_a, s_b));
+    try checkBinop(a, .simd_i32x4_dot_i16x8_s_helper, 0, s_b, refDotI16x8S(0, s_b));
+    // Relaxed pairwise form: the wrapping corner (every pair
+    // sums to 32768, which wraps to -32768 in i16) and mixed
+    // signs across the pairs.
+    const p_min = pack(8, &.{ 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80 });
+    try checkBinop(a, .simd_i32x4_dot_i8x16_s_helper, p_min, p_min, refDotI8x16S(p_min, p_min));
+    const p_a = pack(8, &.{ 0x80, 0x7F, 0xFF, 0x01, 0x40, 0xC0, 0x7F, 0x80, 0x00, 0x05, 0xFB, 0x64, 0x9C, 0x02, 0xFE, 0x2A });
+    const p_b = pack(8, &.{ 0x7F, 0x7F, 0x80, 0x80, 0x03, 0x03, 0xFE, 0xFE, 0x09, 0xF7, 0x0B, 0xF5, 0x01, 0xFF, 0x7F, 0x80 });
+    try checkBinop(a, .simd_i32x4_dot_i8x16_s_helper, p_a, p_b, refDotI8x16S(p_a, p_b));
+    // Relaxed four-lane form: the corner where a pairwise
+    // 16-bit sum would wrap (pairs of 16384 products, exact
+    // group sum 65536), and an asymmetric pattern whose first
+    // group separates the pairing (pair sums 32768 and 0).
+    try checkBinop(a, .simd_i32x4_dot_i8x16_u_helper, p_min, p_min, refDotI8x16AddS(p_min, p_min));
+    const g_a = pack(8, &.{ 0x80, 0x80, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0xFF, 0xFE, 0xFD, 0xFC, 0x7F, 0x7F, 0x7F, 0x7F });
+    const g_b = pack(8, &.{ 0x80, 0x80, 0x05, 0x07, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0x02, 0x02, 0x02, 0x02 });
+    try checkBinop(a, .simd_i32x4_dot_i8x16_u_helper, g_a, g_b, refDotI8x16AddS(g_a, g_b));
+    try checkBinop(a, .simd_i32x4_dot_i8x16_u_helper, p_a, p_b, refDotI8x16AddS(p_a, p_b));
+    // Delivery into / staging out of the FP bank, as in the
+    // LA-U4 value test: the first operand lands in f5
+    // (encoded 32 + 5) and the dot consumes it from there.
+    {
+        const seq = [_]MachInstr{
+            constInstr(32 + 5, 0),
+            constInstr(LA_A2, 1),
+            .{ .kind = .simd_i32x4_dot_i16x8_s_helper, .rd = LA_A0, .rn = 32 + 5, .rm = LA_A2, .mem_offset = CTX_SLOT },
+        };
+        const got = try runSeq(a, &.{ s_a, s_b }, &seq, null);
+        try std.testing.expectEqual(refDotI16x8S(s_a, s_b), got);
+    }
+}
