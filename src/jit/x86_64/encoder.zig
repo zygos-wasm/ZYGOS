@@ -2,6 +2,7 @@ const std = @import("std");
 const jit = @import("../../jit_impl.zig");
 const registers = @import("registers.zig");
 const emit_simd = @import("emit_simd.zig");
+const emit_simd_shuffle = @import("emit_simd_shuffle.zig");
 const emit_control = @import("emit_control.zig");
 const emit_gc_eh = @import("emit_gc_eh.zig");
 const gc_sp = @import("../gc_statepoints.zig");
@@ -435,6 +436,7 @@ pub const X64Encoder = struct {
     pub fn encode(self: *X64Encoder, instr: MachInstr) !void {
         self.current_gc_roots = instr.gc_roots;
         if (try registers.encodeScalarOrMemory(self, instr)) return;
+        if (try emit_simd_shuffle.encodeShuffleHelper(self, instr)) return;
         if (try emit_simd.encodeSimdOrRuntimeHelper(self, instr)) return;
         if (try emit_gc_eh.encodeGcEhOrTailCall(self, instr)) return;
         if (try emit_control.encodeControlOrCall(self, instr)) return;

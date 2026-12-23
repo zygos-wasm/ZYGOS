@@ -108,6 +108,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/hpack_test.zig", .step_name = "hpack-test", .step_desc = "Run RFC 7541 HPACK unit tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/qpack_test.zig", .step_name = "qpack-test", .step_desc = "Run RFC 9204 QPACK unit tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/codegen_peephole_test.zig", .step_name = "peephole-test", .step_desc = "Run Peephole Codegen tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/i8x16_shuffle_jit_test.zig", .step_name = "i8x16-shuffle-jit-test", .step_desc = "Run i8x16.shuffle JIT presence and value tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/jit_bce_test.zig", .step_name = "bce-test", .step_desc = "Run Static Bounds Check Elimination tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/cluster_fuzz_harness.zig", .step_name = "cluster-fuzz-test", .step_desc = "Run Cluster Fuzz Harness tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/fuzz_regression_replay.zig", .step_name = "fuzz-replay-test", .step_desc = "Run Fuzz Regression Replay tests", .install_bin = false, .in_test_step = true },
@@ -133,6 +134,8 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/lockfree_concurrency_test.zig", .step_name = "lockfree-test", .step_desc = "Run Lock-Free Concurrency & Futex tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/riscv64_test.zig", .step_name = "riscv64-test", .step_desc = "Run RISC-V 64-bit Codegen & RVV 1.0 tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/riscv64_jit_exec_test.zig", .step_name = "riscv64-jit-exec-test", .step_desc = "Run RISC-V 64-bit Native JIT End-to-End Execution tests", .install_bin = false, .in_test_step = false },
+    .{ .file = "tests/riscv64_simd_jit_exec_test.zig", .step_name = "riscv64-simd-jit-exec-test", .step_desc = "Run RISC-V 64-bit SIMD JIT Execution tests", .install_bin = false, .in_test_step = false },
+    .{ .file = "tests/aarch64_simd_jit_exec_test.zig", .step_name = "aarch64-simd-jit-exec-test", .step_desc = "Run AArch64 SIMD JIT Execution tests", .install_bin = false, .in_test_step = false },
     .{ .file = "tests/loongarch64_jit_exec_test.zig", .step_name = "loongarch64-jit-exec-test", .step_desc = "Run LoongArch 64-bit Native JIT End-to-End Execution tests", .install_bin = false, .in_test_step = false },
     .{ .file = "tests/loongarch64_tls_jit_exec_test.zig", .step_name = "loongarch64-tls-jit-exec-test", .step_desc = "Run LoongArch 64-bit TLS JIT Execution tests", .install_bin = false, .in_test_step = false },
     .{ .file = "tests/loongarch64_simd_jit_exec_test.zig", .step_name = "loongarch64-simd-jit-exec-test", .step_desc = "Run LoongArch 64-bit SIMD JIT Execution tests", .install_bin = false, .in_test_step = false },
@@ -232,7 +235,8 @@ pub fn registerTests(
                     std.mem.eql(u8, sn, "riscv64-jit-exec-test") or
                     std.mem.eql(u8, sn, "gc-arch-test") or
                     std.mem.eql(u8, sn, "call-ref-pic-arch-test"),
-                .aarch64 => std.mem.eql(u8, sn, "arm64-hardening-test") or
+                .aarch64 => std.mem.eql(u8, sn, "aarch64-simd-jit-exec-test") or
+                    std.mem.eql(u8, sn, "arm64-hardening-test") or
                     std.mem.eql(u8, sn, "jit-codegen-test") or
                     std.mem.eql(u8, sn, "jit-exec-test") or
                     std.mem.eql(u8, sn, "gdb-server-test") or
@@ -258,6 +262,16 @@ pub fn registerTests(
         if (std.mem.eql(u8, entry.file, "tests/riscv64_jit_exec_test.zig")) {
             const build_rv_jit_step = b.step("riscv64-jit-exec-bin", "Build RISC-V 64 live JIT execution test binary");
             build_rv_jit_step.dependOn(&b.addInstallArtifact(test_exe, .{}).step);
+        }
+
+        if (std.mem.eql(u8, entry.file, "tests/aarch64_simd_jit_exec_test.zig")) {
+            const build_a64_simd_step = b.step("aarch64-simd-jit-exec-bin", "Build AArch64 SIMD JIT execution test binary");
+            build_a64_simd_step.dependOn(&b.addInstallArtifact(test_exe, .{}).step);
+        }
+
+        if (std.mem.eql(u8, entry.file, "tests/riscv64_simd_jit_exec_test.zig")) {
+            const build_rv_simd_step = b.step("riscv64-simd-jit-exec-bin", "Build RISC-V 64 SIMD JIT execution test binary");
+            build_rv_simd_step.dependOn(&b.addInstallArtifact(test_exe, .{}).step);
         }
 
         if (std.mem.eql(u8, entry.file, "tests/loongarch64_jit_exec_test.zig")) {

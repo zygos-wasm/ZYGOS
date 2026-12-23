@@ -263,6 +263,7 @@ pub const MachInstrKind = enum {
     simd_v128_load_helper,
     simd_v128_const_helper,
     simd_i8x16_add_helper,
+    simd_i8x16_shuffle_helper,
     simd_i8x16_swizzle_helper,
     relaxed_swizzle_helper,
     relaxed_fma_helper,
@@ -417,6 +418,7 @@ pub const IrOtherTag = struct {
     pub const simd_i16x8_sub: u32 = 0xFD00 | 0x91;
     pub const simd_i64x2_add: u32 = 0xFD00 | 0xCE;
     pub const simd_i64x2_sub: u32 = 0xFD00 | 0xD1;
+    pub const simd_i8x16_shuffle: u32 = 0xFD00 | 0x0D;
     pub const simd_i32x4_dot_i8x16_s: u32 = 0xFD00 | 0x112;
     pub const simd_i32x4_dot_i8x16_u: u32 = 0xFD00 | 0x113;
     pub const wasmfx_cont_new: u32 = 0xE000;

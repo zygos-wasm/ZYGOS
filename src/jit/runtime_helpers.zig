@@ -41,6 +41,21 @@ pub fn jit_i8x16_add(ctx: *JitContext, a_ptr: *const u128, b_ptr: *const u128) c
     return &ctx.simd_pool[idx];
 }
 
+pub fn jit_i8x16_shuffle(ctx: *JitContext, a_ptr: *const u128, b_ptr: *const u128, mask_lo: u64, mask_hi: u64) callconv(.c) *const u128 {
+    const idx = ctx.simd_index;
+    ctx.simd_index = (idx + 1) % 1024;
+    const a: [16]u8 = @bitCast(a_ptr.*);
+    const b: [16]u8 = @bitCast(b_ptr.*);
+    const mask: [16]u8 = @bitCast(@as(u128, mask_lo) | (@as(u128, mask_hi) << 64));
+    var res: [16]u8 = undefined;
+    for (0..16) |i| {
+        const lane = mask[i] & 31;
+        res[i] = if (lane < 16) a[lane] else b[lane - 16];
+    }
+    ctx.simd_pool[idx] = @bitCast(res);
+    return &ctx.simd_pool[idx];
+}
+
 pub fn jit_v128_and(ctx: *JitContext, a_ptr: *const u128, b_ptr: *const u128) callconv(.c) *const u128 {
     const idx = ctx.simd_index;
     ctx.simd_index = (idx + 1) % 1024;

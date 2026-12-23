@@ -407,6 +407,28 @@ pub fn emitPrefixOp(
                     try cfg.setVregType(dst, .v128);
                     try vstack.append(dst);
                 },
+                0x0D => { // i8x16.shuffle
+                    var lanes: [16]u8 = undefined;
+                    for (&lanes) |*b| b.* = try dec.readByte();
+                    const const_idx = @as(u32, @intCast(cfg.simd_consts.items.len));
+                    try cfg.simd_consts.append(@as(u128, @bitCast(lanes)));
+                    if (vstack.items.len >= 2) {
+                        const b = vstack.pop().?;
+                        const a = vstack.pop().?;
+                        const dst = try cfg.allocVreg();
+                        var bb = cfg.getBlock(current_block);
+                        try bb.addInstr(.{
+                            .op = .other,
+                            .dst = .{ .vreg = dst },
+                            .src1 = .{ .vreg = a },
+                            .src2 = .{ .vreg = b },
+                            .alignment = IrOtherTag.simd_i8x16_shuffle,
+                            .extra = const_idx,
+                        });
+                        try cfg.setVregType(dst, .v128);
+                        try vstack.append(dst);
+                    }
+                },
                 0x6E => { // i8x16.add
                     if (vstack.items.len >= 2) {
                         const b = vstack.pop().?;

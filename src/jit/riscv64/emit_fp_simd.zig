@@ -432,6 +432,20 @@ pub fn encodeRiscV64FpSimdControl(e: *RiscV64Encoder, instr: MachInstr) !bool {
             try emitRestoreCallerRegs(e, rd);
             return true;
         },
+        .simd_i8x16_shuffle_helper => {
+            try emitSaveCallerRegs(e);
+            try e.emitLoadSignedOffset(RV_A0, RV_FP, instr.mem_offset, RV_T0, 3);
+            try loadSavedRegOrDirect(e, RV_A1, rn);
+            try loadSavedRegOrDirect(e, RV_A2, rm);
+            const val: u128 = if (e.cfg) |c| c.simd_consts.items[@intCast(instr.imm)] else @intCast(@as(u64, @bitCast(instr.imm)));
+            const low: u64 = @truncate(val);
+            const high: u64 = @truncate(val >> 64);
+            try e.emitLoadImm(RV_A3, @bitCast(low));
+            try e.emitLoadImm(RV_A4, @bitCast(high));
+            try emitCallFn(e, @intFromPtr(&jit.jit_i8x16_shuffle));
+            try emitRestoreCallerRegs(e, rd);
+            return true;
+        },
         .simd_v128_not_helper => {
             try emitSaveCallerRegs(e);
             try e.emitLoadSignedOffset(RV_A0, RV_FP, instr.mem_offset, RV_T0, 3);

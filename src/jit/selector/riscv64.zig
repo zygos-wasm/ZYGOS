@@ -476,6 +476,19 @@ pub fn selectInstructionsRiscV64(
                     try output.append(.{ .kind = .sxtw, .rd = dst, .rn = src, .op_size = 64 });
                     try storeIfSpilled(&output, instr.dst, reg_map, num_locals, dst);
                 },
+                .other => {
+                    const IrOtherTag = @import("mach.zig").IrOtherTag;
+                    if (instr.alignment == IrOtherTag.simd_i8x16_shuffle) {
+                        const dst = resolveDstRiscV64(instr.dst, reg_map, RV_T0);
+                        const a = try riscv64MaterializeOperand(&output, instr.src1, reg_map, num_locals, RV_T1, 64);
+                        const b = try riscv64MaterializeOperand(&output, instr.src2, reg_map, num_locals, RV_T2, 64);
+                        const ctx_slot: i32 = -@as(i32, @intCast((num_locals + 1) * 8));
+                        try output.append(.{ .kind = .simd_i8x16_shuffle_helper, .rd = dst, .rn = a, .rm = b, .imm = @intCast(instr.extra), .mem_offset = ctx_slot });
+                        try storeIfSpilled(&output, instr.dst, reg_map, num_locals, dst);
+                    } else {
+                        try output.append(.{ .kind = .deopt_trap, .jump_target = instr.wasm_pc, .imm = @intCast(num_locals) });
+                    }
+                },
                 else => try output.append(.{ .kind = .deopt_trap, .jump_target = instr.wasm_pc, .imm = @intCast(num_locals) }),
             }
         }

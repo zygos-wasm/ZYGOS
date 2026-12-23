@@ -714,6 +714,12 @@ pub fn selectInstructionsArm64(
                         const a = resolveRegGeneric(instr.src1, reg_map, 1);
                         const b = resolveRegGeneric(instr.src2, reg_map, 2);
                         try output.append(.{ .kind = .sve_add_vec, .rd = dst, .rn = a, .rm = b, .imm = 0 });
+                    } else if (instr.alignment == IrOtherTag.simd_i8x16_shuffle) {
+                        const dst = resolveRegGeneric(instr.dst, reg_map, 0);
+                        const a = resolveRegGeneric(instr.src1, reg_map, 14);
+                        const b = resolveRegGeneric(instr.src2, reg_map, 15);
+                        const ctx_slot: i32 = -@as(i32, @intCast((num_locals + 1) * 8));
+                        try output.append(.{ .kind = .simd_i8x16_shuffle_helper, .rd = dst, .rn = a, .rm = b, .imm = @intCast(instr.extra), .mem_offset = ctx_slot });
                     } else if (instr.alignment == IrOtherTag.simd_i32x4_dot_i8x16_s) {
                         const dst = resolveRegGeneric(instr.dst, reg_map, 0);
                         const a = resolveRegGeneric(instr.src1, reg_map, 1);

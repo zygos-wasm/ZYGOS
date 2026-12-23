@@ -408,11 +408,12 @@ pub fn selectInstructionsLoongArch64(
                 },
                 .other => {
                     // The lane-wise additions and subtractions
-                    // the builder tags onto .other select to the
-                    // helper kinds the shared SIMD selector names;
-                    // every other tag (the dot products among
-                    // them) refuses by name below.
+                    // and the shuffle the builder tags onto .other
+                    // select to the helper kinds the shared SIMD
+                    // selector names; every other tag (the dot
+                    // products among them) refuses by name below.
                     const kind: scalar.MachInstrKind = switch (instr.alignment) {
+                        mach.IrOtherTag.simd_i8x16_shuffle => .simd_i8x16_shuffle_helper,
                         mach.IrOtherTag.simd_i16x8_add => .simd_i16x8_add_helper,
                         mach.IrOtherTag.simd_i16x8_sub => .simd_i16x8_sub_helper,
                         mach.IrOtherTag.simd_i32x4_add => .simd_i32x4_add_helper,
@@ -425,7 +426,7 @@ pub fn selectInstructionsLoongArch64(
                     const a = try loongArch64MaterializeOperand(&output, instr.src1, reg_map, num_locals, LA_T0, 64);
                     const b = try loongArch64MaterializeOperand(&output, instr.src2, reg_map, num_locals, LA_T1, 64);
                     const ctx_slot: i32 = -@as(i32, @intCast((num_locals + 1) * 8));
-                    try output.append(.{ .kind = kind, .rd = dst, .rn = a, .rm = b, .mem_offset = ctx_slot });
+                    try output.append(.{ .kind = kind, .rd = dst, .rn = a, .rm = b, .imm = @intCast(instr.extra), .mem_offset = ctx_slot });
                     try storeIfSpilled(&output, instr.dst, reg_map, num_locals, dst);
                 },
                 .avx512_vpmaddwd => return error.UnsupportedLoongArchOp,

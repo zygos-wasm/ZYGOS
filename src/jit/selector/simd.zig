@@ -591,6 +591,16 @@ fn selectSimdAndAtomicWaitX64Body(
                 });
                 return true;
             }
+            if (instr.alignment == IrOtherTag.simd_i8x16_shuffle) {
+                try output.append(.{
+                    .kind = .simd_i8x16_shuffle_helper,
+                    .rd = resolveReg(instr.dst, reg_map),
+                    .rn = resolveReg(instr.src1, reg_map),
+                    .rm = resolveReg(instr.src2, reg_map),
+                    .imm = @intCast(instr.extra),
+                });
+                return true;
+            }
             const helper_kind: MachInstrKind = switch (instr.alignment) {
                 IrOtherTag.simd_i16x8_add => .simd_i16x8_add_helper,
                 IrOtherTag.simd_i16x8_sub => .simd_i16x8_sub_helper,

@@ -117,6 +117,68 @@ fn emitVectorBinop(e: *LoongArch64MachEncoder, instr: MachInstr, op17: u17) !voi
     try deliverPtr(e, instr.rd);
 }
 
+/// ld.bu rd, rj, imm12 (unsigned byte load, opcode field
+/// 0x0A8 at bit 22).
+fn emitLdBu(e: *LoongArch64MachEncoder, rd: u8, rj: u8, offset: i32) !void {
+    const uimm: u32 = @bitCast(offset);
+    try e.emitWord(@as(u32, rd) |
+        (@as(u32, rj) << 5) |
+        ((uimm & 0xFFF) << 10) |
+        (@as(u32, 0x0A8) << 22));
+}
+
+/// st.b rs, rj, imm12 (byte store, opcode field 0x0A4 at
+/// bit 22; the low field is the source register).
+fn emitStB(e: *LoongArch64MachEncoder, rs: u8, rj: u8, offset: i32) !void {
+    const uimm: u32 = @bitCast(offset);
+    try e.emitWord(@as(u32, rs) |
+        (@as(u32, rj) << 5) |
+        ((uimm & 0xFFF) << 10) |
+        (@as(u32, 0x0A4) << 22));
+}
+
+/// i8x16.shuffle: the lane mask is a CFG constant, so the
+/// selection is specialized at emission time -- each result
+/// byte is copied with a byte load/store pair from the operand
+/// the mask names. The single-instruction form, vshuf.b, takes
+/// its index space from the concatenation of its two source
+/// registers (bench-proven), but it needs the mask and both
+/// sources live in vector registers at once and this backend
+/// reserves only the vr30/vr31 scratch pair; the scalar gather
+/// keeps the no-call contract of this file and touches no
+/// vector register. The result slot is claimed first (its
+/// address stays in LA_T2); the first operand is staged next
+/// and its lanes are copied with the byte temporary in the
+/// scratch the staging did not take; the second operand is
+/// staged last, when the first operand's pointer is dead, so
+/// its lanes can use the other scratch as the temporary.
+fn emitVectorShuffle(e: *LoongArch64MachEncoder, instr: MachInstr) !void {
+    const lanes: [16]u8 = @bitCast(if (e.cfg) |c|
+        c.simd_consts.items[@intCast(instr.imm)]
+    else
+        @as(u128, @intCast(@as(u64, @bitCast(instr.imm)))));
+    try emitAllocSimdSlot(e, instr.mem_offset);
+    const a = try stagePtr(e, instr.rn, LA_T0);
+    const tmp_a: u8 = if (a == LA_T0) LA_T1 else LA_T0;
+    for (0..16) |i| {
+        const lane = lanes[i];
+        if (lane < 16) {
+            try emitLdBu(e, tmp_a, a, @intCast(lane));
+            try emitStB(e, tmp_a, LA_T2, @intCast(i));
+        }
+    }
+    const b = try stagePtr(e, instr.rm, LA_T1);
+    const tmp_b: u8 = if (b == LA_T1) LA_T0 else LA_T1;
+    for (0..16) |i| {
+        const lane = lanes[i];
+        if (lane >= 16) {
+            try emitLdBu(e, tmp_b, b, @intCast(lane - 16));
+            try emitStB(e, tmp_b, LA_T2, @intCast(i));
+        }
+    }
+    try deliverPtr(e, instr.rd);
+}
+
 /// v128.const: the constant's two halves are stored into a
 /// fresh pool slot. With no CFG at hand (hand-built encodings in
 /// tests) the immediate itself is the low half, mirroring the
@@ -214,6 +276,7 @@ pub fn encodeLoongArch64Simd(e: *LoongArch64MachEncoder, instr: MachInstr) !bool
             try emitVst(e, LA_VT0, LA_T2, 0);
             try deliverPtr(e, instr.rd);
         },
+        .simd_i8x16_shuffle_helper => try emitVectorShuffle(e, instr),
         .simd_v128_const_helper => try emitVectorConst(e, instr),
         .simd_v128_load_helper => try emitVectorLoad(e, instr),
         else => return false,

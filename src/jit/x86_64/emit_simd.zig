@@ -115,7 +115,7 @@ pub fn queryAvx512SubFeatures() Avx512SubFeatures {
     return res;
 }
 
-fn emitAllocSimdPoolSlot(self: *X64Encoder) !void {
+pub fn emitAllocSimdPoolSlot(self: *X64Encoder) !void {
     try self.emitMemOp(&[_]u8{0x8B}, @backingInt(X64Reg.r11), self.contextBaseReg(), self.contextOffset(), true);
 
     const simd_idx_off: i32 = @intCast(@offsetOf(JitContext, "simd_index"));
@@ -174,7 +174,7 @@ fn emitMemBulkHelper(self: *X64Encoder, instr: MachInstr, target_fn: usize) !voi
     try emitCallR11(self, target_fn);
 }
 
-fn emitVex128Mem(self: *X64Encoder, opcode: u8, xmm: u3, base: u8) !void {
+pub fn emitVex128Mem(self: *X64Encoder, opcode: u8, xmm: u3, base: u8) !void {
     const low3: u3 = @intCast(base & 7);
     if (base >= 8) {
         try self.emitSlice(&[_]u8{ 0xC4, 0xC1, 0x7A, opcode });

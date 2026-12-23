@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 
 /// Extended CPU feature detection (x86_64, x86, ARM, AArch64, RISC-V)
 pub const CpuFeature = enum {
+    ssse3,
     sse4_1,
     sse4_2,
     avx,
@@ -47,6 +48,7 @@ fn compileTimeHasFeature(feature: CpuFeature) bool {
     const arch = builtin.cpu.arch;
     if (arch == .x86_64 or arch == .x86) {
         return switch (feature) {
+            .ssse3 => builtin.cpu.features.isEnabled(@backingInt(std.Target.x86.Feature.ssse3)),
             .sse4_1 => builtin.cpu.features.isEnabled(@backingInt(std.Target.x86.Feature.sse4_1)),
             .sse4_2 => builtin.cpu.features.isEnabled(@backingInt(std.Target.x86.Feature.sse4_2)),
             .avx => builtin.cpu.features.isEnabled(@backingInt(std.Target.x86.Feature.avx)),
@@ -128,6 +130,7 @@ pub fn hasFeature(feature: CpuFeature) bool {
         const leaf7 = if (max_leaf >= 7) cpuid(7) else CpuidResult{ .eax = 0, .ebx = 0, .ecx = 0, .edx = 0 };
 
         switch (feature) {
+            .ssse3 => return (leaf1.ecx & (1 << 9)) != 0,
             .sse4_1 => return (leaf1.ecx & (1 << 19)) != 0,
             .sse4_2 => return (leaf1.ecx & (1 << 20)) != 0,
             .popcnt => return (leaf1.ecx & (1 << 23)) != 0,

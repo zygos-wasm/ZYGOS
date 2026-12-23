@@ -336,3 +336,133 @@ test "LoongArch 64 SIMD JIT: Native v128 Load from Context Memory" {
         try std.testing.expectEqual(@as(u128, @bitCast(bytes)), got);
     }
 }
+
+// ----------------------------------------------------------------
+// i8x16.shuffle (343d): presence at the dispatcher level and
+// values at the encoder level, over the same patterns the host
+// battery uses. The reference transcribes the interpreter's
+// shuffle (src/vm/instructions/simd.zig, case 13).
+// ----------------------------------------------------------------
+
+const shuffle_patterns = [_][16]u8{
+    .{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 }, // identity
+    .{ 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0 }, // reverse
+    .{ 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23 }, // interleave low
+    .{ 8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31 }, // interleave high
+    .{ 16, 17, 18, 19, 20, 21, 22, 23, 0, 1, 2, 3, 4, 5, 6, 7 }, // low halves swapped
+    .{ 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16 }, // all from the second operand, reversed
+    .{ 5, 5, 21, 5, 21, 0, 31, 16, 7, 23, 7, 23, 3, 19, 29, 13 }, // arbitrary, with repeats
+};
+
+fn refShuffle(x: u128, y: u128, lanes: [16]u8) u128 {
+    const xa: [16]u8 = @bitCast(x);
+    const ya: [16]u8 = @bitCast(y);
+    var res: [16]u8 = undefined;
+    for (0..16) |i| {
+        const ln = lanes[i];
+        res[i] = if (ln < 16) xa[ln] else ya[ln - 16];
+    }
+    return @bitCast(res);
+}
+
+fn buildShuffleModule(a: std.mem.Allocator) ![]u8 {
+    var wasm = std.ArrayList(u8).empty;
+    errdefer wasm.deinit(a);
+    try wasm.appendSlice(a, &.{ 0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00 });
+    try appendSection(&wasm, a, 1, &.{ 1, 0x60, 0x02, 0x7B, 0x7B, 0x01, 0x7B });
+    var funcs = std.ArrayList(u8).empty;
+    defer funcs.deinit(a);
+    try funcs.append(a, shuffle_patterns.len);
+    for (0..shuffle_patterns.len) |_| try funcs.append(a, 0);
+    try appendSection(&wasm, a, 3, funcs.items);
+    var code = std.ArrayList(u8).empty;
+    defer code.deinit(a);
+    try code.append(a, shuffle_patterns.len);
+    for (shuffle_patterns) |lanes| {
+        try code.append(a, 24); // body size
+        try code.appendSlice(a, &.{ 0x00, 0x20, 0x00, 0x20, 0x01, 0xFD, 0x0D });
+        try code.appendSlice(a, &lanes);
+        try code.append(a, 0x0B);
+    }
+    try appendSection(&wasm, a, 10, code.items);
+    return wasm.toOwnedSlice(a);
+}
+
+test "LoongArch 64 SIMD JIT: i8x16.shuffle Compiled Presence, by Index" {
+    if (comptime builtin.cpu.arch != .loongarch64) return;
+    const a = std.testing.allocator;
+    const wasm = try buildShuffleModule(a);
+    defer a.free(wasm);
+    var module = try zygos.parseAndValidate(a, wasm);
+    defer module.deinit();
+    var store = zygos.Store.init(a);
+    defer store.deinit();
+    var linker = zygos.Linker.init(a);
+    defer linker.deinit();
+    const instance = try zygos.instantiate(a, &store, &module, &linker);
+    defer instance.deinit();
+    store.active_instance = instance;
+    const disp = try jit.compileModuleJit(a, &module, false);
+    defer {
+        disp.detachFromStore(&store);
+        if (disp.decRef()) {
+            disp.deinit();
+            a.destroy(disp);
+        }
+    }
+    disp.attachToStore(&store);
+    try std.testing.expect(!disp.jit_mem.interpreter_fallback);
+    try std.testing.expectEqual(@as(usize, shuffle_patterns.len), disp.compiled_funcs.items.len);
+    for (0..shuffle_patterns.len) |idx| {
+        var found = false;
+        for (disp.compiled_funcs.items) |cf| {
+            if (cf.func_idx == idx) found = true;
+        }
+        try std.testing.expect(found);
+    }
+}
+
+fn checkShuffle(a: std.mem.Allocator, x: u128, y: u128, lanes: [16]u8) !void {
+    const seq = [_]MachInstr{
+        constInstr(LA_A1, 0),
+        constInstr(LA_A2, 1),
+        .{ .kind = .simd_i8x16_shuffle_helper, .rd = LA_A0, .rn = LA_A1, .rm = LA_A2, .imm = 2, .mem_offset = CTX_SLOT },
+    };
+    const got = try runSeq(a, &.{ x, y, @as(u128, @bitCast(lanes)) }, &seq, null);
+    try std.testing.expectEqual(refShuffle(x, y, lanes), got);
+}
+
+test "LoongArch 64 SIMD JIT: i8x16.shuffle Gather Values per Pattern" {
+    if (comptime builtin.cpu.arch != .loongarch64) return;
+    const a = std.testing.allocator;
+    const x: u128 = @bitCast([16]u8{ 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F });
+    const y: u128 = @bitCast([16]u8{ 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF });
+    for (shuffle_patterns) |lanes| try checkShuffle(a, x, y, lanes);
+    const x2: u128 = @bitCast([16]u8{ 0x80, 0x01, 0xFE, 0x40, 0x20, 0xC0, 0x07, 0x88, 0x99, 0xAA, 0x55, 0x33, 0xCC, 0x0F, 0xF0, 0x77 });
+    const y2: u128 = @bitCast([16]u8{ 0x11, 0x92, 0x23, 0xB4, 0x35, 0xC6, 0x47, 0xD8, 0x59, 0xEA, 0x6B, 0xFC, 0x7D, 0x0E, 0x8F, 0x60 });
+    for (shuffle_patterns) |lanes| try checkShuffle(a, x2, y2, lanes);
+    // Operands staged out of the FP bank: the constants land
+    // in f5/f6 (encoded 32 + n) -- first one operand, then both,
+    // which is the case where the gather's byte temporary has
+    // to move out of the staged pointer's way.
+    {
+        const lanes = shuffle_patterns[3];
+        const seq = [_]MachInstr{
+            constInstr(32 + 5, 0),
+            constInstr(LA_A2, 1),
+            .{ .kind = .simd_i8x16_shuffle_helper, .rd = LA_A0, .rn = 32 + 5, .rm = LA_A2, .imm = 2, .mem_offset = CTX_SLOT },
+        };
+        const got = try runSeq(a, &.{ x, y, @as(u128, @bitCast(lanes)) }, &seq, null);
+        try std.testing.expectEqual(refShuffle(x, y, lanes), got);
+    }
+    {
+        const lanes = shuffle_patterns[6];
+        const seq = [_]MachInstr{
+            constInstr(32 + 5, 0),
+            constInstr(32 + 6, 1),
+            .{ .kind = .simd_i8x16_shuffle_helper, .rd = LA_A0, .rn = 32 + 5, .rm = 32 + 6, .imm = 2, .mem_offset = CTX_SLOT },
+        };
+        const got = try runSeq(a, &.{ x, y, @as(u128, @bitCast(lanes)) }, &seq, null);
+        try std.testing.expectEqual(refShuffle(x, y, lanes), got);
+    }
+}

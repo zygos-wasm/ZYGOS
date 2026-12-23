@@ -107,6 +107,7 @@ pub const runtime_helpers = @import("runtime_helpers.zig");
 pub const jit_v128_const = runtime_helpers.jit_v128_const;
 pub const jit_v128_load = runtime_helpers.jit_v128_load;
 pub const jit_i8x16_add = runtime_helpers.jit_i8x16_add;
+pub const jit_i8x16_shuffle = runtime_helpers.jit_i8x16_shuffle;
 pub const jit_v128_and = runtime_helpers.jit_v128_and;
 pub const jit_v128_or = runtime_helpers.jit_v128_or;
 pub const jit_v128_xor = runtime_helpers.jit_v128_xor;

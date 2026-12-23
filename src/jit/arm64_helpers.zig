@@ -285,6 +285,20 @@ pub fn encodeArm64Extended(encoder: anytype, instr: MachInstr) !bool {
             try emitRestoreX0To15(encoder, @intCast(instr.rd & 31));
             return true;
         },
+        .simd_i8x16_shuffle_helper => {
+            try emitSaveX0To15(encoder);
+            try encoder.emitLoadSignedOffset(0, 29, instr.mem_offset, true);
+            try emitLoadSavedOrReg(encoder, 1, instr.rn);
+            try emitLoadSavedOrReg(encoder, 2, instr.rm);
+            const val: u128 = if (encoder.cfg) |c| c.simd_consts.items[@intCast(instr.imm)] else @intCast(@as(u64, @bitCast(instr.imm)));
+            const low: u64 = @truncate(val);
+            const high: u64 = @truncate(val >> 64);
+            try encoder.emitMovImm(3, @bitCast(low), true);
+            try encoder.emitMovImm(4, @bitCast(high), true);
+            try emitCallFnPtr(encoder, @intFromPtr(&jit.jit_i8x16_shuffle));
+            try emitRestoreX0To15(encoder, @intCast(instr.rd & 31));
+            return true;
+        },
         .simd_v128_not_helper => {
             try emitSaveX0To15(encoder);
             try encoder.emitLoadSignedOffset(0, 29, instr.mem_offset, true);
