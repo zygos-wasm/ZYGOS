@@ -5,6 +5,7 @@ const IrInstr = jit.IrInstr;
 const ControlFlowGraph = jit.ControlFlowGraph;
 
 const scalar = @import("scalar.zig");
+const mach = @import("mach.zig");
 const la_mem = @import("loongarch64_mem.zig");
 const la_calls = @import("loongarch64_calls.zig");
 const MachInstr = scalar.MachInstr;
@@ -20,19 +21,21 @@ const storeIfSpilled = la_mem.storeIfSpilled;
 const loongArch64MaterializeOperand = la_mem.loongArch64MaterializeOperand;
 
 /// LoongArch 64-bit Mach instruction selection: the scalar,
-/// memory, call and helper surface of the backend. Frame access,
-/// integer and floating-point arithmetic, comparisons and
-/// branches, loads and stores with the shared bounds-check
-/// shape, direct and indirect calls, and the global_get /
-/// global_set / tls_base runtime helpers are selected; the SIMD
-/// surface, the atomic memory operations, the GC/EH operations,
-/// tail calls and call_ref are refused with
-/// error.UnsupportedLoongArchOp, which the compile driver turns
-/// into a per-function interpreter fallback. Nothing is silently
-/// dropped and nothing is approximated: the two hand-rolled
-/// LoongArch pipelines discarded unknown operations without a
-/// word, and the production path must never inherit that
-/// behavior.
+/// memory, call, helper and SIMD surface of the backend. Frame
+/// access, integer and floating-point arithmetic, comparisons
+/// and branches, loads and stores with the shared bounds-check
+/// shape, direct and indirect calls, the global_get /
+/// global_set / tls_base runtime helpers and the SIMD surface
+/// the CFG builder lowers (v128 load and constant, the bitwise
+/// operations and the lane-wise additions and subtractions) are
+/// selected; the SIMD dot products, the atomic memory
+/// operations, the GC/EH operations, tail calls and call_ref
+/// are refused with error.UnsupportedLoongArchOp, which the
+/// compile driver turns into a per-function interpreter
+/// fallback. Nothing is silently dropped and nothing is
+/// approximated: the two hand-rolled LoongArch pipelines
+/// discarded unknown operations without a word, and the
+/// production path must never inherit that behavior.
 ///
 /// One scope boundary is enforced here, by name: spilled
 /// allocations are refused with error.UnsupportedLoongArchSpill.
@@ -368,6 +371,64 @@ pub fn selectInstructionsLoongArch64(
                     try output.append(.{ .kind = .conv_op, .rd = dst, .rn = rn, .imm = @backingInt(ck) });
                     try storeIfSpilled(&output, instr.dst, reg_map, num_locals, dst);
                 },
+                .simd_v128_const => {
+                    const dst = resolveDstLoongArch64(instr.dst, reg_map, LA_T0);
+                    const ctx_slot: i32 = -@as(i32, @intCast((num_locals + 1) * 8));
+                    try output.append(.{ .kind = .simd_v128_const_helper, .rd = dst, .imm = @intCast(instr.extra), .mem_offset = ctx_slot });
+                    try storeIfSpilled(&output, instr.dst, reg_map, num_locals, dst);
+                },
+                .simd_v128_load => {
+                    const dst = resolveDstLoongArch64(instr.dst, reg_map, LA_T0);
+                    const base = try loongArch64MaterializeOperand(&output, instr.src1, reg_map, num_locals, LA_T1, if (cfg.is_mem64) 64 else 32);
+                    const ctx_slot: i32 = -@as(i32, @intCast((num_locals + 1) * 8));
+                    try output.append(.{ .kind = .simd_v128_load_helper, .rd = dst, .rn = base, .imm = @intCast(instr.extra), .mem_offset = ctx_slot });
+                    try storeIfSpilled(&output, instr.dst, reg_map, num_locals, dst);
+                },
+                .simd_i8x16_add, .simd_v128_and, .simd_v128_or, .simd_v128_xor => {
+                    const dst = resolveDstLoongArch64(instr.dst, reg_map, LA_T0);
+                    const a = try loongArch64MaterializeOperand(&output, instr.src1, reg_map, num_locals, LA_T0, 64);
+                    const b = try loongArch64MaterializeOperand(&output, instr.src2, reg_map, num_locals, LA_T1, 64);
+                    const ctx_slot: i32 = -@as(i32, @intCast((num_locals + 1) * 8));
+                    const kind: scalar.MachInstrKind = switch (instr.op) {
+                        .simd_i8x16_add => .simd_i8x16_add_helper,
+                        .simd_v128_and => .simd_v128_and_helper,
+                        .simd_v128_or => .simd_v128_or_helper,
+                        .simd_v128_xor => .simd_v128_xor_helper,
+                        else => unreachable,
+                    };
+                    try output.append(.{ .kind = kind, .rd = dst, .rn = a, .rm = b, .mem_offset = ctx_slot });
+                    try storeIfSpilled(&output, instr.dst, reg_map, num_locals, dst);
+                },
+                .simd_v128_not => {
+                    const dst = resolveDstLoongArch64(instr.dst, reg_map, LA_T0);
+                    const a = try loongArch64MaterializeOperand(&output, instr.src1, reg_map, num_locals, LA_T0, 64);
+                    const ctx_slot: i32 = -@as(i32, @intCast((num_locals + 1) * 8));
+                    try output.append(.{ .kind = .simd_v128_not_helper, .rd = dst, .rn = a, .mem_offset = ctx_slot });
+                    try storeIfSpilled(&output, instr.dst, reg_map, num_locals, dst);
+                },
+                .other => {
+                    // The lane-wise additions and subtractions
+                    // the builder tags onto .other select to the
+                    // helper kinds the shared SIMD selector names;
+                    // every other tag (the dot products among
+                    // them) refuses by name below.
+                    const kind: scalar.MachInstrKind = switch (instr.alignment) {
+                        mach.IrOtherTag.simd_i16x8_add => .simd_i16x8_add_helper,
+                        mach.IrOtherTag.simd_i16x8_sub => .simd_i16x8_sub_helper,
+                        mach.IrOtherTag.simd_i32x4_add => .simd_i32x4_add_helper,
+                        mach.IrOtherTag.simd_i32x4_sub => .simd_i32x4_sub_helper,
+                        mach.IrOtherTag.simd_i64x2_add => .simd_i64x2_add_helper,
+                        mach.IrOtherTag.simd_i64x2_sub => .simd_i64x2_sub_helper,
+                        else => return error.UnsupportedLoongArchOp,
+                    };
+                    const dst = resolveDstLoongArch64(instr.dst, reg_map, LA_T0);
+                    const a = try loongArch64MaterializeOperand(&output, instr.src1, reg_map, num_locals, LA_T0, 64);
+                    const b = try loongArch64MaterializeOperand(&output, instr.src2, reg_map, num_locals, LA_T1, 64);
+                    const ctx_slot: i32 = -@as(i32, @intCast((num_locals + 1) * 8));
+                    try output.append(.{ .kind = kind, .rd = dst, .rn = a, .rm = b, .mem_offset = ctx_slot });
+                    try storeIfSpilled(&output, instr.dst, reg_map, num_locals, dst);
+                },
+                .avx512_vpmaddwd => return error.UnsupportedLoongArchOp,
                 .unreachable_trap => try output.append(.{ .kind = .ud2 }),
                 .jump => {
                     const target: u32 = if (instr.extra == 0 and instr.src1 == .imm_i32 and instr.src1.imm_i32 >= 0)
@@ -432,8 +493,8 @@ pub fn selectInstructionsLoongArch64(
                 // call_ref, the exception-handling surface and the
                 // GC operations have no LoongArch selection yet and
                 // refuse by name, as do all remaining operations
-                // (SIMD, atomics, memory.grow and friends) through
-                // the else branch.
+                // (atomics, memory.grow and friends) through the
+                // else branch.
                 .return_call, .return_call_indirect, .call_ref, .return_call_ref, .throw_exception, .rethrow_exception, .load_exception_param, .store_exception_param, .try_begin, .try_end, .clear_exception, .check_exception_tag, .check_exception_unwind, .struct_new, .gc_struct_new, .struct_get, .gc_struct_get, .struct_set, .gc_struct_set, .array_new, .gc_array_new, .array_get, .gc_array_get, .array_set, .gc_array_set, .array_len, .ref_test, .ref_cast => return error.UnsupportedLoongArchOp,
                 else => return error.UnsupportedLoongArchOp,
             }

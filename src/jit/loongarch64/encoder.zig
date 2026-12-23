@@ -31,8 +31,9 @@ pub const LA_FT1: u8 = 31;
 /// riscv64 encoders. The encode entry point dispatches each Mach
 /// kind to the emit module that owns it (emit_core for the
 /// scalar core, emit_fp for floating point and conversions,
-/// emit_ops for memory, emit_calls for calls and helpers) and
-/// refuses every remaining kind by name.
+/// emit_ops for memory, emit_simd for the SIMD kinds, emit_calls
+/// for calls and helpers) and refuses every remaining kind by
+/// name.
 pub const LoongArch64MachEncoder = struct {
     allocator: std.mem.Allocator,
     code: ArrayList(u8),
@@ -464,6 +465,7 @@ pub const LoongArch64MachEncoder = struct {
         if (try @import("emit_core.zig").encodeLoongArch64Core(self, instr)) return;
         if (try @import("emit_fp.zig").encodeLoongArch64Fp(self, instr)) return;
         if (try @import("emit_ops.zig").encodeLoongArch64Ops(self, instr)) return;
+        if (try @import("emit_simd.zig").encodeLoongArch64Simd(self, instr)) return;
         if (try @import("emit_calls.zig").encodeLoongArch64Calls(self, instr)) return;
         return error.UnsupportedLoongArchInstruction;
     }

@@ -606,3 +606,122 @@ test "LoongArch64 Mach Selection: Direct and Indirect Calls Emit" {
     }
     try std.testing.expectEqual(@as(usize, 1), indirect_count);
 }
+
+// ---------------------------------------------------------------------------
+// LA-U4: SIMD selection. The forms the CFG builder lowers select
+// to the helper kinds the encoder executes natively with LSX;
+// the dot products refuse by name.
+// ---------------------------------------------------------------------------
+
+const LaMachInstrKind = zygos.jit.instruction_selector.MachInstrKind;
+
+fn buildSimdBinopModule(a: std.mem.Allocator, op: []const u8) ![]u8 {
+    var wasm = std.ArrayList(u8).empty;
+    errdefer wasm.deinit(a);
+    try wasm.appendSlice(a, &.{ 0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00 });
+    try wasm.appendSlice(a, &.{ 0x01, 0x07, 0x01, 0x60, 0x02, 0x7B, 0x7B, 0x01, 0x7B });
+    try wasm.appendSlice(a, &.{ 0x03, 0x02, 0x01, 0x00 });
+    var body = std.ArrayList(u8).empty;
+    defer body.deinit(a);
+    try body.appendSlice(a, &.{ 0x00, 0x20, 0x00, 0x20, 0x01 });
+    try body.appendSlice(a, op);
+    try body.append(a, 0x0B);
+    try wasm.append(a, 0x0A);
+    try wasm.append(a, @intCast(body.items.len + 2));
+    try wasm.append(a, 0x01);
+    try wasm.append(a, @intCast(body.items.len));
+    try wasm.appendSlice(a, body.items);
+    return wasm.toOwnedSlice(a);
+}
+
+fn expectSimdKind(a: std.mem.Allocator, wasm: []const u8, kind: LaMachInstrKind) !void {
+    var module = try zygos.parseAndValidate(a, wasm);
+    defer module.deinit();
+    const func_type = module.types[0].def.func;
+    var cfg = try jit_impl.buildCfg(a, func_type, module.codes[0], false, &module, false);
+    defer cfg.deinit();
+    var alloc_ls = LinearScanAllocator.init(a);
+    defer alloc_ls.deinit();
+    const reg_map = try alloc_ls.allocateForArch(.loongarch64, &cfg);
+    var num_locals: u32 = @intCast(func_type.params.len);
+    for (module.codes[0].locals) |loc| num_locals += loc.count;
+    var mach = try jit_impl.selectInstructionsLoongArch64(a, &cfg, reg_map, 0, num_locals, 0);
+    defer mach.deinit();
+    var count: usize = 0;
+    for (mach.items) |mi| {
+        try std.testing.expect(mi.kind != .deopt_trap);
+        if (mi.kind == kind) count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), count);
+}
+
+test "LoongArch64 Mach Selection: SIMD Surface Emits the Helper Kinds" {
+    const a = std.testing.allocator;
+    const cases = [_]struct { op: []const u8, kind: LaMachInstrKind }{
+        .{ .op = &.{ 0xFD, 0x6E }, .kind = .simd_i8x16_add_helper },
+        .{ .op = &.{ 0xFD, 0x4E }, .kind = .simd_v128_and_helper },
+        .{ .op = &.{ 0xFD, 0x50 }, .kind = .simd_v128_or_helper },
+        .{ .op = &.{ 0xFD, 0x51 }, .kind = .simd_v128_xor_helper },
+        .{ .op = &.{ 0xFD, 0x8E, 0x01 }, .kind = .simd_i16x8_add_helper },
+        .{ .op = &.{ 0xFD, 0x91, 0x01 }, .kind = .simd_i16x8_sub_helper },
+        .{ .op = &.{ 0xFD, 0xAE, 0x01 }, .kind = .simd_i32x4_add_helper },
+        .{ .op = &.{ 0xFD, 0xB1, 0x01 }, .kind = .simd_i32x4_sub_helper },
+        .{ .op = &.{ 0xFD, 0xCE, 0x01 }, .kind = .simd_i64x2_add_helper },
+        .{ .op = &.{ 0xFD, 0xD1, 0x01 }, .kind = .simd_i64x2_sub_helper },
+    };
+    for (cases) |c| {
+        const wasm = try buildSimdBinopModule(a, c.op);
+        defer a.free(wasm);
+        try expectSimdKind(a, wasm, c.kind);
+    }
+    // (func (param v128) (result v128) local.get 0 v128.not)
+    const not_wasm = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x06, 0x01, 0x60, 0x01, 0x7B, 0x01, 0x7B,
+        0x03, 0x02, 0x01, 0x00, 0x0A, 0x08, 0x01, 0x06,
+        0x00, 0x20, 0x00, 0xFD, 0x4D, 0x0B,
+    };
+    try expectSimdKind(a, &not_wasm, .simd_v128_not_helper);
+    // (func (result v128) v128.const 1..16)
+    const const_wasm = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7B, 0x03,
+        0x02, 0x01, 0x00, 0x0A, 0x16, 0x01, 0x14, 0x00,
+        0xFD, 0x0C, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
+        0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E,
+        0x0F, 0x10, 0x0B,
+    };
+    try expectSimdKind(a, &const_wasm, .simd_v128_const_helper);
+    // (module (memory 1) (func (param i32) (result v128)
+    //   local.get 0 v128.load))
+    const load_wasm = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x06, 0x01, 0x60, 0x01, 0x7F, 0x01, 0x7B,
+        0x03, 0x02, 0x01, 0x00, 0x05, 0x03, 0x01, 0x00,
+        0x01, 0x0A, 0x0A, 0x01, 0x08, 0x00, 0x20, 0x00,
+        0xFD, 0x00, 0x00, 0x00, 0x0B,
+    };
+    try expectSimdKind(a, &load_wasm, .simd_v128_load_helper);
+}
+
+test "LoongArch64 Mach Selection: SIMD Dot Products Refused by Name" {
+    const a = std.testing.allocator;
+    // (func (param v128 v128) (result v128) local.get 0
+    //   local.get 1 i32x4.dot_i16x8_s)
+    const wasm = try buildSimdBinopModule(a, &.{ 0xFD, 0xBA, 0x01 });
+    defer a.free(wasm);
+    var module = try zygos.parseAndValidate(a, wasm);
+    defer module.deinit();
+    const func_type = module.types[0].def.func;
+    var cfg = try jit_impl.buildCfg(a, func_type, module.codes[0], false, &module, false);
+    defer cfg.deinit();
+    var alloc_ls = LinearScanAllocator.init(a);
+    defer alloc_ls.deinit();
+    const reg_map = try alloc_ls.allocateForArch(.loongarch64, &cfg);
+    var num_locals: u32 = @intCast(func_type.params.len);
+    for (module.codes[0].locals) |loc| num_locals += loc.count;
+    try std.testing.expectError(
+        error.UnsupportedLoongArchOp,
+        jit_impl.selectInstructionsLoongArch64(a, &cfg, reg_map, 0, num_locals, 0),
+    );
+}
