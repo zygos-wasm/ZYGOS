@@ -55,3 +55,13 @@ environment to override the defaults.
   fuzzing campaign: libFuzzer still runs the target for that (see
   `fuzz/oss_fuzz/build.sh`), it just cannot see the Zig counters.
   Growing the seed corpus is what grows this report's numerator.
+
+## Baseline
+
+`baseline-2026-12-23.md` records this route measured over the tree
+at commit `807f15c` (2026-12-23): 60,632 instrumented edges, 3,080
+covered (5.08%); repository sources 38,805 instrumented, 1,662
+covered (4.3%). It names the surfaces this route does not reach and
+the scope limits of the measurement. Re-running the command
+recorded there on the same tree reproduces the report byte for
+byte.
