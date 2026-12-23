@@ -136,6 +136,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/loongarch64_jit_exec_test.zig", .step_name = "loongarch64-jit-exec-test", .step_desc = "Run LoongArch 64-bit Native JIT End-to-End Execution tests", .install_bin = false, .in_test_step = false },
     .{ .file = "tests/loongarch64_tls_jit_exec_test.zig", .step_name = "loongarch64-tls-jit-exec-test", .step_desc = "Run LoongArch 64-bit TLS JIT Execution tests", .install_bin = false, .in_test_step = false },
     .{ .file = "tests/loongarch64_simd_jit_exec_test.zig", .step_name = "loongarch64-simd-jit-exec-test", .step_desc = "Run LoongArch 64-bit SIMD JIT Execution tests", .install_bin = false, .in_test_step = false },
+    .{ .file = "tests/loongarch64_traps_jit_exec_test.zig", .step_name = "loongarch64-traps-jit-exec-test", .step_desc = "Run LoongArch 64-bit Hardware Trap JIT Execution tests", .install_bin = false, .in_test_step = false },
     .{ .file = "tests/gc_fase33_regression_test.zig", .step_name = "gc-arch-test", .step_desc = "Run GC Phase 3.3 cross-architecture statepoint regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/call_ref_pic_arch_test.zig", .step_name = "call-ref-pic-arch-test", .step_desc = "Run call_ref PIC cross-architecture tests (346a/346c port)", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/spill_sysv_test.zig", .step_name = "spill-sysv-test", .step_desc = "Run x86_64 baseline spill tests (bisection, C-PARAM, three occurrences, GC stress)", .install_bin = false, .in_test_step = true },
@@ -242,7 +243,8 @@ pub fn registerTests(
                 .loongarch64 => std.mem.eql(u8, sn, "loongarch64-test") or
                     std.mem.eql(u8, sn, "loongarch64-jit-exec-test") or
                     std.mem.eql(u8, sn, "loongarch64-tls-jit-exec-test") or
-                    std.mem.eql(u8, sn, "loongarch64-simd-jit-exec-test"),
+                    std.mem.eql(u8, sn, "loongarch64-simd-jit-exec-test") or
+                    std.mem.eql(u8, sn, "loongarch64-traps-jit-exec-test"),
                 else => false,
             };
             if (is_hw_bin) {
@@ -271,6 +273,11 @@ pub fn registerTests(
         if (std.mem.eql(u8, entry.file, "tests/loongarch64_simd_jit_exec_test.zig")) {
             const build_la_simd_step = b.step("loongarch64-simd-jit-exec-bin", "Build LoongArch 64 SIMD JIT execution test binary");
             build_la_simd_step.dependOn(&b.addInstallArtifact(test_exe, .{}).step);
+        }
+
+        if (std.mem.eql(u8, entry.file, "tests/loongarch64_traps_jit_exec_test.zig")) {
+            const build_la_traps_step = b.step("loongarch64-traps-jit-exec-bin", "Build LoongArch 64 hardware trap JIT execution test binary");
+            build_la_traps_step.dependOn(&b.addInstallArtifact(test_exe, .{}).step);
         }
 
         const run_test = b.addRunArtifact(test_exe);

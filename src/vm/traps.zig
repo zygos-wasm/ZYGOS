@@ -56,6 +56,7 @@ pub fn recordTrapInfo(fault_pc: usize, fault_addr: usize, sig: i32) void {
 }
 
 const regions_mod = @import("traps_regions.zig");
+const traps_arch = @import("traps_arch.zig");
 pub const MemoryRegion = regions_mod.MemoryRegion;
 pub const OldBufferNode = regions_mod.OldBufferNode;
 const LockFreeRegionTable = regions_mod.LockFreeRegionTable;
@@ -636,13 +637,10 @@ pub fn posixSignalHandler(sig_enum: std.posix.SIG, info: *const std.posix.siginf
         if (in_registered or in_active_8gb) {
             trap_fault_address = fault_addr;
             zygosLongJmp(&active_jmp_buf, 1);
-        } else if (comptime builtin.cpu.arch == .riscv64) {
-            const RiscvTrapHandler = @import("../jit/codegen_riscv64.zig").RiscvTrapHandler;
-            const scause: u64 = if (sig == @backingInt(std.posix.SIG.SEGV) or sig == @backingInt(std.posix.SIG.BUS)) 13 else 12;
-            RiscvTrapHandler.handleSignal(scause, fault_addr, active_memory_base, 8 * 1024 * 1024 * 1024) catch {
-                trap_fault_address = fault_addr;
-                zygosLongJmp(&active_jmp_buf, 1);
-            };
+        } else if (traps_arch.classifySignal(sig, fault_addr)) {
+            // The architecture trap classifier claimed the fault and
+            // returned without an error: it is not a wasm memory trap,
+            // so the generic signal cases below do not apply.
         } else if (sig == @backingInt(std.posix.SIG.ILL)) {
             pending_trap_error = error.UnreachableInstruction;
             zygosLongJmp(&active_jmp_buf, 1);
