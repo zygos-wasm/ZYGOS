@@ -15,6 +15,10 @@ fn readI32(data: []const u8, offset: usize) i32 {
     return std.mem.readInt(i32, data[offset..][0..4], .little);
 }
 
+fn writeI32(data: []u8, offset: usize, value: i32) void {
+    std.mem.writeInt(i32, data[offset..][0..4], value, .little);
+}
+
 fn sleepMs(ms: u32) void {
     if (comptime @import("builtin").os.tag == .windows) {
         const kernel32 = struct {
@@ -27,6 +31,20 @@ fn sleepMs(ms: u32) void {
         else
             .{ .tv_sec = @intCast(ms / 1000), .tv_nsec = @intCast((ms % 1000) * 1_000_000) };
         _ = std.c.nanosleep(&ts, null);
+    }
+}
+
+// Waits until every spawned worker has finished its exit path (the
+// thread manager's active count reaches zero), polling with a bound.
+// A worker publishes its done flag before its host-side exit runs, and
+// that exit still reads the instance, so the flags alone do not make
+// teardown safe: nothing the exit path reads may be destroyed until
+// the count reaches zero.
+fn waitForWorkerExit(store: *vm.Store) void {
+    var polls: usize = 0;
+    while (polls < 10000) : (polls += 1) {
+        if (store.thread_manager.active_count.load(.acquire) == 0) break;
+        sleepMs(1);
     }
 }
 
@@ -61,7 +79,9 @@ test "guest TLS: spawned threads get distinct initialized blocks" {
     };
 
     // worker(arg): base = thread.tls_base; results[arg] = base;
-    // [base+16] = 4660; done[arg] = 1.
+    // [base+16] = 4660; done[arg] = 1; then spin on the gate word at
+    // 2080 until the host opens it, so neither block can be recycled
+    // before both are carved.
     var worker_code = [_]u8{
         0xFE, 0x51, // thread.tls_base
         0x21, 0x01, // local.set 1
@@ -84,6 +104,12 @@ test "guest TLS: spawned threads get distinct initialized blocks" {
         0x6A, // i32.add
         0x41, 0x01, // i32.const 1
         0xFE, 0x17, 0x02, 0x00, // i32.atomic.store
+        0x03, 0x40, // loop
+        0x41, 0xA0, 0x10, // i32.const 2080
+        0xFE, 0x10, 0x02, 0x00, // i32.atomic.load
+        0x45, // i32.eqz
+        0x0D, 0x00, // br_if 0
+        0x0B, // end loop
         0x0B, // end
     };
     var worker_locals = [_]zygos.module.Locals{.{ .count = 1, .type = .i32 }};
@@ -137,6 +163,15 @@ test "guest TLS: spawned threads get distinct initialized blocks" {
 
     const instance = try zygos.instantiate(allocator, &store, &mod, &linker);
     defer instance.deinit();
+    // Registered after the instance's own defer, so it runs first:
+    // open the workers' gate and wait for their exit paths to finish
+    // before the instance is destroyed. A worker publishes its done
+    // flag before its host-side exit runs, and that exit still reads
+    // the instance.
+    defer {
+        writeI32(store.mems.items[instance.mem_addrs[0]].data, 2080, 1);
+        waitForWorkerExit(&store);
+    }
 
     const results = try zygos.invoke(allocator, &store, instance.func_addrs[1], &.{});
     defer allocator.free(results);

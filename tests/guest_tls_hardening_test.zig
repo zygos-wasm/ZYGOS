@@ -38,6 +38,20 @@ fn sleepMs(ms: u32) void {
     }
 }
 
+// Waits until every spawned worker has finished its exit path (the
+// thread manager's active count reaches zero), polling with a bound.
+// A worker publishes its done flag before its host-side exit runs, and
+// that exit still reads the instance, so the flags alone do not make
+// teardown safe: nothing the exit path reads may be destroyed until
+// the count reaches zero.
+fn waitForWorkerExit(store: *vm.Store) void {
+    var polls: usize = 0;
+    while (polls < 10000) : (polls += 1) {
+        if (store.thread_manager.active_count.load(.acquire) == 0) break;
+        sleepMs(1);
+    }
+}
+
 // worker(arg): base = thread.tls_base; results[arg] = base;
 // [base+16] = 4660; done[arg] = 1.
 const worker_code = [_]u8{
@@ -215,6 +229,13 @@ const Scenario = struct {
     }
 
     fn deinit(self: *Scenario) void {
+        // Open the worker gate and wait for every worker to finish
+        // its exit path before destroying anything: a worker that
+        // published its done flag may still be inside its exit, which
+        // reads this instance. Scenarios whose workers never gate
+        // ignore the gate word.
+        writeI32(self.data(), 2080, 1);
+        waitForWorkerExit(&self.store);
         self.instance.deinit();
         self.linker.deinit();
         self.store.deinit();
@@ -251,6 +272,10 @@ test "guest TLS hardening: alignment 64 leaves an aligned gap between blocks" {
 
     var sc: Scenario = undefined;
     sc.build(allocator, .{ .defined = .{ .limits = .{ .min = 1, .max = 4, .shared = true } } }, &globals, &exports);
+    // The gated worker keeps both blocks live until teardown opens
+    // the gate, so neither spawn can recycle the other's block and
+    // the bases asserted below are deterministic.
+    sc.codes[0] = .{ .locals = &sc.worker_locals, .code = &gated_worker_code };
     sc.openStore(allocator);
     try sc.start(allocator);
     defer sc.deinit();
@@ -283,6 +308,10 @@ test "guest TLS hardening: non-power-of-two alignment rounds up" {
 
     var sc: Scenario = undefined;
     sc.build(allocator, .{ .defined = .{ .limits = .{ .min = 1, .max = 4, .shared = true } } }, &globals, &exports);
+    // The gated worker keeps both blocks live until teardown opens
+    // the gate, so neither spawn can recycle the other's block and
+    // the bases asserted below are deterministic.
+    sc.codes[0] = .{ .locals = &sc.worker_locals, .code = &gated_worker_code };
     sc.openStore(allocator);
     try sc.start(allocator);
     defer sc.deinit();
@@ -601,7 +630,10 @@ test "guest TLS hardening: memory64 blocks are carved and read back as i64" {
 
     // worker(arg): base = thread.tls_base (i64); results64[arg] = base;
     // [base+16] = 4660; done64[arg] = 1. Result slots are 8 bytes wide
-    // at 2048/2056/2064; the done flags are i32 at 2080/2084.
+    // at 2048/2056/2064; the done flags are i32 at 2080/2084. After
+    // publishing, the worker spins on the gate word at 2088 until the
+    // host opens it, so neither block can be recycled before both are
+    // carved.
     var worker64_code = [_]u8{
         0xFE, 0x51, // thread.tls_base -> i64
         0x21, 0x01, // local.set 1
@@ -626,6 +658,12 @@ test "guest TLS hardening: memory64 blocks are carved and read back as i64" {
         0x7C, // i64.add
         0x41, 0x01, // i32.const 1
         0xFE, 0x17, 0x02, 0x00, // i32.atomic.store
+        0x03, 0x40, // loop
+        0x42, 0xA8, 0x10, // i64.const 2088
+        0xFE, 0x10, 0x02, 0x00, // i32.atomic.load
+        0x45, // i32.eqz
+        0x0D, 0x00, // br_if 0
+        0x0B, // end loop
         0x0B, // end
     };
     var worker_locals = [_]zygos.module.Locals{.{ .count = 1, .type = .i64 }};
@@ -671,6 +709,15 @@ test "guest TLS hardening: memory64 blocks are carved and read back as i64" {
     defer linker.deinit();
     const instance = try zygos.instantiate(allocator, &store, &mod, &linker);
     defer instance.deinit();
+    // Registered after the instance's own defer, so it runs first:
+    // open the workers' gate and wait for their exit paths to finish
+    // before the instance is destroyed. A worker publishes its done
+    // flag before its host-side exit runs, and that exit still reads
+    // the instance.
+    defer {
+        writeI32(store.mems.items[instance.mem_addrs[0]].data, 2088, 1);
+        waitForWorkerExit(&store);
+    }
 
     const results = try zygos.invoke(allocator, &store, instance.func_addrs[1], &.{});
     defer allocator.free(results);
