@@ -46,7 +46,7 @@ pub const zk = if (!is_minimal_profile) @import("zk/zkwasm_prover.zig") else str
 pub const zk_bridge = if (!is_minimal_profile) @import("zk/runtime_bridge.zig") else struct {};
 pub const neuro_jit = if (has_native_jit) @import("jit/neuro_jit.zig") else struct {};
 pub const metrics = if (!is_minimal_profile) struct {
-  pub const UserEventsProvider = @import("metrics/ebpf_user_events.zig").UserEventsProvider;
+    pub const UserEventsProvider = @import("metrics/ebpf_user_events.zig").UserEventsProvider;
     pub const FlamegraphExporter = @import("metrics/flamegraph.zig").FlamegraphExporter;
 } else struct {};
 pub const prometheus = if (!is_minimal_profile) @import("metrics/prometheus.zig") else struct {};
