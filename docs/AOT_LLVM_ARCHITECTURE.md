@@ -76,6 +76,9 @@ pub const VmContext = extern struct {
     memory_mutex: u32,
     retired_allocs: ?*anyopaque,
     owns_current_memory: u32,
+    tls_base_ptr: [*]u8,
+    tls_store: ?*anyopaque,
+    tls_instance: ?*anyopaque,
 };
 ```
 
