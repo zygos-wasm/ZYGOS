@@ -224,8 +224,15 @@ pub fn registerTests(
         test_exe.root_module.link_libc = true;
 
         if (entry.install_bin) {
+            // Every test artifact is named "test", so without a distinct
+            // destination file name all installed test binaries would land
+            // on the same path (zig-out/test_bin/test) and whichever install
+            // finished last would be the file left there. Name each one
+            // after its root source file, as hw_bins does below.
+            const base = std.fs.path.basename(entry.file);
             compile_only_step.dependOn(&b.addInstallArtifact(test_exe, .{
                 .dest_dir = .{ .override = .{ .custom = "test_bin" } },
+                .dest_sub_path = base[0 .. base.len - ".zig".len],
             }).step);
         }
 
