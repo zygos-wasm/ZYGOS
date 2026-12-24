@@ -31,8 +31,9 @@
 # Debug ones. The build system's default job count follows the core
 # count, so on a host whose core count is high relative to its RAM an
 # optimized run can exhaust memory where the Debug run fits; pin JOBS
-# there (the recorded baseline for this run used JOBS=4 on a 16-core,
-# 15 GB host, after a default-parallelism attempt was OOM-killed).
+# there (the recorded baseline for this run used JOBS=6 on a 16-core,
+# 15 GB host, after a default-parallelism attempt was OOM-killed and
+# a JOBS=4 attempt died without completing).
 #
 # Each run gets a fresh timestamped directory under OUTDIR holding the
 # full log, a summary file and the run's own Zig cache, so the totals
