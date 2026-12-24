@@ -1,0 +1,13 @@
+diff --git a/src/vm/interpreter.zig b/src/vm/interpreter.zig
+index 94253f5..38d8d74 100644
+--- a/src/vm/interpreter.zig
++++ b/src/vm/interpreter.zig
+@@ -407,7 +407,7 @@ pub const Interpreter = struct {
+         }
+         mem.shared_state.rwlock.lockShared();
+         defer mem.shared_state.rwlock.unlockShared();
+-        if (address > mem.data.len or @sizeOf(T) > mem.data.len - address) return error.MemoryOutOfBounds;
++        if (address > mem.data.len or @sizeOf(T) - 1 > mem.data.len - address) return error.MemoryOutOfBounds;
+         const value = mem.bounds_checker.readUnaligned(T, address);
+         if (wp_hit) |hit| self.reportWatchpointHit(hit);
+         return value;

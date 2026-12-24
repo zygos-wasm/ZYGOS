@@ -526,3 +526,21 @@ test "InstancePool release runs the attached MemoryCompactor check" {
         try pool.release(again);
     }
 }
+
+test "Snapshot record with an older format version is refused by name" {
+    const allocator = std.testing.allocator;
+    const checkpoint = zygos.snapshot.FullStateCheckpoint;
+
+    const record = try checkpoint.captureSnapshotImage(allocator, &.{ 0xAA, 0xBB }, &.{});
+    defer allocator.free(record);
+
+    // Forge an older-version record whose integrity trailer is valid
+    // for its bytes, so the version gate is the only check that can
+    // refuse it.
+    std.mem.writeInt(u32, record[8..12], checkpoint.FORMAT_VERSION - 1, .little);
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.Blake3.hash(record[0 .. record.len - 32], &digest, .{});
+    @memcpy(record[record.len - 32 ..], &digest);
+
+    try std.testing.expectError(error.UnsupportedCheckpointVersion, checkpoint.verifyIntegrity(record));
+}

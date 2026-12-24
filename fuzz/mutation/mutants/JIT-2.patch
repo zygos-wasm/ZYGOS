@@ -1,0 +1,13 @@
+diff --git a/src/vm/bounds_check.zig b/src/vm/bounds_check.zig
+index 2a1153e..8251771 100644
+--- a/src/vm/bounds_check.zig
++++ b/src/vm/bounds_check.zig
+@@ -221,7 +221,7 @@ pub const BoundsChecker = struct {
+             .software_explicit => {
+                 // Full software bounds check
+                 if (offset > self.mem_size) return error.MemoryOutOfBounds;
+-                if (self.mem_size - @as(usize, @intCast(offset)) < len) return error.MemoryOutOfBounds;
++                if (self.mem_size - @as(usize, @intCast(offset)) <= len) return error.MemoryOutOfBounds;
+             },
+         }
+     }

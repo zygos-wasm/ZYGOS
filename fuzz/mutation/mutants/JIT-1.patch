@@ -1,0 +1,13 @@
+diff --git a/src/jit/cfg/builder.zig b/src/jit/cfg/builder.zig
+index 81765d1..31d7e3b 100644
+--- a/src/jit/cfg/builder.zig
++++ b/src/jit/cfg/builder.zig
+@@ -390,7 +390,7 @@ pub fn buildCfgWithOsr(
+                     0x68 => .i32_ctz,
+                     0x69 => .i32_popcnt,
+                     0x6A => .i32_add,
+-                    0x6B => .i32_sub,
++                    0x6B => .i32_add,
+                     0x6C => .i32_mul,
+                     0x6D => .i32_div_s,
+                     0x6E => .i32_div_u,

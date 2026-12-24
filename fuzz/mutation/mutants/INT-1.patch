@@ -1,0 +1,13 @@
+diff --git a/src/vm/helpers.zig b/src/vm/helpers.zig
+index 5b92874..a86d941 100644
+--- a/src/vm/helpers.zig
++++ b/src/vm/helpers.zig
+@@ -15,7 +15,7 @@ const Instance = vm_module.Instance;
+ 
+ pub fn safeDivS(comptime T: type, a: T, b: T, constant_time: bool) !T {
+     if (b == 0) return error.DivisionByZero;
+-    if (a == std.math.minInt(T) and b == -1) return error.IntegerOverflow;
++    if (a == std.math.minInt(T) and b == 1) return error.IntegerOverflow;
+     if (constant_time) {
+         return constantTimeDivS(T, a, b);
+     }

@@ -1,0 +1,13 @@
+diff --git a/src/vm/interpreter/numeric_ops.zig b/src/vm/interpreter/numeric_ops.zig
+index a703580..e6e1134 100644
+--- a/src/vm/interpreter/numeric_ops.zig
++++ b/src/vm/interpreter/numeric_ops.zig
+@@ -115,7 +115,7 @@ pub fn binOpI32(interp: anytype, op: BinOp) !void {
+         .and_op => xv & yv,
+         .or_op => xv | yv,
+         .xor_op => xv ^ yv,
+-        .shl => @bitCast(@as(u32, @bitCast(xv)) << @intCast(@as(u5, @intCast(@as(u32, @bitCast(yv)) & 31)))),
++        .shl => @bitCast(@as(u32, @bitCast(xv)) << @intCast(@as(u5, @intCast(@as(u32, @bitCast(yv)) & 30)))),
+         .shr_s => xv >> @intCast(@as(u5, @intCast(@as(u32, @bitCast(yv)) & 31))),
+         .shr_u => @bitCast(@as(u32, @bitCast(xv)) >> @intCast(@as(u5, @intCast(@as(u32, @bitCast(yv)) & 31)))),
+         .rotl => @bitCast(std.math.rotl(u32, @bitCast(xv), @as(u5, @intCast(@as(u32, @bitCast(yv)) & 31)))),
