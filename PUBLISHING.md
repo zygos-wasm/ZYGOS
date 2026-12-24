@@ -34,7 +34,7 @@ In your host application's `build.zig.zon`, declare ZYGOS under the `.dependenci
     .version = "0.1.0",
     .dependencies = .{
         .zygos = .{
-            .url = "https://github.com/zygos/zygos/archive/refs/tags/v1.0.0.tar.gz",
+            .url = "https://github.com/zygos-wasm/ZYGOS/archive/refs/tags/v1.0.0.tar.gz",
             .hash = "120ec011120284fc050000000000000000000000000000000000000000000000", // Replace with the actual SHA-256 hash computed by Zig
         },
     },
