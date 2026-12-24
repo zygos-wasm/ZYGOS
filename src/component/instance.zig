@@ -176,8 +176,14 @@ pub const ComponentInstance = struct {
 
         for (comp.modules.items) |mod| {
             const inst = try vm.instantiate(allocator, store, mod, linker);
-            errdefer inst.deinit();
-            try self.owned_core_instances.append(allocator, inst);
+            // owned_core_instances owns the instance once the append
+            // lands: the errdefer on self.deinit() above then releases
+            // it exactly once, so only a failure of that append itself
+            // deinits here.
+            self.owned_core_instances.append(allocator, inst) catch |err| {
+                inst.deinit();
+                return err;
+            };
             try self.core_instances.append(allocator, inst);
         }
 
@@ -294,13 +300,17 @@ pub const ComponentInstance = struct {
             }
         }
 
+        const flat_param_types = try flat_params.toOwnedSlice(self.allocator);
+        errdefer self.allocator.free(flat_param_types);
+        const flat_result_types = try flat_results.toOwnedSlice(self.allocator);
+        errdefer self.allocator.free(flat_result_types);
         const entry = TypedExport{
             .core_instance_idx = core_instance_idx,
             .core_export_name = owned_core_name,
             .params = owned_params,
             .results = owned_results,
-            .flat_param_types = try flat_params.toOwnedSlice(self.allocator),
-            .flat_result_types = try flat_results.toOwnedSlice(self.allocator),
+            .flat_param_types = flat_param_types,
+            .flat_result_types = flat_result_types,
             .use_native_jit = use_native,
             .is_async = is_async,
         };

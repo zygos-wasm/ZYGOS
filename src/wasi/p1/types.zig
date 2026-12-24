@@ -461,6 +461,7 @@ pub const WasiContext = struct {
 
     pub fn init(allocator: std.mem.Allocator) !WasiContext {
         var fds = std.ArrayList(?WasiFd).empty;
+        errdefer fds.deinit(allocator);
         try fds.append(allocator, WasiFd{ .kind = .stdin, .rights_base = RIGHTS_FD_READ, .rights_inheriting = 0 });
         try fds.append(allocator, WasiFd{ .kind = .stdout, .rights_base = RIGHTS_FD_WRITE, .rights_inheriting = 0 });
         try fds.append(allocator, WasiFd{ .kind = .stderr, .rights_base = RIGHTS_FD_WRITE, .rights_inheriting = 0 });

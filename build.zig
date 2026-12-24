@@ -462,6 +462,24 @@ pub fn build(b: *std.Build) void {
         const diff_driver_step = b.step("diff-driver", "Build the standalone wasmtime differential driver (fuzz/differential/)");
         diff_driver_step.dependOn(&diff_driver_install.step);
 
+        // Standalone driver for the fault injection instrument
+        // (fuzz/faultinj/): runs one engine surface per process under
+        // a failing allocator; scripts/run_fault_injection.sh sweeps
+        // it. Install-only; the sweep runs the binary from zig-out/bin.
+        const faultinj_driver_exe = b.addExecutable(.{
+            .name = "zygos_fault_injection_driver",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("fuzz/faultinj/fault_injection_driver.zig"),
+                .target = target,
+                .optimize = optimize,
+            }),
+        });
+        faultinj_driver_exe.root_module.addImport("zygos", zygos_module);
+        faultinj_driver_exe.root_module.link_libc = true;
+        const faultinj_driver_install = b.addInstallArtifact(faultinj_driver_exe, .{});
+        const faultinj_driver_step = b.step("faultinj-driver", "Build the fault injection driver (fuzz/faultinj/)");
+        faultinj_driver_step.dependOn(&faultinj_driver_install.step);
+
         // UEFI Bare-Metal Bootloader Executable (BOOTX64.EFI)
         const uefi_target = b.resolveTargetQuery(.{
             .cpu_arch = .x86_64,
