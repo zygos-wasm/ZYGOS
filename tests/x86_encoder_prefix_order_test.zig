@@ -71,13 +71,22 @@ test "prefix order: the r10-based movdqu pair executes as encoded" {
     const allocator = std.testing.allocator;
     var enc = X64Encoder.init(allocator);
     defer enc.deinit();
-    // mov r10, rdi ; movdqu xmm0, [r10] ; mov r10, rsi ; movdqu [r10], xmm0 ; ret
-    try enc.emitMovRegReg(10, 7, 64);
+    // The trampoline copies its two C arguments through r10. The
+    // argument registers follow the target platform ABI: RCX/RDX on
+    // Windows, RDI/RSI under System V.
+    // mov r10, <arg1> ; movdqu xmm0, [r10] ; mov r10, <arg2> ; movdqu [r10], xmm0 ; ret
+    const is_windows = builtin.os.tag == .windows;
+    const src_reg: u8 = if (is_windows) 1 else 7;
+    const dst_reg: u8 = if (is_windows) 2 else 6;
+    try enc.emitMovRegReg(10, src_reg, 64);
     try enc.emitMemOp(&[_]u8{ 0xF3, 0x0F, 0x6F }, 0, 10, 0, false);
-    try enc.emitMovRegReg(10, 6, 64);
+    try enc.emitMovRegReg(10, dst_reg, 64);
     try enc.emitMemOp(&[_]u8{ 0xF3, 0x0F, 0x7F }, 0, 10, 0, false);
     try enc.emit(0xC3);
-    const expected = [_]u8{ 0x49, 0x89, 0xFA, 0xF3, 0x41, 0x0F, 0x6F, 0x02, 0x49, 0x89, 0xF2, 0xF3, 0x41, 0x0F, 0x7F, 0x02, 0xC3 };
+    const expected = if (is_windows)
+        [_]u8{ 0x49, 0x89, 0xCA, 0xF3, 0x41, 0x0F, 0x6F, 0x02, 0x49, 0x89, 0xD2, 0xF3, 0x41, 0x0F, 0x7F, 0x02, 0xC3 }
+    else
+        [_]u8{ 0x49, 0x89, 0xFA, 0xF3, 0x41, 0x0F, 0x6F, 0x02, 0x49, 0x89, 0xF2, 0xF3, 0x41, 0x0F, 0x7F, 0x02, 0xC3 };
     try std.testing.expectEqualSlices(u8, &expected, enc.getCode());
 
     var jit_mem = try jit.JitMemory.alloc(allocator, 4096);
