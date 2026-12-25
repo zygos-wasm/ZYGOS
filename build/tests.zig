@@ -49,6 +49,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/guest_tls_recycling_test.zig", .step_name = "guest-tls-recycling-test", .step_desc = "Run guest TLS recycling tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/guest_tls_jit_test.zig", .step_name = "guest-tls-jit-test", .step_desc = "Run guest TLS JIT tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/guest_tls_aot_test.zig", .step_name = "guest-tls-aot-test", .step_desc = "Run guest TLS AOT tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/invoke_underflow_test.zig", .step_name = "invoke-underflow-test", .step_desc = "Run concurrent invoke call stack depth regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/pgo_counters_switch_test.zig", .step_name = "pgo-counters-test", .step_desc = "Run PGO branch counter switch tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/coverage_registration_test.zig", .step_name = "coverage-registration-test", .step_desc = "Run JIT coverage registration tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/coverage_entry_test.zig", .step_name = "coverage-entry-test", .step_desc = "Run JIT coverage entry instrumentation tests", .install_bin = false, .in_test_step = true },

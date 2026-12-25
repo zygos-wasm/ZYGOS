@@ -320,9 +320,9 @@ fn invokeInner(
     vm_nesting_depth += 1;
     defer vm_nesting_depth -= 1;
 
-    if (store.call_stack_depth >= MAX_CALL_STACK_DEPTH) return error.CallStackOverflow;
-    store.call_stack_depth += 1;
-    defer store.call_stack_depth -= 1;
+    if (@atomicLoad(usize, &store.call_stack_depth, .seq_cst) >= MAX_CALL_STACK_DEPTH) return error.CallStackOverflow;
+    _ = @atomicRmw(usize, &store.call_stack_depth, .Add, 1, .seq_cst);
+    defer _ = @atomicRmw(usize, &store.call_stack_depth, .Sub, 1, .seq_cst);
 
     if (func_addr >= store.funcs.items.len) return error.ValidationError;
     const func = store.funcs.items[func_addr];
@@ -616,7 +616,7 @@ pub fn invokeFunction(
                 else => {},
             }
         }
-        if (store.call_stack_depth == 0 and isGuestTrapError(err)) {
+        if (@atomicLoad(usize, &store.call_stack_depth, .seq_cst) == 0 and isGuestTrapError(err)) {
             cleanupWasiOnTrap(store);
         }
         return err;
@@ -755,7 +755,7 @@ pub fn resumeExecution(store: *Store) WasmError![]Value {
                 else => {},
             }
         }
-        if (store.call_stack_depth == 0 and isGuestTrapError(err)) {
+        if (@atomicLoad(usize, &store.call_stack_depth, .seq_cst) == 0 and isGuestTrapError(err)) {
             cleanupWasiOnTrap(store);
         }
         return err;
