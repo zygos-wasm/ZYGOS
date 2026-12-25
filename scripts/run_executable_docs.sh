@@ -239,6 +239,14 @@ while IFS=$'\x1f' read -r rel line lang cls bnote outfile; do
                 out=$(cd "$HARNESS" && LD_LIBRARY_PATH="$LIB" timeout 120 ./doc_example_c) \
                     || fail "$key exited non-zero"
                 case "$out" in *"Result: 25"*) ;; *) fail "$key printed unexpected output: $out" ;; esac ;;
+            "README.md:383")
+                cp "$block" "$HARNESS/doc_example.c"
+                (cd "$HARNESS" && timeout 300 zig cc -std=gnu17 -Wall \
+                    -I"$REPO_ROOT/zig-out/include" doc_example.c \
+                    -L"$LIB" -lzygos -o doc_example_c) \
+                    || fail "$key does not compile"
+                (cd "$HARNESS" && LD_LIBRARY_PATH="$LIB" timeout 120 ./doc_example_c) \
+                    || fail "$key exited non-zero" ;;
             "VERSIONING.md:28")
                 { cat "$block"; echo 'int main(void) { zygos_check_compat(); return 0; }'; } \
                     > "$HARNESS/doc_example.c"

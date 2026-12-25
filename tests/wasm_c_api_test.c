@@ -6,139 +6,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-// Official W3C wasm-c-api type mapping
-typedef uint8_t wasm_valkind_t;
-enum wasm_valkind_enum {
-    WASM_I32 = 0,
-    WASM_I64 = 1,
-    WASM_F32 = 2,
-    WASM_F64 = 3,
-    WASM_ANYREF = 128,
-    WASM_FUNCREF = 129,
-};
-
-typedef uint8_t wasm_externkind_t;
-enum wasm_externkind_enum {
-    WASM_EXTERN_FUNC = 0,
-    WASM_EXTERN_GLOBAL = 1,
-    WASM_EXTERN_TABLE = 2,
-    WASM_EXTERN_MEMORY = 3,
-};
-
-typedef struct {
-    size_t size;
-    uint8_t* data;
-} wasm_byte_vec_t;
-
-typedef wasm_byte_vec_t wasm_name_t;
-
-typedef struct wasm_engine_t wasm_engine_t;
-typedef struct wasm_store_t wasm_store_t;
-typedef struct wasm_valtype_t wasm_valtype_t;
-typedef struct wasm_functype_t wasm_functype_t;
-typedef struct wasm_module_t wasm_module_t;
-typedef struct wasm_instance_t wasm_instance_t;
-typedef struct wasm_func_t wasm_func_t;
-typedef struct wasm_global_t wasm_global_t;
-typedef struct wasm_table_t wasm_table_t;
-typedef struct wasm_memory_t wasm_memory_t;
-typedef struct wasm_extern_t wasm_extern_t;
-
-typedef struct {
-    size_t size;
-    wasm_valtype_t** data;
-} wasm_valtype_vec_t;
-
-typedef struct {
-    size_t size;
-    wasm_extern_t** data;
-} wasm_extern_vec_t;
-
-typedef struct {
-    wasm_valkind_t kind;
-    union {
-        int32_t i32;
-        int64_t i64;
-        float f32;
-        double f64;
-        void* ref;
-    } of;
-} wasm_val_t;
-
-typedef struct {
-    size_t size;
-    wasm_val_t* data;
-} wasm_val_vec_t;
-
-// External declarations of functions exported by ZYGOS
-extern wasm_engine_t* wasm_engine_new(void);
-extern void wasm_engine_delete(wasm_engine_t*);
-extern wasm_store_t* wasm_store_new(wasm_engine_t*);
-extern void wasm_store_delete(wasm_store_t*);
-
-extern wasm_valtype_t* wasm_valtype_new(uint8_t kind);
-extern void wasm_valtype_delete(wasm_valtype_t*);
-extern uint8_t wasm_valtype_kind(const wasm_valtype_t*);
-
-extern void wasm_valtype_vec_new_empty(wasm_valtype_vec_t* out);
-extern void wasm_valtype_vec_new(wasm_valtype_vec_t* out, size_t size, const wasm_valtype_t** data);
-extern void wasm_valtype_vec_delete(wasm_valtype_vec_t*);
-
-extern wasm_functype_t* wasm_functype_new(wasm_valtype_vec_t* params, wasm_valtype_vec_t* results);
-extern void wasm_functype_delete(wasm_functype_t*);
-extern const wasm_valtype_vec_t* wasm_functype_params(const wasm_functype_t*);
-extern const wasm_valtype_vec_t* wasm_functype_results(const wasm_functype_t*);
-
-extern wasm_module_t* wasm_module_new(wasm_store_t*, const wasm_byte_vec_t* binary);
-extern void wasm_module_delete(wasm_module_t*);
-
-extern wasm_instance_t* wasm_instance_new(wasm_store_t*, const wasm_module_t*, const wasm_extern_t** imports, void** trap);
-extern void wasm_instance_delete(wasm_instance_t*);
-extern void wasm_instance_exports(const wasm_instance_t*, wasm_extern_vec_t* out);
-
-extern wasm_func_t* wasm_func_new(wasm_store_t*, const wasm_functype_t*, void* callback);
-extern void wasm_func_delete(wasm_func_t*);
-extern void* wasm_func_call(const wasm_func_t*, const wasm_val_vec_t* args, wasm_val_vec_t* results);
-extern wasm_func_t* wasm_extern_as_func(wasm_extern_t*);
-
-extern wasm_global_t* wasm_global_new(wasm_store_t*, const wasm_valtype_t*, const wasm_val_t*);
-extern void wasm_global_delete(wasm_global_t*);
-extern void wasm_global_get(const wasm_global_t*, wasm_val_t* out);
-extern void wasm_global_set(wasm_global_t*, const wasm_val_t*);
-
-extern wasm_memory_t* wasm_memory_new(wasm_store_t*, void* memtype);
-extern void wasm_memory_delete(wasm_memory_t*);
-extern uint8_t* wasm_memory_data(wasm_memory_t*);
-extern size_t wasm_memory_data_size(const wasm_memory_t*);
-extern size_t wasm_memory_size(const wasm_memory_t*);
-extern bool wasm_memory_grow(wasm_memory_t*, uint32_t delta);
-
-extern wasm_extern_t* wasm_func_as_extern(wasm_func_t*);
-extern wasm_extern_t* wasm_global_as_extern(wasm_global_t*);
-extern wasm_extern_t* wasm_table_as_extern(wasm_table_t*);
-extern wasm_extern_t* wasm_memory_as_extern(wasm_memory_t*);
-extern uint8_t wasm_extern_kind(const wasm_extern_t*);
-
-extern void wasm_extern_vec_delete(wasm_extern_vec_t*);
-
-extern wasm_valtype_t* wasm_valtype_new_i32(void);
-extern wasm_valtype_t* wasm_valtype_new_i64(void);
-extern wasm_valtype_t* wasm_valtype_new_f32(void);
-extern wasm_valtype_t* wasm_valtype_new_f64(void);
-extern wasm_valtype_t* wasm_valtype_new_anyref(void);
-extern wasm_valtype_t* wasm_valtype_new_funcref(void);
-
-extern void wasm_valtype_vec_new_uninitialized(wasm_valtype_vec_t* out, size_t size);
-extern void wasm_valtype_vec_copy(wasm_valtype_vec_t* out, const wasm_valtype_vec_t* src);
-
-extern void wasm_val_vec_new_empty(wasm_val_vec_t* out);
-extern void wasm_val_vec_new_uninitialized(wasm_val_vec_t* out, size_t size);
-extern void wasm_val_vec_copy(wasm_val_vec_t* out, const wasm_val_vec_t* src);
-extern void wasm_val_vec_delete(wasm_val_vec_t*);
-
-extern void wasm_extern_vec_new_empty(wasm_extern_vec_t* out);
-extern void wasm_extern_vec_new_uninitialized(wasm_extern_vec_t* out, size_t size);
-extern void wasm_extern_vec_copy(wasm_extern_vec_t* out, const wasm_extern_vec_t* src);
+// The declarations come from the shipped header; this test no longer
+// redeclares the wasm-c-api surface by hand.
+#include <wasm.h>
 
 void test_wasm_c_api(void) {
     printf("=== W3C wasm-c-api Compliance Tests ===\n\n");
@@ -183,7 +53,7 @@ void test_wasm_c_api(void) {
 
     wasm_byte_vec_t binary;
     binary.size = sizeof(add_wasm);
-    binary.data = (uint8_t*)add_wasm;
+    binary.data = (char*)add_wasm;
 
     wasm_module_t* module = wasm_module_new(store, &binary);
     assert(module != NULL);
@@ -214,7 +84,7 @@ void test_wasm_c_api(void) {
     results.size = 1;
     results.data = results_val;
 
-    void* trap = wasm_func_call(func, &args, &results);
+    wasm_trap_t* trap = wasm_func_call(func, &args, &results);
     assert(trap == NULL);
     assert(results.data[0].kind == WASM_I32);
     assert(results.data[0].of.i32 == 42);
@@ -225,7 +95,10 @@ void test_wasm_c_api(void) {
     wasm_val_t g_init;
     g_init.kind = WASM_I32;
     g_init.of.i32 = 100;
-    wasm_global_t* global = wasm_global_new(store, g_valtype, &g_init);
+    wasm_globaltype_t* g_type = wasm_globaltype_new(g_valtype, WASM_VAR);
+    assert(g_type != NULL);
+    assert(wasm_globaltype_content(g_type) == WASM_I32);
+    wasm_global_t* global = wasm_global_new(store, g_type, &g_init);
     assert(global != NULL);
 
     wasm_val_t g_val;
@@ -291,6 +164,7 @@ void test_wasm_c_api(void) {
     wasm_valtype_delete(i32_type);
     wasm_valtype_delete(g_valtype);
     wasm_global_delete(global);
+    wasm_globaltype_delete(g_type);
     wasm_memory_delete(memory);
     wasm_extern_vec_delete(&exports);
     wasm_instance_delete(instance);
