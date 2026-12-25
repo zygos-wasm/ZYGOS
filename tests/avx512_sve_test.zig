@@ -62,11 +62,6 @@ test "AVX-512 EVEX 4-Byte Encoding Verification (ZMM0..ZMM31)" {
     // VPMADDWD ZMM0, ZMM1, ZMM2 -> 62 F1 75 48 F5 C2
     try encoder.emitEvexVpmaddwd(0, 1, 2, 2);
     try std.testing.expectEqualSlices(u8, &[_]u8{ 0x62, 0xF1, 0x75, 0x48, 0xF5, 0xC2 }, encoder.getCode());
-
-    encoder.code.clearRetainingCapacity();
-    // VPDPBUSD ZMM0, ZMM1, ZMM2 -> 62 F2 75 48 50 C2
-    try encoder.emitEvexVpdpbusd(0, 1, 2, 2);
-    try std.testing.expectEqualSlices(u8, &[_]u8{ 0x62, 0xF2, 0x75, 0x48, 0x50, 0xC2 }, encoder.getCode());
 }
 
 test "AVX-512 & SIMD Native JIT Execution on Host CPU (VPTERNLOGD, VPOPCNTDQ, VPMADDWD, relaxed dot add)" {

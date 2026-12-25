@@ -2,7 +2,6 @@ const std = @import("std");
 const vm = @import("../vm.zig");
 const jit = @import("../jit_impl.zig");
 const arm64_gc_eh = @import("arm64/emit_gc_eh.zig");
-const sve = @import("arm64/emit_sve.zig");
 const MachInstr = jit.MachInstr;
 
 fn emitIndexedMem(encoder: anytype, base_op: u32, rt: u8, rn: u8, rm: u8) !void {
@@ -72,26 +71,6 @@ pub fn encodeArm64Extended(encoder: anytype, instr: MachInstr) !bool {
         },
         .isb => {
             try encoder.emitWord(0xD5033FDF);
-            return true;
-        },
-        .sve_add_vec => {
-            try encoder.emitSveAddVector(@intCast(instr.rd & 31), @intCast(instr.imm & 7), @intCast(instr.rn & 31), @intCast(instr.rm & 31));
-            return true;
-        },
-        .sve_sdot => {
-            try sve.emitSveSdot(encoder, @intCast(instr.rd & 31), @intCast(instr.rn & 31), @intCast(instr.rm & 31));
-            return true;
-        },
-        .sve_udot => {
-            try sve.emitSveUdot(encoder, @intCast(instr.rd & 31), @intCast(instr.rn & 31), @intCast(instr.rm & 31));
-            return true;
-        },
-        .neon_sdot => {
-            try sve.emitNeonSdot(encoder, @intCast(instr.rd & 31), @intCast(instr.rn & 31), @intCast(instr.rm & 31));
-            return true;
-        },
-        .neon_udot => {
-            try sve.emitNeonUdot(encoder, @intCast(instr.rd & 31), @intCast(instr.rn & 31), @intCast(instr.rm & 31));
             return true;
         },
         .mark_dirty_page => {

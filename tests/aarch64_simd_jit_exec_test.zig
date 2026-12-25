@@ -385,7 +385,6 @@ test "AArch64 SIMD JIT: i32x4.add Selection Routes to the Helper" {
     var found = false;
     for (mach.items) |mi| {
         if (mi.kind == .simd_i32x4_add_helper) found = true;
-        try std.testing.expect(mi.kind != .sve_add_vec);
     }
     try std.testing.expect(found);
 }

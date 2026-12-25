@@ -96,18 +96,6 @@ test "Extra 08: EVEX 512-bit vector encoder emits valid 4-byte prefix" {
     try std.testing.expectEqual(@as(u8, 0x62), encoder.code.items[0]);
 }
 
-test "Extra 09: ARM64 SVE vector encoder emits valid 32-bit instruction word" {
-    const allocator = std.testing.allocator;
-    var encoder = codegen_arm.Arm64Encoder.init(allocator);
-    defer encoder.deinit();
-
-    try encoder.emitSveAddVector(0, 1, 0, 2);
-    try std.testing.expectEqual(@as(usize, 4), encoder.code.items.len);
-
-    try encoder.emitSveAddVector(0, 1, 2, 0);
-    try std.testing.expectEqual(@as(usize, 12), encoder.code.items.len);
-}
-
 test "Extra 10: Concurrent GC Steele-Dijkstra write barrier tracks grey objects" {
     const allocator = std.testing.allocator;
     var collector = concurrent_gc.TriColorCollector.init(allocator);

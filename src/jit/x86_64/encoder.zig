@@ -242,10 +242,6 @@ pub const X64Encoder = struct {
         try self.emitEvexRegReg(1, false, dst, src1, src2, vec_len, 1, 0xF5);
     }
 
-    pub fn emitEvexVpdpbusd(self: *X64Encoder, dst: u5, src1: u5, src2: u5, vec_len: u2) !void {
-        try self.emitEvexRegReg(2, false, dst, src1, src2, vec_len, 1, 0x50);
-    }
-
     /// Intel AVX10 Signed*Unsigned INT8 Dot Product: `VPDPBSUD zmm/ymm/xmm dst, src1, src2`.
     pub fn emitAvx10Vpdpbsud(self: *X64Encoder, dst: u5, src1: u5, src2: u5, vec_len: u2) !void {
         try self.emitEvexRegReg(2, false, dst, src1, src2, vec_len, 2, 0x50);
