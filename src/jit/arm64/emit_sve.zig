@@ -29,22 +29,6 @@ pub const SvePredPattern = enum(u5) {
     all = 31,
 };
 
-/// SVE Vector Move: ORR Zd.D, Zn.D, Zn.D
-pub fn emitSveMov(encoder: anytype, zd: u5, zn: u5) !void {
-    const word: u32 = 0x04603000 | (@as(u32, zn) << 16) | (@as(u32, zn) << 5) | @as(u32, zd);
-    try encoder.emitWord(word);
-}
-
-/// SVE Predicated Vector Add: ADD Zdn.T, Pg/M, Zdn.T, Zm.T (pg: P0-P7)
-pub fn emitSveAddPred(encoder: anytype, size: SveElemSize, zdn: u5, pg: u3, zm: u5) !void {
-    const word: u32 = 0x04000000 |
-        (@as(u32, @backingInt(size)) << 22) |
-        (@as(u32, pg) << 10) |
-        (@as(u32, zm) << 5) |
-        @as(u32, zdn);
-    try encoder.emitWord(word);
-}
-
 /// SVE Unpredicated Vector Add: ADD Zd.T, Zn.T, Zm.T
 pub fn emitSveAddUnpred(encoder: anytype, size: SveElemSize, zd: u5, zn: u5, zm: u5) !void {
     const word: u32 = 0x04200000 |
@@ -82,30 +66,6 @@ pub fn emitSveWhilelt(encoder: anytype, size: SveElemSize, pd: u4, rn: u5, rm: u
         (@as(u32, if (is64) 1 else 0) << 12) |
         (@as(u32, rn) << 5) |
         @as(u32, pd);
-    try encoder.emitWord(word);
-}
-
-/// ARMv8.2-A NEON Signed Dot Product: SDOT Vd.4S, Vn.16B, Vm.16B
-pub fn emitNeonSdot(encoder: anytype, rd: u5, rn: u5, rm: u5) !void {
-    const word: u32 = 0x4E809400 | (@as(u32, rm) << 16) | (@as(u32, rn) << 5) | @as(u32, rd);
-    try encoder.emitWord(word);
-}
-
-/// ARMv8.2-A NEON Unsigned Dot Product: UDOT Vd.4S, Vn.16B, Vm.16B
-pub fn emitNeonUdot(encoder: anytype, rd: u5, rn: u5, rm: u5) !void {
-    const word: u32 = 0x6E809400 | (@as(u32, rm) << 16) | (@as(u32, rn) << 5) | @as(u32, rd);
-    try encoder.emitWord(word);
-}
-
-/// ARM64 SVE Signed Dot Product: SDOT Zd.S, Zn.B, Zm.B
-pub fn emitSveSdot(encoder: anytype, zd: u5, zn: u5, zm: u5) !void {
-    const word: u32 = 0x44800000 | (@as(u32, zm) << 16) | (@as(u32, zn) << 5) | @as(u32, zd);
-    try encoder.emitWord(word);
-}
-
-/// ARM64 SVE Unsigned Dot Product: UDOT Zd.S, Zn.B, Zm.B
-pub fn emitSveUdot(encoder: anytype, zd: u5, zn: u5, zm: u5) !void {
-    const word: u32 = 0x44800400 | (@as(u32, zm) << 16) | (@as(u32, zn) << 5) | @as(u32, zd);
     try encoder.emitWord(word);
 }
 

@@ -701,19 +701,29 @@ pub fn selectInstructionsArm64(
                     try output.append(.{ .kind = .sxtw, .rd = dst, .rn = src, .op_size = 64 });
                 },
                 .avx512_vpmaddwd => {
+                    // SDOT accumulates into its destination, and
+                    // nothing on this path loads the operands
+                    // into vector registers or zeroes the
+                    // destination first, so the strict dot goes
+                    // through the runtime helper, like the
+                    // relaxed forms below.
                     const dst = resolveRegGeneric(instr.dst, reg_map, 0);
-                    const a = resolveRegGeneric(instr.src1, reg_map, 1);
-                    const b = resolveRegGeneric(instr.src2, reg_map, 2);
-                    const dot_kind: scalar.MachInstrKind = if (@import("../../vm/cpu.zig").hasFeature(.sve)) .sve_sdot else .neon_sdot;
-                    try output.append(.{ .kind = dot_kind, .rd = dst, .rn = a, .rm = b });
+                    const a = resolveRegGeneric(instr.src1, reg_map, 14);
+                    const b = resolveRegGeneric(instr.src2, reg_map, 15);
+                    const ctx_slot: i32 = -@as(i32, @intCast((num_locals + 1) * 8));
+                    try output.append(.{ .kind = .simd_i32x4_dot_i16x8_s_helper, .rd = dst, .rn = a, .rm = b, .mem_offset = ctx_slot });
                 },
                 .other => {
                     const IrOtherTag = @import("mach.zig").IrOtherTag;
-                    if (instr.alignment == IrOtherTag.simd_i32x4_add and @import("../../vm/cpu.zig").hasFeature(.sve)) {
+                    if (instr.alignment == IrOtherTag.simd_i32x4_add) {
+                        // Operands, predicate and result have no
+                        // source or sink on this path, so the add
+                        // goes through the runtime helper.
                         const dst = resolveRegGeneric(instr.dst, reg_map, 0);
-                        const a = resolveRegGeneric(instr.src1, reg_map, 1);
-                        const b = resolveRegGeneric(instr.src2, reg_map, 2);
-                        try output.append(.{ .kind = .sve_add_vec, .rd = dst, .rn = a, .rm = b, .imm = 0 });
+                        const a = resolveRegGeneric(instr.src1, reg_map, 14);
+                        const b = resolveRegGeneric(instr.src2, reg_map, 15);
+                        const ctx_slot: i32 = -@as(i32, @intCast((num_locals + 1) * 8));
+                        try output.append(.{ .kind = .simd_i32x4_add_helper, .rd = dst, .rn = a, .rm = b, .mem_offset = ctx_slot });
                     } else if (instr.alignment == IrOtherTag.simd_i8x16_shuffle) {
                         const dst = resolveRegGeneric(instr.dst, reg_map, 0);
                         const a = resolveRegGeneric(instr.src1, reg_map, 14);
@@ -721,17 +731,29 @@ pub fn selectInstructionsArm64(
                         const ctx_slot: i32 = -@as(i32, @intCast((num_locals + 1) * 8));
                         try output.append(.{ .kind = .simd_i8x16_shuffle_helper, .rd = dst, .rn = a, .rm = b, .imm = @intCast(instr.extra), .mem_offset = ctx_slot });
                     } else if (instr.alignment == IrOtherTag.simd_i32x4_dot_i8x16_s) {
+                        // The pairwise form has no NEON encoding
+                        // with the right shape and signedness, so
+                        // it goes through the runtime helper, like
+                        // the shuffle.
                         const dst = resolveRegGeneric(instr.dst, reg_map, 0);
-                        const a = resolveRegGeneric(instr.src1, reg_map, 1);
-                        const b = resolveRegGeneric(instr.src2, reg_map, 2);
-                        const dot_kind: scalar.MachInstrKind = if (@import("../../vm/cpu.zig").hasFeature(.sve)) .sve_sdot else .neon_sdot;
-                        try output.append(.{ .kind = dot_kind, .rd = dst, .rn = a, .rm = b });
+                        const a = resolveRegGeneric(instr.src1, reg_map, 14);
+                        const b = resolveRegGeneric(instr.src2, reg_map, 15);
+                        const ctx_slot: i32 = -@as(i32, @intCast((num_locals + 1) * 8));
+                        try output.append(.{ .kind = .simd_i32x4_dot_i8x16_s_helper, .rd = dst, .rn = a, .rm = b, .mem_offset = ctx_slot });
                     } else if (instr.alignment == IrOtherTag.simd_i32x4_dot_i8x16_u) {
-                        const dst = resolveRegGeneric(instr.dst, reg_map, 0);
-                        const a = resolveRegGeneric(instr.src1, reg_map, 1);
-                        const b = resolveRegGeneric(instr.src2, reg_map, 2);
-                        const dot_kind: scalar.MachInstrKind = if (@import("../../vm/cpu.zig").hasFeature(.sve)) .sve_udot else .neon_udot;
-                        try output.append(.{ .kind = dot_kind, .rd = dst, .rn = a, .rm = b });
+                        if (instr.arg_len == 0) {
+                            // The add form is meaningless without
+                            // its accumulator operand; refuse by
+                            // name rather than invent one.
+                            try output.append(.{ .kind = .deopt_trap, .jump_target = instr.wasm_pc, .imm = @intCast(num_locals) });
+                        } else {
+                            const dst = resolveRegGeneric(instr.dst, reg_map, 0);
+                            const a = resolveRegGeneric(instr.src1, reg_map, 14);
+                            const b = resolveRegGeneric(instr.src2, reg_map, 15);
+                            const acc = resolveRegGeneric(.{ .vreg = cfg.extra_args.items[instr.arg_start] }, reg_map, 13);
+                            const ctx_slot: i32 = -@as(i32, @intCast((num_locals + 1) * 8));
+                            try output.append(.{ .kind = .simd_i32x4_dot_i8x16_u_helper, .rd = dst, .rn = a, .rm = b, .op_size = acc, .has_index = true, .mem_offset = ctx_slot });
+                        }
                     } else {
                         try output.append(.{ .kind = .deopt_trap, .jump_target = instr.wasm_pc, .imm = @intCast(num_locals) });
                     }

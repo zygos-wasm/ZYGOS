@@ -26,7 +26,7 @@ pub fn handleJitTrap(
     if (mod) |m| {
         invoke_mod.emitDwarfStackDumpForStoreTrap(allocator, store, m, err);
     }
-    if (store.call_stack_depth == 0 and invoke_mod.isGuestTrapError(err)) {
+    if (@atomicLoad(usize, &store.call_stack_depth, .seq_cst) == 0 and invoke_mod.isGuestTrapError(err)) {
         invoke_mod.cleanupWasiOnTrap(store);
     }
     return err;

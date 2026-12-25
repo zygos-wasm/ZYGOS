@@ -77,6 +77,83 @@ pub fn recvErrorFromWsa(wsa_err: i32) RecvError {
     };
 }
 
+pub const SendError = error{
+    AccessDenied,
+    ConnectionResetByPeer,
+    MessageOversize,
+    SystemResources,
+    SocketUnconnected,
+    AddressFamilyUnsupported,
+    HostUnreachable,
+    NetworkUnreachable,
+    NetworkDown,
+    Unexpected,
+};
+
+/// Reports a failed Windows send or sendto under the same name the
+/// standard library's send path gives the equivalent condition on
+/// POSIX: WSAEACCES is AccessDenied, WSAECONNRESET is
+/// ConnectionResetByPeer, WSAEMSGSIZE is MessageOversize, WSAENOBUFS is
+/// SystemResources, WSAENOTCONN and WSAESHUTDOWN are SocketUnconnected,
+/// WSAEAFNOSUPPORT is AddressFamilyUnsupported, WSAEHOSTUNREACH is
+/// HostUnreachable, WSAENETUNREACH is NetworkUnreachable and
+/// WSAENETDOWN is NetworkDown. Any other code takes the fallback the
+/// send path uses for an errno it does not name. Three codes never
+/// reach this function because the caller resolves them first:
+/// WSAEINTR is retried and WSAEWOULDBLOCK is a send that made no
+/// progress, both as in the POSIX send path, and WSAETIMEDOUT means
+/// the send timeout the caller armed expired, which POSIX reports as
+/// EAGAIN.
+pub fn sendErrorFromWsa(wsa_err: i32) SendError {
+    return switch (wsa_err) {
+        10013 => error.AccessDenied,
+        10054 => error.ConnectionResetByPeer,
+        10040 => error.MessageOversize,
+        10055 => error.SystemResources,
+        10057, 10058 => error.SocketUnconnected,
+        10047 => error.AddressFamilyUnsupported,
+        10065 => error.HostUnreachable,
+        10051 => error.NetworkUnreachable,
+        10050 => error.NetworkDown,
+        else => error.Unexpected,
+    };
+}
+
+pub const RecvFromError = error{
+    ConnectionResetByPeer,
+    SystemResources,
+    SocketUnconnected,
+    MessageOversize,
+    NetworkDown,
+    Unexpected,
+};
+
+/// Reports a failed Windows recvfrom under the same name the standard
+/// library's datagram receive path gives the equivalent condition on
+/// POSIX: WSAECONNRESET is ConnectionResetByPeer, WSAENOBUFS is
+/// SystemResources, WSAENOTCONN and WSAESHUTDOWN are SocketUnconnected,
+/// WSAEMSGSIZE is MessageOversize and WSAENETDOWN is NetworkDown. The
+/// datagram receive needs its own mapping rather than the stream
+/// receive's recvErrorFromWsa: a datagram that does not fit the buffer
+/// fails with WSAEMSGSIZE where a stream read would truncate, so that
+/// code has a name here that it does not have there. Any other code
+/// takes the fallback the receive path uses for an errno it does not
+/// name. Three codes never reach this function because the caller
+/// resolves them first: WSAEINTR is retried and WSAEWOULDBLOCK is a
+/// receive that produced no data, both as in the POSIX receive path,
+/// and WSAETIMEDOUT means the receive timeout the caller armed expired
+/// without data, which POSIX reports as EAGAIN.
+pub fn recvFromErrorFromWsa(wsa_err: i32) RecvFromError {
+    return switch (wsa_err) {
+        10054 => error.ConnectionResetByPeer,
+        10055 => error.SystemResources,
+        10057, 10058 => error.SocketUnconnected,
+        10040 => error.MessageOversize,
+        10050 => error.NetworkDown,
+        else => error.Unexpected,
+    };
+}
+
 // ConnectEx / WSAIoctl definitions
 pub const GUID = extern struct {
     Data1: u32,

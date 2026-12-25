@@ -92,9 +92,11 @@ pub fn build(b: *std.Build) void {
     // 3. Create your executable/library
     const exe = b.addExecutable(.{
         .name = "wasm_host",
-        .root_source_file = b.path("src/main.zig"),
-        .target = target,
-        .optimize = optimize,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/main.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
     });
 
     // 4. Inject ZYGOS module as an import

@@ -3,6 +3,7 @@ const jit = @import("../../jit_impl.zig");
 const registers = @import("registers.zig");
 const emit_simd = @import("emit_simd.zig");
 const emit_simd_shuffle = @import("emit_simd_shuffle.zig");
+const emit_simd_dot = @import("emit_simd_dot.zig");
 const emit_control = @import("emit_control.zig");
 const emit_gc_eh = @import("emit_gc_eh.zig");
 const gc_sp = @import("../gc_statepoints.zig");
@@ -12,6 +13,21 @@ const ControlFlowGraph = jit.ControlFlowGraph;
 const MachInstr = jit.MachInstr;
 const CallPatch = jit.CallPatch;
 const DeoptMetadata = jit.DeoptMetadata;
+
+/// Returns the number of leading legacy prefix bytes in an opcode
+/// slice (LOCK/REP, segment override, operand size, address size).
+/// Legacy prefixes must be emitted before REX/REX2: a prefix byte
+/// encoded after REX is decoded as the opcode itself.
+fn legacyPrefixLen(op: []const u8) usize {
+    var n: usize = 0;
+    while (n < op.len) : (n += 1) {
+        switch (op[n]) {
+            0xF0, 0xF2, 0xF3, 0x2E, 0x36, 0x3E, 0x26, 0x64, 0x65, 0x66, 0x67 => {},
+            else => break,
+        }
+    }
+    return n;
+}
 
 /// Native x86_64 instruction encoder with full support for
 /// REX prefixes, ModR/M, SIB, and immediate displacements.
@@ -226,10 +242,6 @@ pub const X64Encoder = struct {
         try self.emitEvexRegReg(1, false, dst, src1, src2, vec_len, 1, 0xF5);
     }
 
-    pub fn emitEvexVpdpbusd(self: *X64Encoder, dst: u5, src1: u5, src2: u5, vec_len: u2) !void {
-        try self.emitEvexRegReg(2, false, dst, src1, src2, vec_len, 1, 0x50);
-    }
-
     /// Intel AVX10 Signed*Unsigned INT8 Dot Product: `VPDPBSUD zmm/ymm/xmm dst, src1, src2`.
     pub fn emitAvx10Vpdpbsud(self: *X64Encoder, dst: u5, src1: u5, src2: u5, vec_len: u2) !void {
         try self.emitEvexRegReg(2, false, dst, src1, src2, vec_len, 2, 0x50);
@@ -317,12 +329,14 @@ pub const X64Encoder = struct {
             try self.emitRex2(true, w, @intCast(reg & 31), 0, @intCast(base & 31));
             try self.emitSlice(op[1..]);
         } else {
+            const nprefix = legacyPrefixLen(op);
+            try self.emitSlice(op[0..nprefix]);
             if (force_rex) {
                 try self.emitRexForce(w, reg, 0, base);
             } else {
                 try self.emitRex(w, reg, 0, base);
             }
-            try self.emitSlice(op);
+            try self.emitSlice(op[nprefix..]);
         }
         const reg3: u3 = @intCast(reg & 7);
         const base3: u3 = @intCast(base & 7);
@@ -350,6 +364,8 @@ pub const X64Encoder = struct {
             try self.emitRex2(true, w, @intCast(reg & 31), @intCast(index & 31), @intCast(base & 31));
             try self.emitSlice(op[1..]);
         } else {
+            const nprefix = legacyPrefixLen(op);
+            try self.emitSlice(op[0..nprefix]);
             if ((reg | base | index) >= 16) {
                 try self.emitRex2(false, w, @intCast(reg & 31), @intCast(index & 31), @intCast(base & 31));
             } else {
@@ -362,7 +378,7 @@ pub const X64Encoder = struct {
                 }
             }
 
-            try self.emitSlice(op);
+            try self.emitSlice(op[nprefix..]);
         }
 
         const reg3: u3 = @intCast(reg & 7);
@@ -437,6 +453,7 @@ pub const X64Encoder = struct {
         self.current_gc_roots = instr.gc_roots;
         if (try registers.encodeScalarOrMemory(self, instr)) return;
         if (try emit_simd_shuffle.encodeShuffleHelper(self, instr)) return;
+        if (try emit_simd_dot.encodeRelaxedDotHelpers(self, instr)) return;
         if (try emit_simd.encodeSimdOrRuntimeHelper(self, instr)) return;
         if (try emit_gc_eh.encodeGcEhOrTailCall(self, instr)) return;
         if (try emit_control.encodeControlOrCall(self, instr)) return;

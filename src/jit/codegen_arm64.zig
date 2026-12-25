@@ -154,12 +154,6 @@ pub const Arm64Encoder = struct {
         try self.emitWord(0xD503201F);
     }
 
-    /// Emits ARM64 SVE Predicated Vector Add: ADD Zdn.S, Pg/M, Zdn.S, Zm.S (preserving Zn != Zd via MOV Zd, Zn)
-    pub fn emitSveAddVector(self: *Arm64Encoder, zd: u5, pg: u3, zn: u5, zm: u5) !void {
-        if (zn != zd) try sve.emitSveMov(self, zd, zn);
-        try sve.emitSveAddPred(self, .s, zd, pg, zm);
-    }
-
     /// B (unconditional branch) - placeholder
     pub fn emitB(self: *Arm64Encoder, target_label: u32) !void {
         try self.jump_patches.append(.{
@@ -624,10 +618,6 @@ pub const Arm64Encoder = struct {
                 try self.emitWord(word);
             },
             .f_copysign => try @import("arm64_helpers.zig").emitCopysignArm64(self, instr),
-            .simd_i8x16_swizzle_helper, .relaxed_swizzle_helper => {
-                const word: u32 = 0x4e000000 | (@as(u32, instr.rm) << 16) | (@as(u32, instr.rn) << 5) | @as(u32, instr.rd);
-                try self.emitWord(word);
-            },
             .relaxed_fma_helper => {
                 const ftype: u32 = if (instr.op_size == 64) 1 else 0;
                 const word: u32 = 0x1f000000 | (ftype << 22) | (@as(u32, instr.rm) << 16) | (@as(u32, instr.rd) << 10) | (@as(u32, instr.rn) << 5) | @as(u32, instr.rd);
@@ -707,18 +697,6 @@ pub const Arm64Encoder = struct {
                 const ftype: u32 = if (instr.op_size == 64) 1 else 0;
                 const word: u32 = 0x1e201800 | (ftype << 22) | (@as(u32, instr.rm) << 16) | (@as(u32, instr.rn) << 5) | @as(u32, instr.rd);
                 try self.emitWord(word);
-            },
-            .v128_add, .simd_i8x16_add_helper => {
-                try self.emitI32x4Add(@intCast(instr.rd), @intCast(instr.rn), @intCast(instr.rm));
-            },
-            .simd_v128_and_helper => {
-                try self.emitV128And(@intCast(instr.rd), @intCast(instr.rn), @intCast(instr.rm));
-            },
-            .simd_v128_or_helper => {
-                try self.emitV128Or(@intCast(instr.rd), @intCast(instr.rn), @intCast(instr.rm));
-            },
-            .simd_v128_xor_helper => {
-                try self.emitV128Xor(@intCast(instr.rd), @intCast(instr.rn), @intCast(instr.rm));
             },
             .epoch_check => {
                 try arm64_gc_eh.emitEpochCheckArm64(self);

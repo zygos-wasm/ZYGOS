@@ -287,7 +287,11 @@ const readlink_io = struct {
 // (the post-reinforcement census: 21 failures in 57 preserved runs
 // at the full ten passes). Touching every own page directly
 // removes the dependence: after this call no page of the binary
-// itself is left to fault in during the measured window. Mappings
+// itself is left to fault in during the measured window. The peak
+// check's window (peak sample to post-reclaim sample) is a
+// measured window of its own, so the test also calls this before
+// its first sample; the call after the warm-up passes re-settles
+// the baseline the bound is judged against. Mappings
 // without read permission are skipped: a page that cannot be read
 // cannot be faulted in by reading. Linux-only, like the breakdown
 // above; on other platforms the call is a no-op. The bound, the
@@ -333,12 +337,74 @@ fn printLargestMappings(label: []const u8, bd: MappingBreakdown) void {
     }
 }
 
+test "RSS peak check with the binary's own pages faulted in inside the window" {
+    // The peak check of the long-duration test below judges a
+    // whole-process drop, so pages of the binary itself that arrive
+    // inside its window are charged against the reclaim. This test
+    // runs the same check with the arrival forced: the binary's own
+    // pages are faulted in between the peak sample and the reclaim,
+    // and the check must still see the region's drop, because the
+    // settlement at the top leaves no own page to arrive. It must
+    // stay above the long-duration test: it needs a process whose
+    // own pages are not settled yet, and once any test in this
+    // binary settles them no later test can unsettle them.
+    const allocator = std.testing.allocator;
+
+    var store = zygos.vm.Store.init(allocator);
+    defer store.deinit();
+
+    faultInOwnFileBackedPages();
+    const rss_initial = getCurrentRssBytes() orelse return error.SkipZigTest;
+
+    const mem_instance = try store.mems.addOne(allocator);
+    mem_instance.* = try zygos.vm.MemoryInstance.init(allocator, .{ .min = 256, .max = 256 });
+    try std.testing.expectEqual(@as(usize, 256 * 65536), mem_instance.data.len);
+
+    const vmem = &(mem_instance.virtual_mem orelse return error.SkipZigTest);
+
+    var off: usize = 0;
+    while (off < mem_instance.data.len) : (off += 4096) {
+        mem_instance.data[off] = 0xAA;
+    }
+    mem_instance.markMemoryWrite(0, mem_instance.data.len);
+    const rss_peak = getCurrentRssBytes() orelse return error.SkipZigTest;
+    try std.testing.expect(rss_peak >= rss_initial + 8 * 1024 * 1024);
+
+    // The forced arrival: every own page not yet resident faults in
+    // here, inside the window. Under the settlement above, this call
+    // finds nothing left to fault in.
+    faultInOwnFileBackedPages();
+
+    try vmem.reset_pages();
+    vmem.discardUnmodifiedPagesOs();
+    var warm_up: usize = 0;
+    while (warm_up < 10) : (warm_up += 1) {
+        try dirtyAndReclaimCycle(mem_instance, vmem, 0);
+    }
+    const rss_after_reclaim = getCurrentRssBytes() orelse return error.SkipZigTest;
+    try std.testing.expect(rss_after_reclaim < rss_peak - 8 * 1024 * 1024);
+}
+
 test "Long-Duration RSS Memory Stability & Zero Degradation Test" {
     const allocator = std.testing.allocator;
 
     var store = zygos.vm.Store.init(allocator);
     defer store.deinit();
 
+    // Settle the binary's own file-backed pages before the first
+    // sample. The peak check below compares whole-process samples
+    // taken around the reclaim, and until now its window ran
+    // unsettled: the directed fault-in further down sits after this
+    // check, placed there for the bound's baseline. On the merge
+    // queue run of 2026-12-24 the binary's own segments faulted in
+    // +9,084,928 bytes inside this window (text +4,063,232, the
+    // writable segment +5,021,696) while the VM region went from
+    // fully resident to zero, and the late arrival consumed the
+    // drop: actual 7,671,808 of the required 8,388,608. With every
+    // own page resident from the start, no own page is left to
+    // arrive inside the window. The later fault-in stays: it
+    // re-settles the baseline the bound is judged against.
+    faultInOwnFileBackedPages();
     const rss_initial = getCurrentRssBytes() orelse return error.SkipZigTest;
 
     // 256 WASM pages = 16 MiB linear memory backed by VirtualMemory
@@ -404,8 +470,8 @@ test "Long-Duration RSS Memory Stability & Zero Degradation Test" {
     // failure branch below, next to the poll trace. Both records
     // are re-taken after the fault-in below, so the baseline the
     // bound is judged against is the settled one; this first pair
-    // serves the peak check that follows it, taken before the
-    // fault-in raises the baseline it is compared against.
+    // serves the peak check that follows it, whose samples are
+    // settled by the fault-in at the top of the test.
     var mapping_baseline = snapshotMappingBreakdown(vmem);
     var rss_after_reclaim = getCurrentRssBytes() orelse return error.SkipZigTest;
     // If the peak check below fails, print the three samples and

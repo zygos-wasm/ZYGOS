@@ -7,82 +7,19 @@ const JitContext = jit_disp.JitContext;
 const gc_mod = @import("../gc.zig");
 const cast_check = @import("cast_check.zig");
 
-pub fn jit_v128_const(ctx: *JitContext, low: u64, high: u64) callconv(.c) *const u128 {
-    const idx = ctx.simd_index;
-    ctx.simd_index = (idx + 1) % 1024;
-    ctx.simd_pool[idx] = @as(u128, low) | (@as(u128, high) << 64);
-    return &ctx.simd_pool[idx];
-}
-
-pub fn jit_v128_load(ctx: *JitContext, base_addr: u64, offset: u32) callconv(.c) *const u128 {
-    const total_addr = std.math.add(u64, base_addr, offset) catch {
-        traps.zygosLongJmp(&traps.active_jmp_buf, 1);
-    };
-    const end_addr = std.math.add(u64, total_addr, 16) catch {
-        traps.zygosLongJmp(&traps.active_jmp_buf, 1);
-    };
-    if (ctx.memory_base == null or end_addr > ctx.memory_size) {
-        traps.zygosLongJmp(&traps.active_jmp_buf, 1);
-    }
-    const idx = ctx.simd_index;
-    ctx.simd_index = (idx + 1) % 1024;
-    const src_ptr = ctx.memory_base.? + total_addr;
-    @memcpy(std.mem.asBytes(&ctx.simd_pool[idx]), src_ptr[0..16]);
-    return &ctx.simd_pool[idx];
-}
-
-pub fn jit_i8x16_add(ctx: *JitContext, a_ptr: *const u128, b_ptr: *const u128) callconv(.c) *const u128 {
-    const idx = ctx.simd_index;
-    ctx.simd_index = (idx + 1) % 1024;
-    const a: @Vector(16, u8) = @bitCast(a_ptr.*);
-    const b: @Vector(16, u8) = @bitCast(b_ptr.*);
-    const res = a + b;
-    ctx.simd_pool[idx] = @bitCast(res);
-    return &ctx.simd_pool[idx];
-}
-
-pub fn jit_i8x16_shuffle(ctx: *JitContext, a_ptr: *const u128, b_ptr: *const u128, mask_lo: u64, mask_hi: u64) callconv(.c) *const u128 {
-    const idx = ctx.simd_index;
-    ctx.simd_index = (idx + 1) % 1024;
-    const a: [16]u8 = @bitCast(a_ptr.*);
-    const b: [16]u8 = @bitCast(b_ptr.*);
-    const mask: [16]u8 = @bitCast(@as(u128, mask_lo) | (@as(u128, mask_hi) << 64));
-    var res: [16]u8 = undefined;
-    for (0..16) |i| {
-        const lane = mask[i] & 31;
-        res[i] = if (lane < 16) a[lane] else b[lane - 16];
-    }
-    ctx.simd_pool[idx] = @bitCast(res);
-    return &ctx.simd_pool[idx];
-}
-
-pub fn jit_v128_and(ctx: *JitContext, a_ptr: *const u128, b_ptr: *const u128) callconv(.c) *const u128 {
-    const idx = ctx.simd_index;
-    ctx.simd_index = (idx + 1) % 1024;
-    ctx.simd_pool[idx] = a_ptr.* & b_ptr.*;
-    return &ctx.simd_pool[idx];
-}
-
-pub fn jit_v128_or(ctx: *JitContext, a_ptr: *const u128, b_ptr: *const u128) callconv(.c) *const u128 {
-    const idx = ctx.simd_index;
-    ctx.simd_index = (idx + 1) % 1024;
-    ctx.simd_pool[idx] = a_ptr.* | b_ptr.*;
-    return &ctx.simd_pool[idx];
-}
-
-pub fn jit_v128_xor(ctx: *JitContext, a_ptr: *const u128, b_ptr: *const u128) callconv(.c) *const u128 {
-    const idx = ctx.simd_index;
-    ctx.simd_index = (idx + 1) % 1024;
-    ctx.simd_pool[idx] = a_ptr.* ^ b_ptr.*;
-    return &ctx.simd_pool[idx];
-}
-
-pub fn jit_v128_not(ctx: *JitContext, a_ptr: *const u128) callconv(.c) *const u128 {
-    const idx = ctx.simd_index;
-    ctx.simd_index = (idx + 1) % 1024;
-    ctx.simd_pool[idx] = ~a_ptr.*;
-    return &ctx.simd_pool[idx];
-}
+const simd_helpers = @import("runtime_helpers_simd.zig");
+pub const jit_v128_const = simd_helpers.jit_v128_const;
+pub const jit_v128_load = simd_helpers.jit_v128_load;
+pub const jit_i8x16_add = simd_helpers.jit_i8x16_add;
+pub const jit_i32x4_add = simd_helpers.jit_i32x4_add;
+pub const jit_i8x16_shuffle = simd_helpers.jit_i8x16_shuffle;
+pub const jit_v128_and = simd_helpers.jit_v128_and;
+pub const jit_v128_or = simd_helpers.jit_v128_or;
+pub const jit_v128_xor = simd_helpers.jit_v128_xor;
+pub const jit_v128_not = simd_helpers.jit_v128_not;
+pub const jit_relaxed_dot_i8x16_i7x16_s = simd_helpers.jit_relaxed_dot_i8x16_i7x16_s;
+pub const jit_dot_i16x8_s = simd_helpers.jit_dot_i16x8_s;
+pub const jit_relaxed_dot_i8x16_i7x16_add_s = simd_helpers.jit_relaxed_dot_i8x16_i7x16_add_s;
 
 fn resolveContextMemory(ctx: *const JitContext) ?*@import("../vm.zig").MemoryInstance {
     const store = ctx.store;

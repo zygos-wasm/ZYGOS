@@ -62,14 +62,9 @@ test "AVX-512 EVEX 4-Byte Encoding Verification (ZMM0..ZMM31)" {
     // VPMADDWD ZMM0, ZMM1, ZMM2 -> 62 F1 75 48 F5 C2
     try encoder.emitEvexVpmaddwd(0, 1, 2, 2);
     try std.testing.expectEqualSlices(u8, &[_]u8{ 0x62, 0xF1, 0x75, 0x48, 0xF5, 0xC2 }, encoder.getCode());
-
-    encoder.code.clearRetainingCapacity();
-    // VPDPBUSD ZMM0, ZMM1, ZMM2 -> 62 F2 75 48 50 C2
-    try encoder.emitEvexVpdpbusd(0, 1, 2, 2);
-    try std.testing.expectEqualSlices(u8, &[_]u8{ 0x62, 0xF2, 0x75, 0x48, 0x50, 0xC2 }, encoder.getCode());
 }
 
-test "AVX-512 & SIMD Native JIT Execution on Host CPU (VPTERNLOGD, VPOPCNTDQ, VPMADDWD, VPDPBUSD)" {
+test "AVX-512 & SIMD Native JIT Execution on Host CPU (VPTERNLOGD, VPOPCNTDQ, VPMADDWD, relaxed dot add)" {
     if (builtin.cpu.arch != .x86_64 or builtin.cpu.arch.isWasm() or builtin.os.tag == .freestanding) {
         return;
     }
@@ -177,7 +172,7 @@ test "AVX-512 & SIMD Native JIT Execution on Host CPU (VPTERNLOGD, VPOPCNTDQ, VP
         try std.testing.expectEqualSlices(i32, &[_]i32{ 2 * 4 + 3 * 5, -4 * 6 + 5 * 7, 10 * -3 + 20 * 2, -1 * 100 + -2 * -50 }, res);
     }
 
-    // 4. VPDPBUSD (u8 * i8 dot product accumulate into i32 lanes)
+    // 4. Relaxed dot add (i8 * i8 dot product accumulate into i32 lanes)
     {
         var enc = X64Encoder.init(allocator);
         defer enc.deinit();
@@ -186,7 +181,7 @@ test "AVX-512 & SIMD Native JIT Execution on Host CPU (VPTERNLOGD, VPOPCNTDQ, VP
         try enc.emitMovRegReg(@backingInt(X64Reg.r12), arg2, 64);
         try enc.emitMovRegReg(@backingInt(X64Reg.r13), arg3, 64);
         try enc.encode(.{
-            .kind = .avx512_vpdpbusd_helper,
+            .kind = .simd_i32x4_dot_i8x16_u_helper,
             .rd = @backingInt(X64Reg.rax),
             .rn = @backingInt(X64Reg.rbx),
             .rm = @backingInt(X64Reg.r12),
@@ -201,13 +196,13 @@ test "AVX-512 & SIMD Native JIT Execution on Host CPU (VPTERNLOGD, VPOPCNTDQ, VP
         try mem.protectAndFlush();
 
         const fn_ptr: VecPtrFn = @ptrCast(mem.getExecutablePtr());
-        const u_vec align(16) = [16]u8{ 1, 2, 3, 4, 10, 20, 30, 40, 255, 1, 0, 2, 5, 5, 5, 5 };
-        const s_vec align(16) = [16]i8{ 1, -1, 2, -2, 1, 1, -1, -1, 1, -128, 10, 3, 2, -2, 3, -3 };
+        const a_vec align(16) = [16]i8{ 1, 2, 3, 4, 10, 20, 30, 40, -1, 1, 0, 2, 5, 5, 5, 5 };
+        const b_vec align(16) = [16]i8{ 1, -1, 2, -2, 1, 1, -1, -1, 1, -128, 10, 3, 2, -2, 3, -3 };
         const acc align(16) = [4]i32{ 100, -50, 0, 7 };
-        const res: *const [4]i32 = @ptrFromInt(fn_ptr(&ctx, &u_vec, @ptrCast(&s_vec), @ptrCast(&acc)));
+        const res: *const [4]i32 = @ptrFromInt(fn_ptr(&ctx, @ptrCast(&a_vec), @ptrCast(&b_vec), @ptrCast(&acc)));
         const exp0: i32 = 100 + 1 * 1 + 2 * -1 + 3 * 2 + 4 * -2;
         const exp1: i32 = -50 + 10 * 1 + 20 * 1 + 30 * -1 + 40 * -1;
-        const exp2: i32 = 0 + 255 * 1 + 1 * -128 + 0 * 10 + 2 * 3;
+        const exp2: i32 = 0 + -1 * 1 + 1 * -128 + 0 * 10 + 2 * 3;
         const exp3: i32 = 7 + 5 * 2 + 5 * -2 + 5 * 3 + 5 * -3;
         try std.testing.expectEqualSlices(i32, &[_]i32{ exp0, exp1, exp2, exp3 }, res);
     }

@@ -472,10 +472,10 @@ test "LoongArch 64 SIMD JIT: i8x16.shuffle Gather Values per Pattern" {
 // follow the interpreter's three forms (simd_ext.zig): the
 // strict pairwise i16 dot into i32, the relaxed pairwise i8
 // dot into wrapping i16, and the relaxed four-lane i8 dot
-// into i32. The compiled _add_s form adds into a zero
-// accumulator: the CFG builder consumes the accumulator
-// operand before selection on every backend, so the compiled
-// result is the plain four-lane dot product.
+// into i32. The two-operand _add_s transcription is the
+// zero-accumulator case; the compiled form adds the
+// accumulator the CFG builder threads through
+// cfg.extra_args, proven by the trinop checks below.
 // ----------------------------------------------------------------
 
 fn refDotI16x8S(x: u128, y: u128) u128 {
@@ -504,6 +504,21 @@ fn refDotI8x16AddS(x: u128, y: u128) u128 {
     var r: [4]i32 = undefined;
     for (0..4) |i| {
         var d: i32 = 0;
+        for (0..4) |j| {
+            d +%= @as(i32, a[4 * i + j]) *% @as(i32, b[4 * i + j]);
+        }
+        r[i] = d;
+    }
+    return @bitCast(r);
+}
+
+fn refDotI8x16AddS3(x: u128, y: u128, c: u128) u128 {
+    const a: [16]i8 = @bitCast(x);
+    const b: [16]i8 = @bitCast(y);
+    const acc: [4]i32 = @bitCast(c);
+    var r: [4]i32 = undefined;
+    for (0..4) |i| {
+        var d: i32 = acc[i];
         for (0..4) |j| {
             d +%= @as(i32, a[4 * i + j]) *% @as(i32, b[4 * i + j]);
         }
@@ -608,4 +623,65 @@ test "LoongArch 64 SIMD JIT: Dot Product Values" {
         const got = try runSeq(a, &.{ s_a, s_b }, &seq, null);
         try std.testing.expectEqual(refDotI16x8S(s_a, s_b), got);
     }
+}
+
+fn checkTrinop(a: std.mem.Allocator, x: u128, y: u128, c: u128) !void {
+    const LA_A3: u8 = 7;
+    const seq = [_]MachInstr{
+        constInstr(LA_A1, 0),
+        constInstr(LA_A2, 1),
+        constInstr(LA_A3, 2),
+        .{ .kind = .simd_i32x4_dot_i8x16_u_helper, .rd = LA_A0, .rn = LA_A1, .rm = LA_A2, .op_size = LA_A3, .has_index = true, .mem_offset = CTX_SLOT },
+    };
+    const got = try runSeq(a, &.{ x, y, c }, &seq, null);
+    try std.testing.expectEqual(refDotI8x16AddS3(x, y, c), got);
+}
+
+test "LoongArch 64 SIMD JIT: Dot Add Accumulator Values" {
+    if (comptime builtin.cpu.arch != .loongarch64) return;
+    const a = std.testing.allocator;
+    const minv: u128 = @bitCast([16]i8{ -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128 });
+    const mixa: u128 = @bitCast([16]i8{ -1, -2, 127, -128, 0, 1, -5, 100, -100, 5, -11, -128, 127, 127, -128, 42 });
+    const mixb: u128 = @bitCast([16]i8{ 127, 127, -128, -128, 3, 3, -2, -2, 9, -9, 11, -11, 1, -1, 127, -128 });
+    const detb: u128 = @bitCast([16]i8{ 0, 1, 2, 3, 127, 64, 32, 16, 8, 4, 2, 1, 0, 127, 100, 50 });
+    try checkTrinop(a, minv, minv, @bitCast([4]i32{ 1, -1, 2147483647, -2147483648 }));
+    try checkTrinop(a, minv, minv, 0);
+    try checkTrinop(a, mixa, mixb, @bitCast([4]i32{ 100000, -200000, 300000, -400000 }));
+    try checkTrinop(a, mixa, detb, @bitCast([4]i32{ 7, -3, 123456789, -987654321 }));
+    try checkTrinop(a, mixa, mixb, 0);
+    var prng = std.Random.DefaultPrng.init(0x1A2B_3C4D_5E6F_7788);
+    const rand = prng.random();
+    for (0..128) |_| {
+        try checkTrinop(a, rand.int(u128), rand.int(u128), rand.int(u128));
+    }
+}
+
+test "LoongArch 64 SIMD JIT: Dot Add Selection Carries the Accumulator" {
+    if (comptime builtin.cpu.arch != .loongarch64) return;
+    const a = std.testing.allocator;
+    var dec = zygos.decoder.Decoder.init(&dot_module_bytes);
+    var mod = try dec.decode(a);
+    defer mod.deinit();
+    var cfg = try jit.buildCfg(a, mod.types[mod.functions[2]].def.func, mod.codes[2], false, &mod, false);
+    defer cfg.deinit();
+    var acc_vreg: ?u16 = null;
+    for (cfg.blocks.items) |*blk| {
+        for (blk.instructions.items) |ins| {
+            if (ins.arg_len == 1) acc_vreg = cfg.extra_args.items[ins.arg_start];
+        }
+    }
+    try std.testing.expect(acc_vreg != null);
+    var reg_map: [256]u8 = undefined;
+    for (0..256) |i| reg_map[i] = @intCast(i % 64);
+    var mach = try zygos.jit.instruction_selector.selectInstructionsLoongArch64(a, &cfg, &reg_map, 0, 3, 0);
+    defer mach.deinit();
+    var saw_add = false;
+    for (mach.items) |mi| {
+        if (mi.kind == .simd_i32x4_dot_i8x16_u_helper) {
+            saw_add = true;
+            try std.testing.expect(mi.has_index);
+            try std.testing.expectEqual(reg_map[acc_vreg.?], mi.op_size);
+        }
+    }
+    try std.testing.expect(saw_add);
 }
