@@ -14,15 +14,34 @@ const ModuleConfig = struct {
     wasm_freestanding_minimal: bool,
     link_llvm: bool,
     link_libc: ?bool = null,
+    public_name: ?[]const u8 = null,
 };
 
 fn createZygosModule(b: *std.Build, cfg: ModuleConfig) *std.Build.Module {
-    const mod = b.createModule(.{
+    // The public module carries its libc requirement itself: the engine
+    // declares extern "c" functions, and a consumer that only declares
+    // the dependency and imports the module must not have to know that.
+    // Freestanding and UEFI targets have no libc to link.
+    const effective_link_libc = cfg.link_libc orelse blk: {
+        if (cfg.public_name == null) break :blk null;
+        break :blk switch (cfg.target.result.os.tag) {
+            .freestanding, .uefi => null,
+            else => true,
+        };
+    };
+    const mod_options: std.Build.Module.CreateOptions = .{
         .root_source_file = b.path("src/zygos.zig"),
         .target = cfg.target,
         .optimize = cfg.optimize,
-        .link_libc = cfg.link_libc,
-    });
+        .link_libc = effective_link_libc,
+    };
+    // A public name registers the module in the package module table,
+    // which is what a consumer resolves through dependency.module();
+    // an unnamed module exists only inside this build graph.
+    const mod = if (cfg.public_name) |name|
+        b.addModule(name, mod_options)
+    else
+        b.createModule(mod_options);
     mod.addOptions("build_options", cfg.build_options);
     if (cfg.z3_static_path) |z3_path| {
         mod.addObjectFile(b.path(z3_path));
@@ -102,6 +121,7 @@ pub fn build(b: *std.Build) void {
         .wasm_freestanding_minimal = wasm_freestanding_minimal,
         .link_llvm = link_llvm,
         .link_libc = null,
+        .public_name = "zygos",
     });
 
     const host_zygos_module = createZygosModule(b, .{
@@ -479,6 +499,18 @@ pub fn build(b: *std.Build) void {
         const faultinj_driver_install = b.addInstallArtifact(faultinj_driver_exe, .{});
         const faultinj_driver_step = b.step("faultinj-driver", "Build the fault injection driver (fuzz/faultinj/)");
         faultinj_driver_step.dependOn(&faultinj_driver_install.step);
+
+        // Downstream consumer proof: a separate project that depends on
+        // this package by path and imports the exposed "zygos" module.
+        // It runs as its own step, not inside the test suite: it drives
+        // a nested package build with its own cache, like the other
+        // standalone instruments.
+        const consumer_package_step = b.step("consumer-package-test", "Build and run a downstream consumer of the exposed zygos package module");
+        const run_consumer_package = if (is_windows)
+            b.addSystemCommand(&.{ "wsl", "bash", "tools/consumer_package_test.sh" })
+        else
+            b.addSystemCommand(&.{ "bash", "tools/consumer_package_test.sh" });
+        consumer_package_step.dependOn(&run_consumer_package.step);
 
         // UEFI Bare-Metal Bootloader Executable (BOOTX64.EFI)
         const uefi_target = b.resolveTargetQuery(.{

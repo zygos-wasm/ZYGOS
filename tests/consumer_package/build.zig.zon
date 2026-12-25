@@ -1,0 +1,10 @@
+.{
+    .name = .consumer_proof,
+    .fingerprint = 0x30941daa9f4f5b11,
+    .version = "0.1.0",
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .zygos = .{ .path = "vendor/ZYGOS" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

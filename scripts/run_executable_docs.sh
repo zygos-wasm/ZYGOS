@@ -8,6 +8,11 @@
 #   exec-zig / exec-c / exec-python / exec-step
 #       The example is built and run from the living document, and its
 #       output is asserted. A broken example fails here, by name.
+#   exec-consumer
+#       A documented consumer shape (a build.zig, a manifest fragment,
+#       an import line) is staged into a scratch downstream project
+#       that depends on this repository by path; the project must
+#       build, and the program it produces must print the proof line.
 #   compile-zig / compile-c / compile-struct
 #       The block is compile-verified (or, for the VmContext layout,
 #       compiled into a probe that compares it against the real type).
@@ -68,6 +73,93 @@ pub const enable_eh: bool = true;
 pub const has_static_z3: bool = false;
 EOF
 
+# Harness files for the exec-consumer class: a downstream project's
+# main.zig (imports the exposed module, invokes an exported add and
+# prints the proof line), the canonical build.zig the fragment blocks
+# are staged with, and the manifest both are paired with. The staged
+# projects depend on this repository by path: "../zygos" resolves
+# through the $WORK/zygos link, "vendor/ZYGOS" through a link inside
+# the project, mirroring the two documented layouts.
+cat > "$WORK/harness_main.zig" <<'EOF'
+const std = @import("std");
+const zygos = @import("zygos");
+
+pub fn main() !void {
+    const allocator = std.heap.page_allocator;
+
+    var store = zygos.Store.init(allocator);
+    defer store.deinit();
+
+    var linker = zygos.Linker.init(allocator);
+    defer linker.deinit();
+
+    const wasm_bytes = [_]u8{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01,
+        0x7f, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01,
+        0x03, 0x61, 0x64, 0x64, 0x00, 0x00, 0x0a, 0x09,
+        0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a,
+        0x0b,
+    };
+
+    var module = try zygos.parseAndValidate(allocator, &wasm_bytes);
+    defer module.deinit();
+
+    var instance = try zygos.instantiate(allocator, &store, &module, &linker);
+    defer instance.deinit();
+
+    const args = [_]zygos.Value{ .{ .i32 = 15 }, .{ .i32 = 27 } };
+    const results = try instance.invokeFunctionName(allocator, &store, "add", &args);
+    defer allocator.free(results);
+
+    if (results.len != 1) return error.MissingReturnValue;
+    switch (results[0]) {
+        .i32 => |sum| {
+            std.debug.print("consumer add(15, 27) = {d}\n", .{sum});
+            if (sum != 42) return error.WrongResult;
+        },
+        else => return error.UnexpectedReturnType,
+    }
+}
+EOF
+
+cat > "$WORK/harness_build.zig" <<'EOF'
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    const zygos_dep = b.dependency("zygos", .{
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const exe = b.addExecutable(.{
+        .name = "docs_consumer",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/main.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    exe.root_module.addImport("zygos", zygos_dep.module("zygos"));
+    b.installArtifact(exe);
+}
+EOF
+
+write_consumer_zon() { # $1 = output path, $2 = dependency path literal
+    { echo '.{'
+      echo '    .name = .docs_consumer,'
+      echo '    .fingerprint = 0xf722ad788812b64f,'
+      echo '    .version = "0.1.0",'
+      echo '    .minimum_zig_version = "0.17.1",'
+      echo "    .dependencies = .{ .zygos = .{ .path = \"$2\" } },"
+      echo '    .paths = .{ "build.zig", "build.zig.zon", "src" },'
+      echo '}'
+    } > "$1"
+}
+
 # Wasm fixtures the Zig and Python examples embed or load. Assembled
 # byte by byte: fibonacci.wasm exports fib (iterative), my_module.wasm
 # exports my_func (identity), matrix_mul.wasm exports matrix_multiply.
@@ -117,7 +209,7 @@ build_zig_example() { # $1 = source file, $2 = binary name
 (cd "$REPO_ROOT" && timeout 600 zig build -l --cache-dir "$CACHE" 2>/dev/null) \
     | awk '{print $1}' > "$WORK/steps.txt" || fail "zig build -l failed"
 
-EXECUTED=0; COMPILED=0; SURFACED=0; MARKED=0; VENDORED=0
+EXECUTED=0; COMPILED=0; SURFACED=0; MARKED=0; VENDORED=0; CONSUMER_N=0
 while IFS=$'\x1f' read -r rel line lang cls bnote outfile; do
     key="$rel:$line"
     block="$WORK/blocks/$outfile"
@@ -130,15 +222,15 @@ while IFS=$'\x1f' read -r rel line lang cls bnote outfile; do
             || fail "$key exited non-zero"
         case "$key" in
             "README.md:47") ;;
-            "README.md:240") case "$out" in *"fib(10) = 55"*) ;; *) fail "$key printed unexpected output: $out" ;; esac ;;
-            "README.md:403") case "$out" in *"OTel Traces:"*) ;; *) fail "$key printed unexpected output" ;; esac ;;
+            "README.md:242") case "$out" in *"fib(10) = 55"*) ;; *) fail "$key printed unexpected output: $out" ;; esac ;;
+            "README.md:405") case "$out" in *"OTel Traces:"*) ;; *) fail "$key printed unexpected output" ;; esac ;;
             *) fail "$key: exec-zig block without a registered assertion" ;;
         esac
         note "executed $key"
         EXECUTED=$((EXECUTED + 1)) ;;
     exec-c)
         case "$key" in
-            "README.md:275")
+            "README.md:277")
                 cp "$block" "$HARNESS/doc_example.c"
                 (cd "$HARNESS" && timeout 300 zig cc -std=gnu17 -Wall \
                     -I"$REPO_ROOT/src" doc_example.c \
@@ -166,6 +258,48 @@ while IFS=$'\x1f' read -r rel line lang cls bnote outfile; do
             timeout 300 python3 doc_example.py) || fail "$key exited non-zero"
         case "$out" in *"Computed Result: 200"*) ;; *) fail "$key printed unexpected output: $out" ;; esac
         note "executed $key"
+        EXECUTED=$((EXECUTED + 1)) ;;
+    exec-consumer)
+        CONSUMER_N=$((CONSUMER_N + 1))
+        CPROJ="$WORK/consumer$CONSUMER_N"
+        mkdir -p "$CPROJ/src"
+        case "$key" in
+            "README.md:211"|"PUBLISHING.md:76")
+                cp "$block" "$CPROJ/build.zig"
+                cp "$WORK/harness_main.zig" "$CPROJ/src/main.zig"
+                write_consumer_zon "$CPROJ/build.zig.zon" "../zygos"
+                ln -sfn "$REPO_ROOT" "$WORK/zygos" ;;
+            "PUBLISHING.md:110")
+                { head -n 1 "$WORK/harness_main.zig"
+                  cat "$block"
+                  tail -n +3 "$WORK/harness_main.zig"
+                } > "$CPROJ/src/main.zig"
+                cp "$WORK/harness_build.zig" "$CPROJ/build.zig"
+                write_consumer_zon "$CPROJ/build.zig.zon" "../zygos"
+                ln -sfn "$REPO_ROOT" "$WORK/zygos" ;;
+            "README.md:40")
+                { echo '.{'
+                  echo '    .name = .docs_consumer,'
+                  echo '    .fingerprint = 0xf722ad788812b64f,'
+                  echo '    .version = "0.1.0",'
+                  echo '    .minimum_zig_version = "0.17.1",'
+                  cat "$block"
+                  echo '    .paths = .{ "build.zig", "build.zig.zon", "src" },'
+                  echo '}'
+                } > "$CPROJ/build.zig.zon"
+                mkdir -p "$CPROJ/vendor"
+                ln -sfn "$REPO_ROOT" "$CPROJ/vendor/ZYGOS"
+                cp "$WORK/harness_build.zig" "$CPROJ/build.zig"
+                cp "$WORK/harness_main.zig" "$CPROJ/src/main.zig" ;;
+            *) fail "$key: exec-consumer block without a registered staging" ;;
+        esac
+        (cd "$CPROJ" && timeout 900 zig build --cache-dir "$CACHE") \
+            || fail "$key: the documented consumer shape does not build"
+        exe=$(find "$CPROJ/zig-out/bin" -maxdepth 1 -type f | head -1)
+        [ -n "$exe" ] || fail "$key: the consumer build produced no executable"
+        out=$(timeout 120 "$exe" 2>&1) || fail "$key: the consumer exited non-zero"
+        case "$out" in *"consumer add(15, 27) = 42"*) ;; *) fail "$key: the consumer printed unexpected output: $out" ;; esac
+        note "executed $key as a downstream consumer"
         EXECUTED=$((EXECUTED + 1)) ;;
     exec-step)
         step=$(grep -oE 'zig build [a-z0-9-]+' "$block" | head -1 | awk '{print $3}')
