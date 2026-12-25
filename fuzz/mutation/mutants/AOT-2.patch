@@ -1,0 +1,13 @@
+diff --git a/src/aot/emit_ops.zig b/src/aot/emit_ops.zig
+index 1b569d5..25543eb 100644
+--- a/src/aot/emit_ops.zig
++++ b/src/aot/emit_ops.zig
+@@ -404,7 +404,7 @@ pub fn emitNumericOrMemoryOp(
+         0x64 => try emit_float.emitCmp(allocator, machine_code, true, 0x97, false), // f64.gt
+         0x65 => try emit_float.emitCmp(allocator, machine_code, true, 0x96, false), // f64.le
+         0x66 => try emit_float.emitCmp(allocator, machine_code, true, 0x93, false), // f64.ge
+-        0x67 => try emit_bitcount.emitClz(allocator, machine_code, false), // i32.clz
++        0x67 => try emit_bitcount.emitCtz(allocator, machine_code, false), // i32.clz
+         0x68 => try emit_bitcount.emitCtz(allocator, machine_code, false), // i32.ctz
+         0x69 => try emit_bitcount.emitPopcnt(allocator, machine_code, false), // i32.popcnt
+         0x79 => try emit_bitcount.emitClz(allocator, machine_code, true), // i64.clz

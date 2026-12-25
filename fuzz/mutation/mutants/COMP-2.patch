@@ -1,0 +1,13 @@
+diff --git a/src/component/canonical.zig b/src/component/canonical.zig
+index 8773b7b..dcc2a4f 100644
+--- a/src/component/canonical.zig
++++ b/src/component/canonical.zig
+@@ -191,7 +191,7 @@ pub const CanonicalAbi = struct {
+     pub fn liftString(memory: []const u8, ptr: u32, len: u32) ![]const u8 {
+         const start = @as(usize, ptr);
+         const res = @addWithOverflow(start, @as(usize, len));
+-        if (res[1] != 0 or res[0] > memory.len) return error.MemoryOutOfBounds;
++        if (res[1] != 0 or res[0] > memory.len + 1) return error.MemoryOutOfBounds;
+         const end = res[0];
+ 
+         const slice = memory[start..end];

@@ -1,0 +1,13 @@
+diff --git a/src/vm/full_state_checkpoint.zig b/src/vm/full_state_checkpoint.zig
+index 08952eb..130808f 100644
+--- a/src/vm/full_state_checkpoint.zig
++++ b/src/vm/full_state_checkpoint.zig
+@@ -30,7 +30,7 @@ pub const FullStateCheckpoint = struct {
+         if (std.mem.readInt(u32, bytes[8..12], .little) != FORMAT_VERSION) return error.UnsupportedCheckpointVersion;
+         var actual: [32]u8 = undefined;
+         Blake3.hash(bytes[0 .. bytes.len - 32], &actual, .{});
+-        if (!std.mem.eql(u8, &actual, bytes[bytes.len - 32 ..][0..32])) return error.CheckpointIntegrityMismatch;
++        if (std.mem.eql(u8, &actual, bytes[bytes.len - 32 ..][0..32])) return error.CheckpointIntegrityMismatch;
+         return actual;
+     }
+ 

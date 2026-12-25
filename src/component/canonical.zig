@@ -579,6 +579,15 @@ test "CanonicalAbi: flattens string into i32 i32 and validates UTF-8" {
     try std.testing.expectError(error.InvalidUtf8String, CanonicalAbi.lowerString(&mem, 0, &[_]u8{ 0xFF, 0xFE }));
 }
 
+test "CanonicalAbi: liftString refuses a string ending past the memory end" {
+    const memory = "hello";
+
+    // A string ending exactly at the memory end is in bounds.
+    try std.testing.expectEqualStrings("lo", try CanonicalAbi.liftString(memory, 3, 2));
+    // One byte past the end is out of bounds, never a longer string.
+    try std.testing.expectError(error.MemoryOutOfBounds, CanonicalAbi.liftString(memory, 3, 3));
+}
+
 test "CanonicalAbi: spills when exceeding MaxFlatParams or MaxFlatResults" {
     const allocator = std.testing.allocator;
 

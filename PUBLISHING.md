@@ -8,14 +8,28 @@ Your `build.zig.zon` should specify the name, version, and the target files/dire
 
 ```zig
 .{
+    .fingerprint = 0x5866a2e75066b66,
     .name = .zygos,
-    .version = "1.0.0",
+    .version = "0.1.0-dev",
+    .minimum_zig_version = "0.17.1",
     .paths = .{
         "build.zig",
         "build.zig.zon",
+        "build",
         "src",
+        "tools",
         "README.md",
         "LICENSE",
+        "LICENSE-APACHE",
+        "LICENSE-MIT",
+        "GOVERNANCE.md",
+        "CONTRIBUTING.md",
+        "CHANGELOG.md",
+        "SECURITY.md",
+        "c_api",
+        "crates",
+        "benchmarks",
+        "rfcs",
     },
 }
 ```

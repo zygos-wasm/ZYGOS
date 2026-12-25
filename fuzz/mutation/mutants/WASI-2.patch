@@ -1,0 +1,13 @@
+diff --git a/src/wasi/p1/clocks.zig b/src/wasi/p1/clocks.zig
+index cbb5ee2..d2eb3a9 100644
+--- a/src/wasi/p1/clocks.zig
++++ b/src/wasi/p1/clocks.zig
+@@ -223,7 +223,7 @@ pub fn wasi_clock_time_get(
+         return;
+     };
+ 
+-    if (@as(u64, time_ptr) + 8 > mem.len) {
++    if (@as(u64, time_ptr) + 8 >= mem.len) {
+         results[0] = .{ .i32 = @intCast(@backingInt(WasiError.inval)) };
+         return;
+     }

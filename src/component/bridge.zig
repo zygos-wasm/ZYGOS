@@ -281,54 +281,61 @@ const TestHost = struct {
 
 /// Builds a one-module component whose single export "add" lifts the
 /// core "add" function with the given declared parameter/result types.
-fn buildHost(
+///
+/// The host is built in place, in the caller's TestHost: initFromComponent
+/// captures the Store's address (and so does every core instance created
+/// inside it), so the Store must already sit at its final address before
+/// instantiation. Returning the host by value would leave the instance
+/// pointing at this frame's own Store local, dead on return.
+fn buildHostInto(
+    host: *TestHost,
     allocator: std.mem.Allocator,
     declared_params: []const ComponentType,
     declared_results: []const ComponentType,
-) !TestHost {
-    var comp = Component.init(allocator);
-    errdefer comp.deinit();
+) !void {
+    host.comp = Component.init(allocator);
+    errdefer host.comp.deinit();
 
     var dec = core_decoder.Decoder.init(&core_add_module);
     const mod = try allocator.create(module.Module);
     errdefer allocator.destroy(mod);
     mod.* = try dec.decode(allocator);
     errdefer mod.deinit();
-    try comp.modules.append(allocator, mod);
+    try host.comp.modules.append(allocator, mod);
 
     const no_args = try allocator.alloc(component.ComponentInstanceArg, 0);
-    try comp.instances.append(allocator, .{ .module_idx = 0, .args = no_args });
+    try host.comp.instances.append(allocator, .{ .module_idx = 0, .args = no_args });
 
     const core_name = try allocator.dupe(u8, "add");
-    try comp.aliases.append(allocator, .{
+    try host.comp.aliases.append(allocator, .{
         .sort = .core,
         .core_sort = .func,
         .target = .{ .export_of_core_instance = .{ .instance = 0, .name = core_name } },
     });
-    try comp.core_funcs.append(allocator, 0);
-    try comp.funcs.append(allocator, .{ .lift = .{ .core_func_idx = 0, .type_idx = 0 } });
+    try host.comp.core_funcs.append(allocator, 0);
+    try host.comp.funcs.append(allocator, .{ .lift = .{ .core_func_idx = 0, .type_idx = 0 } });
 
     const param_refs = try allocator.alloc(component.ComponentTypeRef, declared_params.len);
     for (declared_params, 0..) |t, i| param_refs[i] = .{ .direct = t };
     const result_refs = try allocator.alloc(component.ComponentTypeRef, declared_results.len);
     for (declared_results, 0..) |t, i| result_refs[i] = .{ .direct = t };
-    try comp.type_defs.append(allocator, .{ .func = .{ .params = param_refs, .results = result_refs } });
+    try host.comp.type_defs.append(allocator, .{ .func = .{ .params = param_refs, .results = result_refs } });
 
     const exp_name = try allocator.dupe(u8, "add");
-    try comp.exports.append(allocator, .{ .name = exp_name, .sort = .func, .index = 0 });
+    try host.comp.exports.append(allocator, .{ .name = exp_name, .sort = .func, .index = 0 });
 
-    var store = vm.Store.init(allocator);
-    errdefer store.deinit();
-    var linker = vm.Linker.init(allocator);
-    errdefer linker.deinit();
-    const inst = try ComponentInstance.initFromComponent(allocator, &store, &comp, &linker);
-    return .{ .comp = comp, .store = store, .linker = linker, .inst = inst };
+    host.store = vm.Store.init(allocator);
+    errdefer host.store.deinit();
+    host.linker = vm.Linker.init(allocator);
+    errdefer host.linker.deinit();
+    host.inst = try ComponentInstance.initFromComponent(allocator, &host.store, &host.comp, &host.linker);
 }
 
 test "bridge: matching s32 lift registers and invokes to 42" {
     const allocator = std.testing.allocator;
     const s32_t = ComponentType{ .primitive = .s32 };
-    var host = try buildHost(allocator, &.{ s32_t, s32_t }, &.{s32_t});
+    var host: TestHost = undefined;
+    try buildHostInto(&host, allocator, &.{ s32_t, s32_t }, &.{s32_t});
     defer host.deinit();
 
     try registerComponentExports(&host.inst, &host.comp);
@@ -347,7 +354,8 @@ test "bridge: matching s32 lift registers and invokes to 42" {
 test "bridge: u32 lift over the same core function also registers" {
     const allocator = std.testing.allocator;
     const u32_t = ComponentType{ .primitive = .u32 };
-    var host = try buildHost(allocator, &.{ u32_t, u32_t }, &.{u32_t});
+    var host: TestHost = undefined;
+    try buildHostInto(&host, allocator, &.{ u32_t, u32_t }, &.{u32_t});
     defer host.deinit();
 
     try registerComponentExports(&host.inst, &host.comp);
@@ -365,7 +373,8 @@ test "bridge: u32 lift over the same core function also registers" {
 test "bridge: arity mismatch between lift type and core type is rejected" {
     const allocator = std.testing.allocator;
     const s32_t = ComponentType{ .primitive = .s32 };
-    var host = try buildHost(allocator, &.{s32_t}, &.{s32_t});
+    var host: TestHost = undefined;
+    try buildHostInto(&host, allocator, &.{s32_t}, &.{s32_t});
     defer host.deinit();
 
     try std.testing.expectError(error.LiftTypeMismatch, registerComponentExports(&host.inst, &host.comp));
@@ -375,7 +384,8 @@ test "bridge: string in a lift signature is rejected as outside the subset" {
     const allocator = std.testing.allocator;
     const str_t = ComponentType{ .primitive = .string };
     const s32_t = ComponentType{ .primitive = .s32 };
-    var host = try buildHost(allocator, &.{str_t}, &.{s32_t});
+    var host: TestHost = undefined;
+    try buildHostInto(&host, allocator, &.{str_t}, &.{s32_t});
     defer host.deinit();
 
     try std.testing.expectError(error.UnsupportedComponentType, registerComponentExports(&host.inst, &host.comp));

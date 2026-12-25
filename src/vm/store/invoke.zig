@@ -468,6 +468,8 @@ fn invokeInner(
             }
 
             const locals = try allocator.alloc(Value, num_locals);
+            var locals_owned = true;
+            errdefer if (locals_owned) allocator.free(locals);
             @memcpy(locals[0..w.type.params.len], args);
             var offset: usize = w.type.params.len;
             for (w.code.locals) |loc| {
@@ -491,15 +493,13 @@ fn invokeInner(
             };
 
             const run_res = blk: {
-                var frame_appended = false;
-                errdefer if (!frame_appended) allocator.free(locals);
                 try interpreter_ptr.frame_stack.frames.append(allocator, .{
                     .module_instance = w.module_instance,
                     .locals = locals,
                     .pc = interpreter_ptr.current_pc,
                     .func_addr = func_addr,
                 });
-                frame_appended = true;
+                locals_owned = false;
 
                 const traps = @import("../traps.zig");
                 traps.initTraps();

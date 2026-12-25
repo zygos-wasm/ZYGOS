@@ -63,9 +63,8 @@ pub fn main() !void {
     const instance = try zygos.instantiate(allocator, &store, &module, &linker);
     defer instance.deinit();
 
-    const func_addr = try instance.getExportedFunc("my_func");
     const args = [_]zygos.Value{ .{ .i32 = 42 } };
-    const results = try zygos.invoke(allocator, &store, func_addr, &args);
+    const results = try instance.invokeFunctionName(allocator, &store, "my_func", &args);
     defer allocator.free(results);
 }
 ```
@@ -196,13 +195,15 @@ ZYGOS is hardened against common exploit vectors:
 Add `zygos` to your `build.zig.zon`:
 ```zig
 .{
-    .name = "my_project",
+    .name = .my_project,
     .version = "0.1.0",
     .dependencies = .{
         .zygos = .{
             .path = "../zygos", // Path or git URL
         },
     },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+    .fingerprint = 0xa54a7cc2dccb6d9a,
 }
 ```
 
@@ -261,12 +262,9 @@ pub fn main() !void {
     const instance = try zygos.instantiate(allocator, &store, &module, &linker);
     defer instance.deinit();
 
-    // Extract exported function
-    const func_addr = try instance.getExportedFunc("fib");
-
     // Invoke function
     const args = [_]zygos.Value{ .{ .i32 = 10 } };
-    const results = try zygos.invoke(allocator, &store, func_addr, &args);
+    const results = try instance.invokeFunctionName(allocator, &store, "fib", &args);
     defer allocator.free(results);
 
     std.debug.print("fib(10) = {d}\n", .{results[0].i32});
@@ -280,12 +278,20 @@ pub fn main() !void {
 
 int main() {
     // 1. Init runtime components
-    void* store = zygos_store_init();
-    void* linker = zygos_linker_init();
+    zygos_store_t* store = zygos_store_init();
+    zygos_linker_t* linker = zygos_linker_init();
 
     // 2. Decode WASM buffer
-    uint8_t wasm_data[] = { /* ... */ };
-    void* module = NULL;
+    // (module (func (export "square") (param i32) (result i32)
+    //   local.get 0 local.get 0 i32.mul))
+    uint8_t wasm_data[] = {
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x06, 0x01, 0x60, 0x01, 0x7f, 0x01, 0x7f,
+        0x03, 0x02, 0x01, 0x00,
+        0x07, 0x0a, 0x01, 0x06, 0x73, 0x71, 0x75, 0x61, 0x72, 0x65, 0x00, 0x00,
+        0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x00, 0x6c, 0x0b
+    };
+    zygos_module_t* module = NULL;
     int32_t err = zygos_module_decode(wasm_data, sizeof(wasm_data), &module);
     if (err != ZYGOS_SUCCESS) {
         printf("Decode failed with code: %d\n", err);
@@ -293,14 +299,14 @@ int main() {
     }
 
     // 3. Instantiate Module
-    void* instance = NULL;
+    zygos_instance_t* instance = NULL;
     zygos_instantiate(store, module, linker, &instance);
 
     // 4. Invoke function by name
     zygos_value args[1] = { { .kind = ZYGOS_VAL_I32, .val.i32 = 5 } };
     zygos_value results[1];
     size_t results_len = 0;
-    
+
     zygos_invoke_by_name(store, instance, "square", args, 1, results, 1, &results_len);
     printf("Result: %d\n", results[0].val.i32);
 
@@ -323,8 +329,8 @@ linker = zygos.Linker()
 module = zygos.Module.from_file("matrix_mul.wasm")
 
 # Instantiate and invoke
-instance = linker.instantiate(store, module)
-result = instance.call("matrix_multiply", [10, 20])
+instance = zygos.Instance(store, module, linker)
+result = instance.invoke("matrix_multiply", 10, 20)
 print(f"Computed Result: {result}")
 ```
 
@@ -399,7 +405,8 @@ const std = @import("std");
 const zygos = @import("zygos");
 
 fn onTrapCallback(instance_id: usize, pc: u64, error_msg: [*]const u8) callconv(.c) void {
-    std.debug.print("[Host Callback] Trap on Instance {d} at PC 0x{X}: {s}\n", .{ instance_id, pc, error_msg });
+    const msg: [*:0]const u8 = @ptrCast(error_msg);
+    std.debug.print("[Host Callback] Trap on Instance {d} at PC 0x{X}: {s}\n", .{ instance_id, pc, msg });
 }
 
 pub fn main() !void {
@@ -407,7 +414,7 @@ pub fn main() !void {
 
     // 1. Initialize telemetry manager
     var telemetry_mgr = try zygos.telemetry.TelemetryManager.init(allocator);
-    defer telemetry_mgr.deinit();
+    // No deinit here: the store destroys the manager in store.deinit().
 
     // 2. Set custom callbacks/hooks
     telemetry_mgr.setHooks(.{
@@ -542,7 +549,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File benchmarks/measure_benchmarks.ps1
 ### Run FFI / C Integration Tests
 Builds the shared library and runs the C test harness:
 ```bash
-zig build test-c-ffi
+zig build ffi-c-test
 ```
 
 ### Run Intensive Differential Fuzzing

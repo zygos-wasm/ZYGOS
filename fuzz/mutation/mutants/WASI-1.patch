@@ -1,0 +1,13 @@
+diff --git a/src/wasi/async/os.zig b/src/wasi/async/os.zig
+index c42ed15..5a747b1 100644
+--- a/src/wasi/async/os.zig
++++ b/src/wasi/async/os.zig
+@@ -70,7 +70,7 @@ pub const RecvError = error{
+ /// caller armed expired without data, which POSIX reports as EAGAIN.
+ pub fn recvErrorFromWsa(wsa_err: i32) RecvError {
+     return switch (wsa_err) {
+-        10054 => error.ConnectionResetByPeer,
++        10054 => error.SocketUnconnected,
+         10055 => error.SystemResources,
+         10057 => error.SocketUnconnected,
+         else => error.Unexpected,

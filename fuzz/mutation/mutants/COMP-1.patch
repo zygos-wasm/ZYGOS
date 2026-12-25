@@ -1,0 +1,13 @@
+diff --git a/src/component/type_verifier.zig b/src/component/type_verifier.zig
+index 72a8847..7c86b38 100644
+--- a/src/component/type_verifier.zig
++++ b/src/component/type_verifier.zig
+@@ -91,7 +91,7 @@ pub const TypeVerifier = struct {
+         for (expected.params, actual.params) |ep, ap| {
+             validateType(ep) catch return false;
+             validateType(ap) catch return false;
+-            if (!isSubtype(ap, ep)) return false;
++            if (!isSubtype(ep, ap)) return false;
+         }
+         for (expected.results, actual.results) |er, ar| {
+             validateType(er) catch return false;

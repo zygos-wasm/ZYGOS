@@ -1,0 +1,13 @@
+diff --git a/src/validator/opcodes_core.zig b/src/validator/opcodes_core.zig
+index f69bc5e..a2d5add 100644
+--- a/src/validator/opcodes_core.zig
++++ b/src/validator/opcodes_core.zig
+@@ -596,7 +596,7 @@ pub fn validateCoreOpcodeEx(
+                 0x29, 0x2B => 3,
+                 else => unreachable,
+             };
+-            if (align_val > max_align) return error.ValidationError;
++            if (align_val > max_align + 1) return error.ValidationError;
+ 
+             const mem_type = try val.getMemoryType(mem_idx);
+             if (!mem_type.limits.is_64 and offset_val > std.math.maxInt(u32)) return error.ValidationError;

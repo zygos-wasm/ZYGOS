@@ -1,0 +1,31 @@
+# Curated mutant set for the named mutation run (scripts/run_mutation.sh).
+# One line per mutant, tab-separated:
+#   id <TAB> area <TAB> target file <TAB> judging steps (comma-separated,
+#   run in order, first failure decides) <TAB> per-step timeout, seconds
+#   <TAB> what the mutant is
+# The patch for each mutant lives in mutants/<id>.patch and is applied
+# with git apply; the target file is restored from a pristine copy and
+# its sha256 verified after every mutant.
+VAL-1	validator	src/validator/opcodes_core.zig	memarg-offset-range-test	900	Load memarg offset guard returns MalformedSection instead of ValidationError
+VAL-2	validator	src/validator/opcodes_core.zig	test-w3c-spec	1500	Load memarg align guard accepts one alignment above the natural one
+VAL-3	validator	src/validator/opcodes_core.zig	test-w3c-spec	1500	global.set mutability guard inverted
+INT-1	interpreter	src/vm/helpers.zig	test-w3c-spec	1500	Signed division overflow guard tests b == 1 instead of b == -1
+INT-2	interpreter	src/vm/interpreter.zig	test-w3c-spec	1500	Load bounds guard admits an access ending one byte past the memory end
+INT-3	interpreter	src/vm/interpreter/numeric_ops.zig	test-w3c-spec	1500	i32.shl shift count masked with 30 instead of 31
+JIT-1	jit	src/jit/cfg/builder.zig	jit-exec-test,jit-codegen-test,zkwasm-test	900	CFG builder translates i32.sub (0x6B) to the i32_add IR op
+JIT-2	jit	src/vm/bounds_check.zig	bounds-check-fallback-test	900	Software bounds checker refuses an access ending exactly at the memory end
+AOT-1	aot	src/aot/emit_ops.zig	aot-cmp-semantics-test	900	i32.le_s emits the SETcc condition for ge_s (0x9D instead of 0x9E)
+AOT-2	aot	src/aot/emit_ops.zig	aot-bitcount-semantics-test	900	i32.clz emitted with the ctz emitter
+WASI-1	wasi	src/wasi/async/os.zig	wasi03-wsa-recv-error-test	900	WSAECONNRESET (10054) maps to SocketUnconnected instead of ConnectionResetByPeer
+WASI-2	wasi	src/wasi/p1/clocks.zig	lib-unit-tests	1200	clock_time_get refuses a timestamp write ending exactly at the memory end
+SNAP-1	snapshot	src/vm/full_state_checkpoint.zig	snapshot-test,migration-tip-test	900	Checkpoint integrity comparison inverted (valid records refused, tampered ones accepted)
+SNAP-2	snapshot	src/vm/full_state_checkpoint.zig	snapshot-test,migration-tip-test,readme-example-test	900	Checkpoint version gate accepts records older than the current format version
+# COMP-1 is an equivalent mutant, by the derivation recorded in
+# the 2026-12-24 baseline: every arm of isSubtypeDepth is
+# symmetric in (expected, actual), so swapping the parameter
+# direction in isFuncSubtype cannot change any result. Its
+# survivor line is the expected steady state of the sweep.
+# Re-judge COMP-1 if a directional arm is ever added to
+# isSubtypeDepth.
+COMP-1	component	src/component/type_verifier.zig	lib-unit-tests,component-conf-test	1200	Function subtyping checks parameters covariantly instead of contravariantly
+COMP-2	component	src/component/canonical.zig	canonical-abi-test,lib-unit-tests	900	liftString admits a string ending one byte past the memory end

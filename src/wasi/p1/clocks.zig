@@ -354,3 +354,30 @@ test "wasi_random_get and wasi_clock_time_get record and replay roundtrip" {
     try std.testing.expectEqual(@as(i32, 0), res_clk[0].i32);
     try std.testing.expectEqual(recorded_clk, std.mem.readInt(u64, store.mems.items[0].data[32..40], .little));
 }
+
+test "wasi_clock_time_get accepts a timestamp ending exactly at the memory end" {
+    const allocator = std.testing.allocator;
+
+    var store = Store.init(allocator);
+    defer store.deinit();
+    const mem_inst = try vm.MemoryInstance.init(allocator, .{ .min = 1, .max = 1 });
+    try store.mems.append(allocator, mem_inst);
+    const mod = @import("../../module.zig").Module{ .allocator = allocator };
+    var mem_addrs = [_]u32{0};
+    var inst = vm.Instance{
+        .store = &store,
+        .module = &mod,
+        .allocator = allocator,
+        .mem_addrs = &mem_addrs,
+    };
+    store.active_instance = &inst;
+
+    // The 8-byte timestamp occupies the last 8 bytes of the page: a
+    // write ending exactly at the memory end is in bounds.
+    const time_ptr: i32 = @intCast(mem_inst.data.len - 8);
+    var res: [1]Value = .{.{ .i32 = -1 }};
+    try wasi_clock_time_get(null, allocator, &store, &.{ .{ .i32 = 0 }, .{ .i64 = 0 }, .{ .i32 = time_ptr } }, &res);
+    try std.testing.expectEqual(@as(i32, 0), res[0].i32);
+    const written = std.mem.readInt(u64, mem_inst.data[mem_inst.data.len - 8 ..][0..8], .little);
+    try std.testing.expect(written != 0);
+}

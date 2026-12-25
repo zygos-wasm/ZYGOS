@@ -1,0 +1,13 @@
+diff --git a/src/validator/opcodes_core.zig b/src/validator/opcodes_core.zig
+index f69bc5e..3bc4ddd 100644
+--- a/src/validator/opcodes_core.zig
++++ b/src/validator/opcodes_core.zig
+@@ -561,7 +561,7 @@ pub fn validateCoreOpcodeEx(
+         0x24 => { // global.set
+             const global_idx = try dec.readVarUint(u32);
+             const global_type = try val.getGlobalType(global_idx);
+-            if (!global_type.mutable) return error.InvalidGlobalAccess;
++            if (global_type.mutable) return error.InvalidGlobalAccess;
+             try val.popExpectedEx(type_stack, current_frame, global_type.val_type, global_type.ref_meta);
+         },
+         0x25 => { // table.get
