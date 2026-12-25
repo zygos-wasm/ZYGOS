@@ -715,11 +715,15 @@ pub fn selectInstructionsArm64(
                 },
                 .other => {
                     const IrOtherTag = @import("mach.zig").IrOtherTag;
-                    if (instr.alignment == IrOtherTag.simd_i32x4_add and @import("../../vm/cpu.zig").hasFeature(.sve)) {
+                    if (instr.alignment == IrOtherTag.simd_i32x4_add) {
+                        // Operands, predicate and result have no
+                        // source or sink on this path, so the add
+                        // goes through the runtime helper.
                         const dst = resolveRegGeneric(instr.dst, reg_map, 0);
-                        const a = resolveRegGeneric(instr.src1, reg_map, 1);
-                        const b = resolveRegGeneric(instr.src2, reg_map, 2);
-                        try output.append(.{ .kind = .sve_add_vec, .rd = dst, .rn = a, .rm = b, .imm = 0 });
+                        const a = resolveRegGeneric(instr.src1, reg_map, 14);
+                        const b = resolveRegGeneric(instr.src2, reg_map, 15);
+                        const ctx_slot: i32 = -@as(i32, @intCast((num_locals + 1) * 8));
+                        try output.append(.{ .kind = .simd_i32x4_add_helper, .rd = dst, .rn = a, .rm = b, .mem_offset = ctx_slot });
                     } else if (instr.alignment == IrOtherTag.simd_i8x16_shuffle) {
                         const dst = resolveRegGeneric(instr.dst, reg_map, 0);
                         const a = resolveRegGeneric(instr.src1, reg_map, 14);

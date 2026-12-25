@@ -109,6 +109,7 @@ pub const triggerIntOverflowTrap = glue_helpers.triggerIntOverflowTrap;
 pub const jit_v128_const = glue_helpers.jit_v128_const;
 pub const jit_v128_load = glue_helpers.jit_v128_load;
 pub const jit_i8x16_add = glue_helpers.jit_i8x16_add;
+pub const jit_i32x4_add = glue_helpers.jit_i32x4_add;
 pub const jit_i8x16_shuffle = glue_helpers.jit_i8x16_shuffle;
 pub const jit_relaxed_dot_i8x16_i7x16_s = glue_helpers.jit_relaxed_dot_i8x16_i7x16_s;
 pub const jit_dot_i16x8_s = glue_helpers.jit_dot_i16x8_s;

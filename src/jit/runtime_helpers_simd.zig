@@ -32,7 +32,17 @@ pub fn jit_i8x16_add(ctx: *JitContext, a_ptr: *const u128, b_ptr: *const u128) c
     ctx.simd_index = (idx + 1) % 1024;
     const a: @Vector(16, u8) = @bitCast(a_ptr.*);
     const b: @Vector(16, u8) = @bitCast(b_ptr.*);
-    const res = a + b;
+    const res = a +% b;
+    ctx.simd_pool[idx] = @bitCast(res);
+    return &ctx.simd_pool[idx];
+}
+
+pub fn jit_i32x4_add(ctx: *JitContext, a_ptr: *const u128, b_ptr: *const u128) callconv(.c) *const u128 {
+    const idx = ctx.simd_index;
+    ctx.simd_index = (idx + 1) % 1024;
+    const a: @Vector(4, u32) = @bitCast(a_ptr.*);
+    const b: @Vector(4, u32) = @bitCast(b_ptr.*);
+    const res = a +% b;
     ctx.simd_pool[idx] = @bitCast(res);
     return &ctx.simd_pool[idx];
 }

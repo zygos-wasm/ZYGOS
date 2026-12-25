@@ -269,13 +269,14 @@ pub fn encodeArm64Extended(encoder: anytype, instr: MachInstr) !bool {
             try emitRestoreX0To15(encoder, @intCast(instr.rd & 31));
             return true;
         },
-        .simd_i8x16_add_helper, .simd_v128_and_helper, .simd_v128_or_helper, .simd_v128_xor_helper => {
+        .simd_i8x16_add_helper, .simd_i32x4_add_helper, .simd_v128_and_helper, .simd_v128_or_helper, .simd_v128_xor_helper => {
             try emitSaveX0To15(encoder);
             try encoder.emitLoadSignedOffset(0, 29, instr.mem_offset, true);
             try emitLoadSavedOrReg(encoder, 1, instr.rn);
             try emitLoadSavedOrReg(encoder, 2, instr.rm);
             const fn_addr: usize = switch (instr.kind) {
                 .simd_i8x16_add_helper => @intFromPtr(&jit.jit_i8x16_add),
+                .simd_i32x4_add_helper => @intFromPtr(&jit.jit_i32x4_add),
                 .simd_v128_and_helper => @intFromPtr(&jit.jit_v128_and),
                 .simd_v128_or_helper => @intFromPtr(&jit.jit_v128_or),
                 .simd_v128_xor_helper => @intFromPtr(&jit.jit_v128_xor),

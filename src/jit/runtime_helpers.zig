@@ -11,6 +11,7 @@ const simd_helpers = @import("runtime_helpers_simd.zig");
 pub const jit_v128_const = simd_helpers.jit_v128_const;
 pub const jit_v128_load = simd_helpers.jit_v128_load;
 pub const jit_i8x16_add = simd_helpers.jit_i8x16_add;
+pub const jit_i32x4_add = simd_helpers.jit_i32x4_add;
 pub const jit_i8x16_shuffle = simd_helpers.jit_i8x16_shuffle;
 pub const jit_v128_and = simd_helpers.jit_v128_and;
 pub const jit_v128_or = simd_helpers.jit_v128_or;

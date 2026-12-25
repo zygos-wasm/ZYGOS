@@ -347,3 +347,135 @@ test "AArch64 SIMD JIT: Strict Dot Helper Values" {
         try std.testing.expectEqual(refDotI16x8S(x, y), try runDotSeq(a, &.{ x, y }, .{ .kind = .simd_i32x4_dot_i16x8_s_helper, .rd = 0, .rn = 5, .rm = 6, .mem_offset = CTX_SLOT }));
     }
 }
+
+// ----------------------------------------------------------------
+// i32x4.add. The operands of a compiled function live in the
+// context pool, addressed by pointer; the SVE form of this add
+// reads vector registers and a predicate that nothing on the
+// selection path loads or sets, and its result register is
+// never stored back, so selection routes the add to the
+// runtime helper, like the shuffle and the dots above. The
+// reference transcribes the interpreter's wrapping lane add.
+// ----------------------------------------------------------------
+
+fn refAddI32x4(x: u128, y: u128) u128 {
+    const a: [4]u32 = @bitCast(x);
+    const b: [4]u32 = @bitCast(y);
+    var r: [4]u32 = undefined;
+    for (0..4) |i| r[i] = a[i] +% b[i];
+    return @bitCast(r);
+}
+
+test "AArch64 SIMD JIT: i32x4.add Selection Routes to the Helper" {
+    if (comptime builtin.cpu.arch != .aarch64) return;
+    const a = std.testing.allocator;
+    var cfg = jit.ControlFlowGraph.init(a);
+    defer cfg.deinit();
+    const b0 = try cfg.newBlock();
+    try cfg.blocks.items[b0].addInstr(.{
+        .op = .other,
+        .dst = .{ .vreg = 0 },
+        .src1 = .{ .vreg = 1 },
+        .src2 = .{ .vreg = 2 },
+        .alignment = zygos.jit.instruction_selector.IrOtherTag.simd_i32x4_add,
+    });
+    var reg_map = [_]u8{ 0, 1, 2 };
+    var mach = try zygos.jit.instruction_selector.selectInstructionsArm64(a, &cfg, &reg_map, 0, 0, 0);
+    defer mach.deinit();
+    var found = false;
+    for (mach.items) |mi| {
+        if (mi.kind == .simd_i32x4_add_helper) found = true;
+        try std.testing.expect(mi.kind != .sve_add_vec);
+    }
+    try std.testing.expect(found);
+}
+
+fn buildAddModule(a: std.mem.Allocator) ![]u8 {
+    var wasm = std.ArrayList(u8).empty;
+    errdefer wasm.deinit(a);
+    try wasm.appendSlice(a, &.{ 0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00 });
+    try appendSection(&wasm, a, 1, &.{ 1, 0x60, 0x02, 0x7B, 0x7B, 0x01, 0x7B });
+    try appendSection(&wasm, a, 3, &.{ 1, 0 });
+    // (func (param v128 v128) (result v128)
+    //   local.get 0 local.get 1 i32x4.add)
+    try appendSection(&wasm, a, 10, &.{ 1, 9, 0x00, 0x20, 0x00, 0x20, 0x01, 0xFD, 0xAE, 0x01, 0x0B });
+    return wasm.toOwnedSlice(a);
+}
+
+test "AArch64 SIMD JIT: i32x4.add Compiled Presence" {
+    if (comptime builtin.cpu.arch != .aarch64) return;
+    const a = std.testing.allocator;
+    const wasm = try buildAddModule(a);
+    defer a.free(wasm);
+    var module = try zygos.parseAndValidate(a, wasm);
+    defer module.deinit();
+    var store = zygos.Store.init(a);
+    defer store.deinit();
+    var linker = zygos.Linker.init(a);
+    defer linker.deinit();
+    const instance = try zygos.instantiate(a, &store, &module, &linker);
+    defer instance.deinit();
+    store.active_instance = instance;
+    const disp = try jit.compileModuleJit(a, &module, false);
+    defer {
+        disp.detachFromStore(&store);
+        if (disp.decRef()) {
+            disp.deinit();
+            a.destroy(disp);
+        }
+    }
+    disp.attachToStore(&store);
+    try std.testing.expect(!disp.jit_mem.interpreter_fallback);
+    try std.testing.expectEqual(@as(usize, 1), disp.compiled_funcs.items.len);
+    try std.testing.expectEqual(@as(usize, 0), disp.compiled_funcs.items[0].func_idx);
+}
+
+test "AArch64 SIMD JIT: i32x4.add Helper Values" {
+    if (comptime builtin.cpu.arch != .aarch64) return;
+    const a = std.testing.allocator;
+    const corners = [_][2]u128{
+        .{ @bitCast([4]u32{ 0xFFFFFFFF, 1, 0x7FFFFFFF, 0x80000000 }), @bitCast([4]u32{ 1, 0xFFFFFFFF, 1, 0x80000000 }) },
+        .{ @bitCast([4]u32{ 0, 0, 0, 0 }), @bitCast([4]u32{ 0, 0, 0, 0 }) },
+        .{ @bitCast([4]i32{ -1, -2147483648, 2147483647, 123456789 }), @bitCast([4]i32{ 1, -1, 1, -987654321 }) },
+    };
+    for (corners) |xy| {
+        try std.testing.expectEqual(refAddI32x4(xy[0], xy[1]), try runDotSeq(a, &.{ xy[0], xy[1] }, .{ .kind = .simd_i32x4_add_helper, .rd = 0, .rn = 5, .rm = 6, .mem_offset = CTX_SLOT }));
+    }
+    var prng = std.Random.DefaultPrng.init(0x3C6E_F372_FE94_F82B);
+    const rand = prng.random();
+    for (0..128) |_| {
+        const x = rand.int(u128);
+        const y = rand.int(u128);
+        try std.testing.expectEqual(refAddI32x4(x, y), try runDotSeq(a, &.{ x, y }, .{ .kind = .simd_i32x4_add_helper, .rd = 0, .rn = 5, .rm = 6, .mem_offset = CTX_SLOT }));
+    }
+}
+
+test "AArch64 SIMD JIT: i8x16.add Helper Values" {
+    if (comptime builtin.cpu.arch != .aarch64) return;
+    const a = std.testing.allocator;
+    // The byte lanes wrap by the spec; lanes at and above
+    // 0x80 summed with themselves are the discriminating
+    // cases (a checked add panics on them in safety builds).
+    const corners = [_][2]u128{
+        .{ @bitCast([16]u8{ 0x80, 0xFF, 0x40, 0x01, 0x80, 0xFF, 0x40, 0x01, 0x80, 0xFF, 0x40, 0x01, 0x80, 0xFF, 0x40, 0x01 }), @bitCast([16]u8{ 0x80, 0x01, 0x40, 0xFF, 0x80, 0x01, 0x40, 0xFF, 0x80, 0x01, 0x40, 0xFF, 0x80, 0x01, 0x40, 0xFF }) },
+        .{ @bitCast([16]u8{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 }), @bitCast([16]u8{ 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31 }) },
+    };
+    for (corners) |xy| {
+        try std.testing.expectEqual(refAddI8x16(xy[0], xy[1]), try runDotSeq(a, &.{ xy[0], xy[1] }, .{ .kind = .simd_i8x16_add_helper, .rd = 0, .rn = 5, .rm = 6, .mem_offset = CTX_SLOT }));
+    }
+    var prng = std.Random.DefaultPrng.init(0xB529_7A4D_3F84_D5B5);
+    const rand = prng.random();
+    for (0..128) |_| {
+        const x = rand.int(u128);
+        const y = rand.int(u128);
+        try std.testing.expectEqual(refAddI8x16(x, y), try runDotSeq(a, &.{ x, y }, .{ .kind = .simd_i8x16_add_helper, .rd = 0, .rn = 5, .rm = 6, .mem_offset = CTX_SLOT }));
+    }
+}
+
+fn refAddI8x16(x: u128, y: u128) u128 {
+    const a: [16]u8 = @bitCast(x);
+    const b: [16]u8 = @bitCast(y);
+    var r: [16]u8 = undefined;
+    for (0..16) |i| r[i] = a[i] +% b[i];
+    return @bitCast(r);
+}
