@@ -608,15 +608,23 @@ fn selectSimdAndAtomicWaitX64Body(
                 IrOtherTag.simd_i32x4_sub => .simd_i32x4_sub_helper,
                 IrOtherTag.simd_i64x2_add => .simd_i64x2_add_helper,
                 IrOtherTag.simd_i64x2_sub => .simd_i64x2_sub_helper,
-                IrOtherTag.simd_i32x4_dot_i8x16_s, IrOtherTag.simd_i32x4_dot_i8x16_u => .avx512_vpdpbusd_helper,
+                IrOtherTag.simd_i32x4_dot_i8x16_s => .simd_i32x4_dot_i8x16_s_helper,
+                IrOtherTag.simd_i32x4_dot_i8x16_u => .simd_i32x4_dot_i8x16_u_helper,
                 else => return false,
             };
-            try output.append(.{
+            var mach_instr: MachInstr = .{
                 .kind = helper_kind,
                 .rd = resolveReg(instr.dst, reg_map),
                 .rn = resolveReg(instr.src1, reg_map),
                 .rm = resolveReg(instr.src2, reg_map),
-            });
+            };
+            if (helper_kind == .simd_i32x4_dot_i8x16_u_helper and instr.arg_len > 0) {
+                // The add form's accumulator register rides the
+                // same channel the emitter already reads.
+                mach_instr.has_index = true;
+                mach_instr.op_size = resolveReg(.{ .vreg = cfg.extra_args.items[instr.arg_start] }, reg_map);
+            }
+            try output.append(mach_instr);
             return true;
         },
         else => return false,

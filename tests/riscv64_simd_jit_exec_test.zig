@@ -153,3 +153,129 @@ test "RISC-V 64 SIMD JIT Execution: i8x16.shuffle Helper Values per Pattern" {
         try std.testing.expectEqual(refShuffle(x2, y2, lanes), try runShuffleRv(a, x2, y2, lanes));
     }
 }
+
+// ----------------------------------------------------------------
+// The dot products on this backend: selection deopts both
+// relaxed forms (and the strict form) to the interpreter,
+// whose values are pinned by the host battery
+// (relaxed_dot_jit_exec_test). This step proves the deopt
+// at selection level and the interpreter values it lands on.
+// ----------------------------------------------------------------
+
+fn refDotI16x8S(x: u128, y: u128) u128 {
+    const av: [8]i16 = @bitCast(x);
+    const bv: [8]i16 = @bitCast(y);
+    var r: [4]i32 = undefined;
+    for (0..4) |i| {
+        r[i] = @as(i32, av[2 * i]) *% @as(i32, bv[2 * i]) +% @as(i32, av[2 * i + 1]) *% @as(i32, bv[2 * i + 1]);
+    }
+    return @bitCast(r);
+}
+
+fn refRelaxedPair(x: u128, y: u128) u128 {
+    const av: [16]i8 = @bitCast(x);
+    const bv: [16]i8 = @bitCast(y);
+    var r: [8]i16 = undefined;
+    for (0..8) |i| {
+        r[i] = @as(i16, av[2 * i]) *% @as(i16, bv[2 * i]) +% @as(i16, av[2 * i + 1]) *% @as(i16, bv[2 * i + 1]);
+    }
+    return @bitCast(r);
+}
+
+fn refRelaxedAdd(x: u128, y: u128, c: u128) u128 {
+    const av: [16]i8 = @bitCast(x);
+    const bv: [16]i8 = @bitCast(y);
+    const acc: [4]i32 = @bitCast(c);
+    var r: [4]i32 = undefined;
+    for (0..4) |i| {
+        var d: i32 = acc[i];
+        for (0..4) |j| {
+            d +%= @as(i32, av[4 * i + j]) *% @as(i32, bv[4 * i + j]);
+        }
+        r[i] = d;
+    }
+    return @bitCast(r);
+}
+
+// (module
+//   (memory 1)
+//   (func (export "dot_s") (param v128 v128) (result v128)
+//     local.get 0 local.get 1 i32x4.dot_i16x8_s)
+//   (func (export "dot_pair") (param v128 v128) (result v128)
+//     local.get 0 local.get 1 i32x4.relaxed_dot_i8x16_i7x16_s)
+//   (func (export "dot_add") (param v128 v128 v128)
+//     (result v128) local.get 0 local.get 1 local.get 2
+//     i32x4.relaxed_dot_i8x16_i7x16_add_s))
+const dot_module_bytes = [_]u8{
+    0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x0E, 0x02, 0x60, 0x02, 0x7B, 0x7B, 0x01,
+    0x7B, 0x60, 0x03, 0x7B, 0x7B, 0x7B, 0x01, 0x7B,
+    0x03, 0x04, 0x03, 0x00, 0x00, 0x01, 0x07, 0x1E,
+    0x03, 0x05, 0x64, 0x6F, 0x74, 0x5F, 0x73, 0x00,
+    0x00, 0x08, 0x64, 0x6F, 0x74, 0x5F, 0x70, 0x61,
+    0x69, 0x72, 0x00, 0x01, 0x07, 0x64, 0x6F, 0x74,
+    0x5F, 0x61, 0x64, 0x64, 0x00, 0x02, 0x0A, 0x21,
+    0x03, 0x09, 0x00, 0x20, 0x00, 0x20, 0x01, 0xFD,
+    0xBA, 0x01, 0x0B, 0x09, 0x00, 0x20, 0x00, 0x20,
+    0x01, 0xFD, 0x92, 0x02, 0x0B, 0x0B, 0x00, 0x20,
+    0x00, 0x20, 0x01, 0x20, 0x02, 0xFD, 0x93, 0x02,
+    0x0B,
+};
+
+test "RISC-V 64 SIMD JIT Execution: Dot Products Deopt and Interpreter Values" {
+    if (comptime builtin.cpu.arch != .riscv64) return;
+    const a = std.testing.allocator;
+    // Selection deopts the dot forms on this backend: the
+    // compiled body carries a deopt trap for the instruction.
+    {
+        var dec = zygos.decoder.Decoder.init(&dot_module_bytes);
+        var mod = try dec.decode(a);
+        defer mod.deinit();
+        var cfg = try jit.buildCfg(a, mod.types[mod.functions[2]].def.func, mod.codes[2], false, &mod, false);
+        defer cfg.deinit();
+        var reg_map: [256]u8 = undefined;
+        for (0..256) |i| reg_map[i] = @intCast(i % 64);
+        var mach = try zygos.jit.instruction_selector.selectInstructionsRiscV64(a, &cfg, &reg_map, 0, 3, 0);
+        defer mach.deinit();
+        var saw_deopt = false;
+        for (mach.items) |mi| {
+            if (mi.kind == .deopt_trap) saw_deopt = true;
+        }
+        try std.testing.expect(saw_deopt);
+    }
+    // The values themselves come from the interpreter, the
+    // reference the deopt lands on.
+    var module = try zygos.parseAndValidate(a, &dot_module_bytes);
+    defer module.deinit();
+    var store = zygos.Store.init(a);
+    defer store.deinit();
+    var linker = zygos.Linker.init(a);
+    defer linker.deinit();
+    const instance = try zygos.instantiate(a, &store, &module, &linker);
+    defer instance.deinit();
+    store.active_instance = instance;
+    const minv: u128 = @bitCast([16]i8{ -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128 });
+    const mixa: u128 = @bitCast([16]i8{ -1, -2, 127, -128, 0, 1, -5, 100, -100, 5, -11, -128, 127, 127, -128, 42 });
+    const mixb: u128 = @bitCast([16]i8{ 127, 127, -128, -128, 3, 3, -2, -2, 9, -9, 11, -11, 1, -1, 127, -128 });
+    const acc0: u128 = @bitCast([4]i32{ 1, -1, 2147483647, -2147483648 });
+    const Case = struct { x: u128, y: u128, c: u128 };
+    var cases: [2 + 64]Case = undefined;
+    cases[0] = .{ .x = minv, .y = minv, .c = acc0 };
+    cases[1] = .{ .x = mixa, .y = mixb, .c = acc0 };
+    var prng = std.Random.DefaultPrng.init(0x51AB_CAFE_1234_5678);
+    const rand = prng.random();
+    for (2..cases.len) |i| {
+        cases[i] = .{ .x = rand.int(u128), .y = rand.int(u128), .c = rand.int(u128) };
+    }
+    for (cases) |case| {
+        const rs = try instance.invokeFunctionName(a, &store, "dot_s", &.{ .{ .v128 = case.x }, .{ .v128 = case.y } });
+        defer a.free(rs);
+        try std.testing.expectEqual(refDotI16x8S(case.x, case.y), rs[0].v128);
+        const rp = try instance.invokeFunctionName(a, &store, "dot_pair", &.{ .{ .v128 = case.x }, .{ .v128 = case.y } });
+        defer a.free(rp);
+        try std.testing.expectEqual(refRelaxedPair(case.x, case.y), rp[0].v128);
+        const ra = try instance.invokeFunctionName(a, &store, "dot_add", &.{ .{ .v128 = case.x }, .{ .v128 = case.y }, .{ .v128 = case.c } });
+        defer a.free(ra);
+        try std.testing.expectEqual(refRelaxedAdd(case.x, case.y, case.c), ra[0].v128);
+    }
+}

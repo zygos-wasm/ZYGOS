@@ -314,7 +314,6 @@ pub fn encodeSimdOrRuntimeHelper(self: *X64Encoder, instr: MachInstr) !bool {
         .avx512_vpternlogd_helper => try emitVpternlogdHelper(self, instr),
         .avx512_vpopcntdq_helper => try emitVpopcntdqHelper(self, instr),
         .avx512_vpmaddwd_helper => try emitVpmaddwdHelper(self, instr),
-        .avx512_vpdpbusd_helper => try emitVpdpbusdHelper(self, instr),
         .relaxed_fma_helper => try emitRelaxedFmaHelper(self, instr),
         .trunc_sat_op => try emitTruncSatOp(self, instr),
         .v128_load_xmm => {
@@ -570,77 +569,6 @@ fn emitVpmaddwdHelper(self: *X64Encoder, instr: MachInstr) !void {
     } else {
         try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0xF5, 0xC1 }); // pmaddwd xmm0, xmm1
     }
-    try emitAllocSimdPoolSlot(self);
-    if (use_avx) {
-        try emitVex128Mem(self, 0x7F, 0, @backingInt(X64Reg.rax));
-    } else {
-        try self.emitMemOp(&[_]u8{ 0xF3, 0x0F, 0x7F }, 0, @backingInt(X64Reg.rax), 0, false);
-    }
-    if (instr.rd != @backingInt(X64Reg.rax)) {
-        try self.emitMovRegReg(instr.rd, @backingInt(X64Reg.rax), 64);
-    }
-}
-
-fn emitVpdpbusdHelper(self: *X64Encoder, instr: MachInstr) !void {
-    const sub = queryAvx512SubFeatures();
-    const use_avx = cpu.hasFeature(.avx);
-    if (use_avx) {
-        try emitVex128Mem(self, 0x6F, 1, instr.rn);
-        try emitVex128Mem(self, 0x6F, 2, instr.rm);
-        if (instr.has_index) {
-            try emitVex128Mem(self, 0x6F, 0, instr.op_size);
-        } else {
-            try self.emitSlice(&[_]u8{ 0xC5, 0xF9, 0xEF, 0xC0 }); // vpxor xmm0, xmm0, xmm0
-        }
-    } else {
-        try self.emitMemOp(&[_]u8{ 0xF3, 0x0F, 0x6F }, 1, instr.rn, 0, false);
-        try self.emitMemOp(&[_]u8{ 0xF3, 0x0F, 0x6F }, 2, instr.rm, 0, false);
-        if (instr.has_index) {
-            try self.emitMemOp(&[_]u8{ 0xF3, 0x0F, 0x6F }, 0, instr.op_size, 0, false);
-        } else {
-            try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0xEF, 0xC0 }); // pxor xmm0, xmm0
-        }
-    }
-
-    if (cpu.hasFeature(.avx512f) and sub.avx512vnni) {
-        try self.emitEvexVpdpbusd(0, 1, 2, if (sub.avx512vl) 0 else 2);
-    } else if (sub.avx_vnni) {
-        try self.emitSlice(&[_]u8{ 0xC4, 0xE2, 0x71, 0x50, 0xC2 }); // vpdpbusd xmm0, xmm1, xmm2 (VEX.128)
-    } else if (cpu.hasFeature(.sse4_1)) {
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0x38, 0x30, 0xD9 }); // pmovzxbw xmm3, xmm1
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0x38, 0x20, 0xE2 }); // pmovsxbw xmm4, xmm2
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0xF5, 0xDC }); // pmaddwd xmm3, xmm4
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0x73, 0xD9, 0x08 }); // psrldq xmm1, 8
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0x73, 0xDA, 0x08 }); // psrldq xmm2, 8
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0x38, 0x30, 0xE1 }); // pmovzxbw xmm4, xmm1
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0x38, 0x20, 0xEA }); // pmovsxbw xmm5, xmm2
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0xF5, 0xE5 }); // pmaddwd xmm4, xmm5
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0x38, 0x02, 0xDC }); // phaddd xmm3, xmm4
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0xFE, 0xC3 }); // paddd xmm0, xmm3
-    } else {
-        // Pure SSE2 fallback (no SSSE3/SSE4.1)
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0xEF, 0xED }); // pxor xmm5, xmm5 (0)
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0x6F, 0xD9 }); // movdqa xmm3, xmm1
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0x60, 0xDD }); // punpcklbw xmm3, xmm5 (u8->i16 lo)
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0xEF, 0xE4 }); // pxor xmm4, xmm4
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0x64, 0xE2 }); // pcmpgtb xmm4, xmm2 (sign mask)
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0x6F, 0xF2 }); // movdqa xmm6, xmm2
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0x60, 0xF4 }); // punpcklbw xmm6, xmm4 (i8->i16 lo)
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0xF5, 0xDE }); // pmaddwd xmm3, xmm6 (lo pairs)
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0x68, 0xCD }); // punpckhbw xmm1, xmm5 (u8->i16 hi)
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0x68, 0xD4 }); // punpckhbw xmm2, xmm4 (i8->i16 hi)
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0xF5, 0xCA }); // pmaddwd xmm1, xmm2 (hi pairs)
-        // Horizontal pairwise add of xmm3=[p0,p1,p2,p3] and xmm1=[p4,p5,p6,p7]
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0x70, 0xE3, 0x88 }); // pshufd xmm4, xmm3, [0,2,0,2]
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0x70, 0xDB, 0xDD }); // pshufd xmm3, xmm3, [1,3,1,3]
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0xFE, 0xDC }); // paddd xmm3, xmm4 -> [d0,d1,d0,d1]
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0x70, 0xE1, 0x88 }); // pshufd xmm4, xmm1, [0,2,0,2]
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0x70, 0xC9, 0xDD }); // pshufd xmm1, xmm1, [1,3,1,3]
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0xFE, 0xCC }); // paddd xmm1, xmm4 -> [d2,d3,d2,d3]
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0x6C, 0xD9 }); // punpcklqdq xmm3, xmm1 -> [d0,d1,d2,d3]
-        try self.emitSlice(&[_]u8{ 0x66, 0x0F, 0xFE, 0xC3 }); // paddd xmm0, xmm3
-    }
-
     try emitAllocSimdPoolSlot(self);
     if (use_avx) {
         try emitVex128Mem(self, 0x7F, 0, @backingInt(X64Reg.rax));

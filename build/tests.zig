@@ -117,6 +117,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/deterministic_replay_test.zig", .step_name = "replay-test", .step_desc = "Run Deterministic Replay tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/formal_verification_z3_test.zig", .step_name = "formal-verification-test", .step_desc = "Run Formal Verification Z3 tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/avx512_sve_test.zig", .step_name = "avx512-sve-test", .step_desc = "Run AVX-512 & ARM64 SVE tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/relaxed_dot_jit_exec_test.zig", .step_name = "relaxed-dot-jit-exec-test", .step_desc = "Run relaxed dot product JIT execution tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/comprehensive_extra_test.zig", .step_name = "extra-test", .step_desc = "Run comprehensive extra tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/jit_dynamic_test.zig", .step_name = "jit-dynamic-test", .step_desc = "Run JIT Dynamic tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/debug_nan_ir.zig", .step_name = "debug-nan-test", .step_desc = "Run Debug NaN Canonicalization tests", .install_bin = false, .in_test_step = true },

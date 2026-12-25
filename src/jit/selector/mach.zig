@@ -291,7 +291,6 @@ pub const MachInstrKind = enum {
     avx512_vpternlogd_helper,
     avx512_vpopcntdq_helper,
     avx512_vpmaddwd_helper,
-    avx512_vpdpbusd_helper,
     trunc_sat_op,
     mark_dirty_page,
     wrpkru,

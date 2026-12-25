@@ -210,6 +210,14 @@ fn emitVectorDot(e: *LoongArch64MachEncoder, instr: MachInstr, ev_op: u17, od_op
         try emitVld(e, LA_VT1, LA_T2, 0);
     }
     try e.emit3R(add_op, LA_VT0, LA_VT1, LA_VT0);
+    if (group4 and instr.has_index) {
+        // The add form's accumulator: one more vector add of the
+        // third operand, whose pointer the selector resolved
+        // into op_size.
+        const c = try stagePtr(e, instr.op_size, LA_T1);
+        try emitVld(e, LA_VT1, c, 0);
+        try e.emit3R(add_op, LA_VT0, LA_VT0, LA_VT1);
+    }
     try emitVst(e, LA_VT0, LA_T2, 0);
     try deliverPtr(e, instr.rd);
 }

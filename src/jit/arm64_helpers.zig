@@ -299,6 +299,34 @@ pub fn encodeArm64Extended(encoder: anytype, instr: MachInstr) !bool {
             try emitRestoreX0To15(encoder, @intCast(instr.rd & 31));
             return true;
         },
+        .simd_i32x4_dot_i8x16_s_helper => {
+            try emitSaveX0To15(encoder);
+            try encoder.emitLoadSignedOffset(0, 29, instr.mem_offset, true);
+            try emitLoadSavedOrReg(encoder, 1, instr.rn);
+            try emitLoadSavedOrReg(encoder, 2, instr.rm);
+            try emitCallFnPtr(encoder, @intFromPtr(&jit.jit_relaxed_dot_i8x16_i7x16_s));
+            try emitRestoreX0To15(encoder, @intCast(instr.rd & 31));
+            return true;
+        },
+        .simd_i32x4_dot_i16x8_s_helper => {
+            try emitSaveX0To15(encoder);
+            try encoder.emitLoadSignedOffset(0, 29, instr.mem_offset, true);
+            try emitLoadSavedOrReg(encoder, 1, instr.rn);
+            try emitLoadSavedOrReg(encoder, 2, instr.rm);
+            try emitCallFnPtr(encoder, @intFromPtr(&jit.jit_dot_i16x8_s));
+            try emitRestoreX0To15(encoder, @intCast(instr.rd & 31));
+            return true;
+        },
+        .simd_i32x4_dot_i8x16_u_helper => {
+            try emitSaveX0To15(encoder);
+            try encoder.emitLoadSignedOffset(0, 29, instr.mem_offset, true);
+            try emitLoadSavedOrReg(encoder, 1, instr.rn);
+            try emitLoadSavedOrReg(encoder, 2, instr.rm);
+            try emitLoadSavedOrReg(encoder, 3, instr.op_size);
+            try emitCallFnPtr(encoder, @intFromPtr(&jit.jit_relaxed_dot_i8x16_i7x16_add_s));
+            try emitRestoreX0To15(encoder, @intCast(instr.rd & 31));
+            return true;
+        },
         .simd_v128_not_helper => {
             try emitSaveX0To15(encoder);
             try encoder.emitLoadSignedOffset(0, 29, instr.mem_offset, true);

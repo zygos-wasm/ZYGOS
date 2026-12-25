@@ -316,7 +316,7 @@ test "SSA Loop Unrolling - Counted Loop Detection and 4x/8x Scalar Unroll Preser
     }
 }
 
-test "Wasm SIMD dot-product opcodes (0xBA, 0x112, 0x113) select X64 VNNI and ARM64 SDOT/UDOT" {
+test "Wasm SIMD dot-product opcodes (0xBA, 0x112, 0x113) selection on X64 and ARM64" {
     const allocator = std.testing.allocator;
     // Wasm module with 1 function: () -> v128 doing i32x4.dot_i16x8_s + relaxed_dot_i8x16_i7x16_s + _add_s
     const wasm = [_]u8{
@@ -346,23 +346,36 @@ test "Wasm SIMD dot-product opcodes (0xBA, 0x112, 0x113) select X64 VNNI and ARM
     defer x64_mach.deinit();
 
     var saw_vpmaddwd = false;
-    var saw_vpdpbusd = false;
+    var saw_dot_pair = false;
+    var saw_dot_add = false;
+    var saw_dot_add_acc = false;
     for (x64_mach.items) |mi| {
         if (mi.kind == .avx512_vpmaddwd_helper) saw_vpmaddwd = true;
-        if (mi.kind == .avx512_vpdpbusd_helper) saw_vpdpbusd = true;
+        if (mi.kind == .simd_i32x4_dot_i8x16_s_helper) saw_dot_pair = true;
+        if (mi.kind == .simd_i32x4_dot_i8x16_u_helper) {
+            saw_dot_add = true;
+            if (mi.has_index) saw_dot_add_acc = true;
+        }
     }
     try std.testing.expect(saw_vpmaddwd);
-    try std.testing.expect(saw_vpdpbusd);
+    try std.testing.expect(saw_dot_pair);
+    try std.testing.expect(saw_dot_add);
+    // The _add_s accumulator operand survives the builder as an
+    // extra arg and reaches the X64 selector as has_index.
+    try std.testing.expect(saw_dot_add_acc);
 
     var arm_mach = try zygos.jit.impl.selectInstructionsArm64(allocator, &cfg, &reg_map, 0, 0, 0);
     defer arm_mach.deinit();
 
-    var saw_sdot = false;
-    var saw_udot = false;
+    var saw_dot_strict_arm = false;
+    var saw_dot_pair_arm = false;
+    var saw_dot_add_arm = false;
     for (arm_mach.items) |mi| {
-        if (mi.kind == .neon_sdot or mi.kind == .sve_sdot) saw_sdot = true;
-        if (mi.kind == .neon_udot or mi.kind == .sve_udot) saw_udot = true;
+        if (mi.kind == .simd_i32x4_dot_i16x8_s_helper) saw_dot_strict_arm = true;
+        if (mi.kind == .simd_i32x4_dot_i8x16_s_helper) saw_dot_pair_arm = true;
+        if (mi.kind == .simd_i32x4_dot_i8x16_u_helper) saw_dot_add_arm = true;
     }
-    try std.testing.expect(saw_sdot);
-    try std.testing.expect(saw_udot);
+    try std.testing.expect(saw_dot_strict_arm);
+    try std.testing.expect(saw_dot_pair_arm);
+    try std.testing.expect(saw_dot_add_arm);
 }

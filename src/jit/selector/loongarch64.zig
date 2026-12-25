@@ -429,7 +429,12 @@ pub fn selectInstructionsLoongArch64(
                     const a = try loongArch64MaterializeOperand(&output, instr.src1, reg_map, num_locals, LA_T0, 64);
                     const b = try loongArch64MaterializeOperand(&output, instr.src2, reg_map, num_locals, LA_T1, 64);
                     const ctx_slot: i32 = -@as(i32, @intCast((num_locals + 1) * 8));
-                    try output.append(.{ .kind = kind, .rd = dst, .rn = a, .rm = b, .imm = @intCast(instr.extra), .mem_offset = ctx_slot });
+                    var mach_instr: scalar.MachInstr = .{ .kind = kind, .rd = dst, .rn = a, .rm = b, .imm = @intCast(instr.extra), .mem_offset = ctx_slot };
+                    if (kind == .simd_i32x4_dot_i8x16_u_helper and instr.arg_len > 0) {
+                        mach_instr.has_index = true;
+                        mach_instr.op_size = try loongArch64MaterializeOperand(&output, .{ .vreg = cfg.extra_args.items[instr.arg_start] }, reg_map, num_locals, LA_T0, 64);
+                    }
+                    try output.append(mach_instr);
                     try storeIfSpilled(&output, instr.dst, reg_map, num_locals, dst);
                 },
                 .avx512_vpmaddwd => {
