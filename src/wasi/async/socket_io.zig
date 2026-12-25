@@ -97,13 +97,24 @@ pub fn writeRaw(self: *AsyncSocket, data: []const u8) !usize {
     var written: usize = 0;
     if (comptime builtin.os.tag == .windows) {
         const chunk_len: i32 = @intCast(@min(data.len, std.math.maxInt(i32)));
-        const rc = send(self.fd, data.ptr, chunk_len, 0);
-        if (rc < 0) {
-            const err = WSAGetLastError();
-            if (err == 10035) return 0;
-            return error.Unsupported;
+        while (true) {
+            const rc = send(self.fd, data.ptr, chunk_len, 0);
+            if (rc < 0) {
+                const err = WSAGetLastError();
+                // WSAEINTR: the POSIX send path retries an interrupted
+                // call instead of surfacing it, so the send is issued
+                // again.
+                if (err == 10004) continue;
+                // WSAEWOULDBLOCK, and WSAETIMEDOUT when the send
+                // timeout armed through SO_SNDTIMEO expires, both mean
+                // the send made no progress. POSIX reports that
+                // condition as EAGAIN.
+                if (err == 10035 or err == 10060) return 0;
+                return os.sendErrorFromWsa(err);
+            }
+            written = @intCast(rc);
+            break;
         }
-        written = @intCast(rc);
     } else {
         const rc = std.c.send(self.fd, data.ptr, data.len, posixSendFlags());
         if (rc < 0) {
@@ -141,13 +152,20 @@ pub fn sendTo(self: *AsyncSocket, buf: []const u8, host: []const u8, port: u16) 
                     extern "ws2_32" fn sendto(s: std.posix.socket_t, buf: [*]const u8, len: i32, flags: i32, to: ?*const anyopaque, tolen: i32) callconv(.winapi) i32;
                 }.sendto;
                 const chunk_len: i32 = @intCast(@min(buf.len, std.math.maxInt(i32)));
-                const rc = WSASendTo(self.fd, buf.ptr, chunk_len, 0, &saddr, @sizeOf(std.posix.sockaddr.in));
-                if (rc < 0) {
-                    const err = WSAGetLastError();
-                    if (err == 10035) return 0;
-                    return error.Unsupported;
+                while (true) {
+                    const rc = WSASendTo(self.fd, buf.ptr, chunk_len, 0, &saddr, @sizeOf(std.posix.sockaddr.in));
+                    if (rc < 0) {
+                        const err = WSAGetLastError();
+                        // WSAEINTR is retried, and WSAEWOULDBLOCK and
+                        // WSAETIMEDOUT mean the send made no progress,
+                        // as in writeRaw.
+                        if (err == 10004) continue;
+                        if (err == 10035 or err == 10060) return 0;
+                        return os.sendErrorFromWsa(err);
+                    }
+                    written = rc;
+                    break;
                 }
-                written = rc;
             } else {
                 const rc = std.c.sendto(self.fd, buf.ptr, buf.len, posixSendFlags(), @ptrCast(&saddr), @sizeOf(std.posix.sockaddr.in));
                 if (rc < 0) {
@@ -171,13 +189,20 @@ pub fn sendTo(self: *AsyncSocket, buf: []const u8, host: []const u8, port: u16) 
                     extern "ws2_32" fn sendto(s: std.posix.socket_t, buf: [*]const u8, len: i32, flags: i32, to: ?*const anyopaque, tolen: i32) callconv(.winapi) i32;
                 }.sendto;
                 const chunk_len: i32 = @intCast(@min(buf.len, std.math.maxInt(i32)));
-                const rc = WSASendTo(self.fd, buf.ptr, chunk_len, 0, &saddr, @sizeOf(std.posix.sockaddr.in6));
-                if (rc < 0) {
-                    const err = WSAGetLastError();
-                    if (err == 10035) return 0;
-                    return error.Unsupported;
+                while (true) {
+                    const rc = WSASendTo(self.fd, buf.ptr, chunk_len, 0, &saddr, @sizeOf(std.posix.sockaddr.in6));
+                    if (rc < 0) {
+                        const err = WSAGetLastError();
+                        // WSAEINTR is retried, and WSAEWOULDBLOCK and
+                        // WSAETIMEDOUT mean the send made no progress,
+                        // as in writeRaw.
+                        if (err == 10004) continue;
+                        if (err == 10035 or err == 10060) return 0;
+                        return os.sendErrorFromWsa(err);
+                    }
+                    written = rc;
+                    break;
                 }
-                written = rc;
             } else {
                 const rc = std.c.sendto(self.fd, buf.ptr, buf.len, posixSendFlags(), @ptrCast(&saddr), @sizeOf(std.posix.sockaddr.in6));
                 if (rc < 0) {
@@ -212,13 +237,24 @@ pub fn recvFrom(self: *AsyncSocket, buf: []u8) !struct { nread: usize, port: u16
             extern "ws2_32" fn recvfrom(s: std.posix.socket_t, buf: [*]u8, len: i32, flags: i32, from: ?*anyopaque, fromlen: ?*std.posix.socklen_t) callconv(.winapi) i32;
         }.recvfrom;
         const chunk_len: i32 = @intCast(@min(buf.len, std.math.maxInt(i32)));
-        const rc = WSARecvFrom(self.fd, buf.ptr, chunk_len, 0, &saddr, &saddr_len);
-        if (rc < 0) {
-            const err = WSAGetLastError();
-            if (err == 10035) return .{ .nread = 0, .port = 0 };
-            return error.Unsupported;
+        while (true) {
+            const rc = WSARecvFrom(self.fd, buf.ptr, chunk_len, 0, &saddr, &saddr_len);
+            if (rc < 0) {
+                const err = WSAGetLastError();
+                // WSAEINTR: the POSIX receive path retries an
+                // interrupted call instead of surfacing it, so the
+                // receive is issued again.
+                if (err == 10004) continue;
+                // WSAEWOULDBLOCK, and WSAETIMEDOUT when the receive
+                // timeout armed through SO_RCVTIMEO expires, both mean
+                // no datagram arrived. POSIX reports that condition as
+                // EAGAIN.
+                if (err == 10035 or err == 10060) return .{ .nread = 0, .port = 0 };
+                return os.recvFromErrorFromWsa(err);
+            }
+            read_bytes = rc;
+            break;
         }
-        read_bytes = rc;
     } else {
         const rc = std.c.recvfrom(self.fd, buf.ptr, buf.len, 0, @ptrCast(&saddr), &saddr_len);
         if (rc < 0) {
@@ -253,8 +289,12 @@ pub fn submitOverlappedRecv(self: *AsyncSocket) !bool {
             self.io_ready.store(true, .release);
             return true;
         }
-        if (WSAGetLastError() == 997) return true;
-        return error.Unsupported;
+        const err = WSAGetLastError();
+        // WSA_IO_PENDING: the receive is in flight, which this submit
+        // reports as success. Any other failure is a receive failure
+        // and takes the stream receive's mapping.
+        if (err == 997) return true;
+        return os.recvErrorFromWsa(err);
     } else {
         self.io_ready.store(true, .release);
         return true;
@@ -274,7 +314,11 @@ pub fn submitOverlappedSend(self: *AsyncSocket, data: []const u8) !usize {
         var bytes_sent: u32 = 0;
         const rc = WSASend(self.fd, &wsa_buf, 1, &bytes_sent, 0, &self.write_overlapped, null);
         if (rc == 0) return copy_len;
-        if (WSAGetLastError() == 997) {
+        const err = WSAGetLastError();
+        // WSA_IO_PENDING: the send is in flight and its length is
+        // booked below. Any other failure is a send failure and takes
+        // the send mapping.
+        if (err == 997) {
             self.overlapped_write_len = copy_len;
             const prev = self.pending_write_bytes.fetchAdd(copy_len, .release);
             if (prev + copy_len >= self.write_watermark_high) {
@@ -282,7 +326,7 @@ pub fn submitOverlappedSend(self: *AsyncSocket, data: []const u8) !usize {
             }
             return copy_len;
         }
-        return error.Unsupported;
+        return os.sendErrorFromWsa(err);
     } else {
         return writeRaw(self, self.write_buf[0..copy_len]);
     }
