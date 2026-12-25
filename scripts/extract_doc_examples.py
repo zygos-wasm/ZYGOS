@@ -74,7 +74,7 @@ TABLE = {
     ("README.md", 242): ("zig", "exec-zig",
         "Zig example 1; must print fib(10) = 55."),
     ("README.md", 277): ("c", "exec-c",
-        "C API example; must print Result: 25."),
+        "C API example; must build against the shipped zygos.h and print Result: 25."),
     ("README.md", 325): ("python", "exec-python",
         "Python example; must print Computed Result: 200."),
     ("README.md", 340): ("zig", "marked",

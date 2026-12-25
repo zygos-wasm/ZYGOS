@@ -233,7 +233,7 @@ while IFS=$'\x1f' read -r rel line lang cls bnote outfile; do
             "README.md:277")
                 cp "$block" "$HARNESS/doc_example.c"
                 (cd "$HARNESS" && timeout 300 zig cc -std=gnu17 -Wall \
-                    -I"$REPO_ROOT/src" doc_example.c \
+                    -I"$REPO_ROOT/zig-out/include" doc_example.c \
                     -L"$LIB" -lzygos -o doc_example_c) \
                     || fail "$key does not compile"
                 out=$(cd "$HARNESS" && LD_LIBRARY_PATH="$LIB" timeout 120 ./doc_example_c) \
