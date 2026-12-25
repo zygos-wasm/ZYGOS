@@ -13,6 +13,21 @@ const MachInstr = jit.MachInstr;
 const CallPatch = jit.CallPatch;
 const DeoptMetadata = jit.DeoptMetadata;
 
+/// Returns the number of leading legacy prefix bytes in an opcode
+/// slice (LOCK/REP, segment override, operand size, address size).
+/// Legacy prefixes must be emitted before REX/REX2: a prefix byte
+/// encoded after REX is decoded as the opcode itself.
+fn legacyPrefixLen(op: []const u8) usize {
+    var n: usize = 0;
+    while (n < op.len) : (n += 1) {
+        switch (op[n]) {
+            0xF0, 0xF2, 0xF3, 0x2E, 0x36, 0x3E, 0x26, 0x64, 0x65, 0x66, 0x67 => {},
+            else => break,
+        }
+    }
+    return n;
+}
+
 /// Native x86_64 instruction encoder with full support for
 /// REX prefixes, ModR/M, SIB, and immediate displacements.
 pub const X64Encoder = struct {
@@ -317,12 +332,14 @@ pub const X64Encoder = struct {
             try self.emitRex2(true, w, @intCast(reg & 31), 0, @intCast(base & 31));
             try self.emitSlice(op[1..]);
         } else {
+            const nprefix = legacyPrefixLen(op);
+            try self.emitSlice(op[0..nprefix]);
             if (force_rex) {
                 try self.emitRexForce(w, reg, 0, base);
             } else {
                 try self.emitRex(w, reg, 0, base);
             }
-            try self.emitSlice(op);
+            try self.emitSlice(op[nprefix..]);
         }
         const reg3: u3 = @intCast(reg & 7);
         const base3: u3 = @intCast(base & 7);
@@ -350,6 +367,8 @@ pub const X64Encoder = struct {
             try self.emitRex2(true, w, @intCast(reg & 31), @intCast(index & 31), @intCast(base & 31));
             try self.emitSlice(op[1..]);
         } else {
+            const nprefix = legacyPrefixLen(op);
+            try self.emitSlice(op[0..nprefix]);
             if ((reg | base | index) >= 16) {
                 try self.emitRex2(false, w, @intCast(reg & 31), @intCast(index & 31), @intCast(base & 31));
             } else {
@@ -362,7 +381,7 @@ pub const X64Encoder = struct {
                 }
             }
 
-            try self.emitSlice(op);
+            try self.emitSlice(op[nprefix..]);
         }
 
         const reg3: u3 = @intCast(reg & 7);
