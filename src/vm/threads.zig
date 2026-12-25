@@ -158,6 +158,42 @@ pub const ThreadManager = struct {
         const runner = struct {
             fn run(ctx: Args) void {
                 const traps = @import("traps.zig");
+
+                // The exit cleanup is armed before anything that can
+                // return early. Spawn has already counted this thread,
+                // registered its state and allocated its guest TLS
+                // block, and this defer is the only path that undoes
+                // all three; the alternate-stack allocation below is
+                // one early return that must not skip it.
+                defer {
+                    var exit_tls_base: u64 = 0;
+                    var exit_tls_size: u64 = 0;
+                    var exit_tls_alignment: u64 = 0;
+                    var exit_tls_mem_idx: usize = 0;
+                    var exit_tls_recorded = false;
+                    ctx.store.thread_manager.lock();
+                    if (ctx.store.thread_manager.active_threads) |*map| {
+                        if (map.get(ctx.tid)) |state| {
+                            exit_tls_base = state.tls_base;
+                            exit_tls_size = state.tls_size;
+                            exit_tls_alignment = state.tls_alignment;
+                            exit_tls_mem_idx = state.tls_mem_idx;
+                            exit_tls_recorded = true;
+                        }
+                        _ = map.remove(ctx.tid);
+                    }
+                    ctx.store.thread_manager.unlock();
+                    // Guest TLS (item 331c, unit U3): the exited thread's
+                    // block returns to the memory's recycled-block list.
+                    // The release works from the layout recorded in the
+                    // thread state at spawn, so it does not read the
+                    // instance on the way out.
+                    if (exit_tls_recorded) {
+                        guest_tls.releaseBlock(ctx.store, exit_tls_mem_idx, exit_tls_base, exit_tls_size, exit_tls_alignment);
+                    }
+                    _ = ctx.store.thread_manager.active_count.fetchSub(1, .release);
+                }
+
                 if (comptime traps.has_posix_signals) {
                     const posix = std.posix;
                     var alt_stack: posix.stack_t = undefined;
@@ -186,35 +222,6 @@ pub const ThreadManager = struct {
                         alt_stack.flags = 0;
                     }
                     _ = posix.sigaltstack(&alt_stack, null) catch {};
-                }
-
-                defer {
-                    var exit_tls_base: u64 = 0;
-                    var exit_tls_size: u64 = 0;
-                    var exit_tls_alignment: u64 = 0;
-                    var exit_tls_mem_idx: usize = 0;
-                    var exit_tls_recorded = false;
-                    ctx.store.thread_manager.lock();
-                    if (ctx.store.thread_manager.active_threads) |*map| {
-                        if (map.get(ctx.tid)) |state| {
-                            exit_tls_base = state.tls_base;
-                            exit_tls_size = state.tls_size;
-                            exit_tls_alignment = state.tls_alignment;
-                            exit_tls_mem_idx = state.tls_mem_idx;
-                            exit_tls_recorded = true;
-                        }
-                        _ = map.remove(ctx.tid);
-                    }
-                    ctx.store.thread_manager.unlock();
-                    // Guest TLS (item 331c, unit U3): the exited thread's
-                    // block returns to the memory's recycled-block list.
-                    // The release works from the layout recorded in the
-                    // thread state at spawn, so it does not read the
-                    // instance on the way out.
-                    if (exit_tls_recorded) {
-                        guest_tls.releaseBlock(ctx.store, exit_tls_mem_idx, exit_tls_base, exit_tls_size, exit_tls_alignment);
-                    }
-                    _ = ctx.store.thread_manager.active_count.fetchSub(1, .release);
                 }
 
                 const inner_alloc = ctx.allocator;

@@ -410,3 +410,91 @@ test "guest TLS exit: the block is recycled from the layout recorded at spawn, n
     try std.testing.expectEqual(@as(i32, 65536), readI32(mem.data, 2048 + 4));
     try std.testing.expectEqual(@as(usize, 131072), mem.data.len);
 }
+
+/// An allocator that fails the first allocation shaped exactly like
+/// the runner's alternate signal stack (32 KiB with byte alignment)
+/// and forwards everything else to the backing allocator. The count
+/// of failed allocations lets the test prove the failure was hit
+/// exactly once, at the intended call.
+const AltStackFailAllocator = struct {
+    backing: std.mem.Allocator,
+    failed: usize = 0,
+
+    fn allocator(self: *AltStackFailAllocator) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &vtable };
+    }
+
+    const vtable: std.mem.Allocator.VTable = .{
+        .alloc = alloc,
+        .resize = resize,
+        .remap = remap,
+        .free = free,
+    };
+
+    fn isAltStackAlloc(len: usize, alignment: std.mem.Alignment) bool {
+        return len == 32 * 1024 and @backingInt(alignment) == 0;
+    }
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+        const self: *AltStackFailAllocator = @ptrCast(@alignCast(ctx));
+        if (self.failed == 0 and isAltStackAlloc(len, alignment)) {
+            self.failed += 1;
+            return null;
+        }
+        return self.backing.vtable.alloc(self.backing.ptr, len, alignment, ret_addr);
+    }
+
+    fn resize(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+        const self: *AltStackFailAllocator = @ptrCast(@alignCast(ctx));
+        return self.backing.vtable.resize(self.backing.ptr, memory, alignment, new_len, ret_addr);
+    }
+
+    fn remap(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+        const self: *AltStackFailAllocator = @ptrCast(@alignCast(ctx));
+        return self.backing.vtable.remap(self.backing.ptr, memory, alignment, new_len, ret_addr);
+    }
+
+    fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+        const self: *AltStackFailAllocator = @ptrCast(@alignCast(ctx));
+        self.backing.vtable.free(self.backing.ptr, memory, alignment, ret_addr);
+    }
+};
+
+test "guest TLS runner: alternate stack allocation failure still runs the exit cleanup" {
+    // The alternate signal stack exists only on the POSIX runner; on
+    // Windows the allocation this test fails is never made.
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    var fx: Fixture = undefined;
+    fx.build(allocator, 64, 16, false, &.{&quick_worker_2048});
+    var store = try definedStore(allocator);
+    var linker = vm.Linker.init(allocator);
+    defer linker.deinit();
+    const instance = try fx.instantiate(allocator, &store, &linker);
+    const mem = &store.mems.items[instance.mem_addrs[0]];
+    writeTemplate(mem);
+
+    var failing = AltStackFailAllocator{ .backing = allocator };
+    _ = try store.thread_manager.spawn(failing.allocator(), &store, instance, 0, 0);
+
+    // The exit cleanup is the only path that returns the thread's
+    // quota slot, and the drain on active_count observes it (the
+    // cleanup releases the state entry and the TLS block before the
+    // decrement). The gate comes before the teardown defers on
+    // purpose: when the cleanup does not run, the store's teardown
+    // waits for the count that never comes back, so failing here is
+    // what keeps the broken code from hanging the suite.
+    if (!waitActiveCount(&store, 0)) return error.ExitCleanupDidNotRun;
+    defer deinitStore(&store);
+    defer instance.deinit();
+
+    // The failure was hit exactly once, in the runner.
+    try std.testing.expectEqual(@as(usize, 1), failing.failed);
+    // The worker never ran: its result word was never written.
+    try std.testing.expectEqual(@as(i32, 0), readI32(mem.data, 2048));
+    // And the TLS block went back to the free list: the next thread
+    // recycles the first block instead of growing the arena.
+    try spawnAndWait(&store, instance, 0, 1);
+    try std.testing.expectEqual(@as(i32, 65536), readI32(mem.data, 2048 + 4));
+    try std.testing.expectEqual(@as(usize, 131072), mem.data.len);
+}
