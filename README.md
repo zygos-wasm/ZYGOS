@@ -2,7 +2,7 @@
 
 [![Zig Version](https://img.shields.io/badge/Zig-0.17.1-orange.svg)](https://ziglang.org)
 [![WASM Compliance](https://img.shields.io/badge/W3C_spec_suite-19367_assertions_passing-brightgreen.svg)](https://github.com/WebAssembly/spec)
-[![Tests](https://img.shields.io/badge/Tests-1853%2F1859%20passing-yellowgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-1931%2F1939%20passing-yellowgreen.svg)]()
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blueviolet.svg)]()
 [![Architectures](https://img.shields.io/badge/Architectures-x86__64%20%7C%20aarch64%20%7C%20riscv64%20%7C%20loongarch64-blueviolet.svg)]()
@@ -11,7 +11,7 @@
 
 > **Why ZYGOS?** Unlike monolithic runtimes, ZYGOS is written entirely in Zig — **the core interpreter and two-tier JIT engine are 100% LLVM-independent**, enabling deployment on bare-metal, microcontrollers, embedded systems, and WASM-in-WASM environments with zero external C/Rust dependencies (`1.945 MiB` / `2,039,808 B` `zygos.dll`, `5.478 MiB` / `5,744,128 B` standalone `zygos.exe` CLI on Windows x64 built with `zig build -Doptimize=ReleaseFast`). For server workloads requiring static compilation, an **optional Tier-3 LLVM AOT backend** can be enabled at build time (`-Dllvm=true`).
 
-> **Status: under active development.** ZYGOS is pre-1.0. We audit our own 859-item master plan as the work lands: the current audit verifies **559 items as fully implemented and connected**, 28 as built but not yet wired end-to-end, and the remainder as partial or pending; the count moves as items close. The W3C WebAssembly spec suite runs green (19,367 assertions executed, 19,367 passing, 0 failures, 0 module load/instantiate errors, module failure gate OK with an empty known-failure list, measured 2026-12-14) and the test suite passes 394/396 steps and 1853/1859 tests (`zig build test`); the one failure is a bench-environment artifact — a Unix-socket test on a mounted filesystem — not a code defect, and it passes on a native filesystem. Every performance number in this README was reproduced by running it on the stated machine; anything not yet measured is not claimed.
+> **Status: under active development.** ZYGOS is pre-1.0. We audit our own 859-item master plan as the work lands: the current audit (2026-12-23) verifies **567 items as fully implemented and connected**, 19 as built but not yet wired end-to-end, and the remainder as partial or pending; the count moves as items close. The W3C WebAssembly spec suite runs green (19,367 assertions executed, 19,367 passing, 0 failures, 0 module load/instantiate errors, module failure gate OK with an empty known-failure list, measured 2026-12-14) and the test suite passes 422/422 steps and 1931/1939 tests (`zig build test`, measured 2026-12-25) with no failures; the 8 tests not run are skips. Every performance number in this README was reproduced by running it on the stated machine; anything not yet measured is not claimed.
 
 **Platforms:** ZYGOS targets Windows, Linux and macOS, on x86_64, aarch64, riscv64 and loongarch64. Platform support is validated continuously in CI; any platform that fails there is treated as a defect and fixed as part of ongoing development.
 
