@@ -155,9 +155,13 @@ pub fn connect(self: *AsyncSocket, host: []const u8, port: u16) !void {
         }
 
         if (connect_rc == .FALSE) {
-            if (WSAGetLastError() == 997) return;
+            const err = WSAGetLastError();
+            // WSA_IO_PENDING: the connection attempt is in flight,
+            // which this call reports as success. Any other failure
+            // is a connect failure and takes the connect mapping.
+            if (err == 997) return;
             self.state = .closed;
-            return error.ConnectionRefused;
+            return os.connectErrorFromWsa(err);
         }
         self.state = .connected;
         _ = setsockopt(self.fd, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, null, 0);
@@ -169,7 +173,7 @@ pub fn connect(self: *AsyncSocket, host: []const u8, port: u16) !void {
                     const err: std.posix.E = @fromBackingInt(@intCast(std.c._errno().*));
                     if (err == .AGAIN or err == .INPROGRESS or err == .ALREADY) return;
                     self.state = .closed;
-                    return error.ConnectionRefused;
+                    return os.connectErrorFromErrno(err);
                 }
             },
             .ip6 => |ip6| {
@@ -178,7 +182,7 @@ pub fn connect(self: *AsyncSocket, host: []const u8, port: u16) !void {
                     const err: std.posix.E = @fromBackingInt(@intCast(std.c._errno().*));
                     if (err == .AGAIN or err == .INPROGRESS or err == .ALREADY) return;
                     self.state = .closed;
-                    return error.ConnectionRefused;
+                    return os.connectErrorFromErrno(err);
                 }
             },
         }
@@ -284,19 +288,23 @@ pub fn accept(self: *AsyncSocket) !?*AsyncSocket {
 }
 
 pub fn finishNonBlockingConnect(self: *AsyncSocket, ok: bool) !void {
-    self.lock();
-    if (ok) {
-        self.state = .connected;
-        if (comptime builtin.os.tag == .windows) {
-            _ = setsockopt(self.fd, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, null, 0);
-        }
-        self.unlock();
-        return;
+    if (!ok) {
+        closeFailedConnect(self);
+        return error.ConnectionRefused;
     }
+    self.lock();
+    self.state = .connected;
+    if (comptime builtin.os.tag == .windows) {
+        _ = setsockopt(self.fd, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, null, 0);
+    }
+    self.unlock();
+}
+
+fn closeFailedConnect(self: *AsyncSocket) void {
+    self.lock();
     self.state = .closed;
     closeSocket(self.fd);
     self.unlock();
-    return error.ConnectionRefused;
 }
 
 pub fn connectWithTimeout(self: *AsyncSocket, host: []const u8, port: u16, timeout_ms: u64) !void {
@@ -316,7 +324,11 @@ pub fn connectWithTimeout(self: *AsyncSocket, host: []const u8, port: u16, timeo
                     var so_error: i32 = 0;
                     var opt_len: std.posix.socklen_t = @sizeOf(i32);
                     _ = win_getsockopt(self.fd, SOL_SOCKET, 0x1007, @ptrCast(&so_error), &opt_len);
-                    return finishNonBlockingConnect(self, so_error == 0 and eset.fd_count == 0);
+                    if (so_error != 0) {
+                        closeFailedConnect(self);
+                        return os.connectErrorFromWsa(so_error);
+                    }
+                    return finishNonBlockingConnect(self, eset.fd_count == 0);
                 }
             } else {
                 var pfd = [1]std.posix.pollfd{.{ .fd = self.fd, .events = std.posix.POLL.OUT, .revents = 0 }};
@@ -325,7 +337,9 @@ pub fn connectWithTimeout(self: *AsyncSocket, host: []const u8, port: u16, timeo
                     var so_error: i32 = 0;
                     var opt_len: std.posix.socklen_t = @sizeOf(i32);
                     _ = std.c.getsockopt(self.fd, std.posix.SOL.SOCKET, std.posix.SO.ERROR, @ptrCast(&so_error), &opt_len);
-                    return finishNonBlockingConnect(self, so_error == 0);
+                    if (so_error == 0) return finishNonBlockingConnect(self, true);
+                    closeFailedConnect(self);
+                    return os.connectErrorFromErrno(@fromBackingInt(@intCast(so_error)));
                 }
             }
         }
