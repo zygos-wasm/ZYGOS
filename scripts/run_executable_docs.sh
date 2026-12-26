@@ -222,15 +222,15 @@ while IFS=$'\x1f' read -r rel line lang cls bnote outfile; do
             || fail "$key exited non-zero"
         case "$key" in
             "README.md:47") ;;
-            "README.md:288") case "$out" in *"fib(10) = 55"*) ;; *) fail "$key printed unexpected output: $out" ;; esac ;;
-            "README.md:451") case "$out" in *"OTel Traces:"*) ;; *) fail "$key printed unexpected output" ;; esac ;;
+            "README.md:291") case "$out" in *"fib(10) = 55"*) ;; *) fail "$key printed unexpected output: $out" ;; esac ;;
+            "README.md:454") case "$out" in *"OTel Traces:"*) ;; *) fail "$key printed unexpected output" ;; esac ;;
             *) fail "$key: exec-zig block without a registered assertion" ;;
         esac
         note "executed $key"
         EXECUTED=$((EXECUTED + 1)) ;;
     exec-c)
         case "$key" in
-            "README.md:323")
+            "README.md:326")
                 cp "$block" "$HARNESS/doc_example.c"
                 (cd "$HARNESS" && timeout 300 zig cc -std=gnu17 -Wall \
                     -I"$REPO_ROOT/zig-out/include" doc_example.c \
@@ -239,7 +239,7 @@ while IFS=$'\x1f' read -r rel line lang cls bnote outfile; do
                 out=$(cd "$HARNESS" && LD_LIBRARY_PATH="$LIB" timeout 120 ./doc_example_c) \
                     || fail "$key exited non-zero"
                 case "$out" in *"Result: 25"*) ;; *) fail "$key printed unexpected output: $out" ;; esac ;;
-            "README.md:429")
+            "README.md:432")
                 cp "$block" "$HARNESS/doc_example.c"
                 (cd "$HARNESS" && timeout 300 zig cc -std=gnu17 -Wall \
                     -I"$REPO_ROOT/zig-out/include" doc_example.c \
@@ -272,7 +272,7 @@ while IFS=$'\x1f' read -r rel line lang cls bnote outfile; do
         CPROJ="$WORK/consumer$CONSUMER_N"
         mkdir -p "$CPROJ/src"
         case "$key" in
-            "README.md:257"|"PUBLISHING.md:76")
+            "README.md:258"|"PUBLISHING.md:76")
                 cp "$block" "$CPROJ/build.zig"
                 cp "$WORK/harness_main.zig" "$CPROJ/src/main.zig"
                 write_consumer_zon "$CPROJ/build.zig.zon" "../zygos"

@@ -161,6 +161,7 @@ graph TD
 - [x] **WASI WebGPU:** WebGPU host functions exposed through Preview 2 (adapter, device, queue, buffers, shader modules, compute pipelines, dispatch, and submission), backed by an in-tree engine with a WGSL parser and typed AST, SPIR-V 1.5 emission, and a compute execution path over shared linear memory.
 - [x] **Hardware Extensions & Fallbacks:** Hardware enclave support with `/dev/sgx_enclave` and `/dev/sev-guest` detection and clean fallback (`error.HardwareEnclaveUnavailable`); WASI-NN matrix multiplication (GEMM) with weight tensors; and optional Tier-3 LLVM backend managing dynamic DLL lifecycles (`loaded_instances`).
 - [x] **Cloud-Native Telemetry & OCI:** OpenTelemetry-compatible JSON traces, memory allocation metrics, Prometheus `/metrics` exporter, and OCI lifecycle commands (`create`, `start`, `state`, `delete`).
+- [x] **Zero-Knowledge Proving (STARK):** In-tree STARK prover and verifier over WebAssembly execution traces, exposed through the CLI commands `zk-vk`, `zk-prove`, and `zk-verify`.
 
 ---
 
@@ -279,6 +280,8 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(exe);
 }
 ```
+
+Other consumption surfaces live alongside the Zig module: language SDKs in `sdk/` (Go, Node.js, Python, and Rust), the `zygos-rs` and `zygos-sys` crates in `crates/` for Rust consumers, and runnable examples in `examples/` (`c_api_demo.c` and `hello_zygos.zig`).
 
 ---
 
@@ -525,6 +528,8 @@ ZYGOS features an embedded GDB Remote Serial Protocol server. To debug your WASM
    (gdb) info registers
    ```
 
+Alongside the GDB server, the public module exposes a Chrome DevTools Protocol (CDP) surface (`zygos.cdp`, in `src/cdp/`) with its own socket transport (WebSocket framing) and debugging bridge, available outside the minimal profile.
+
 ---
 
 ## Cloud-Native & OCI Integration (Phase 27)
@@ -572,6 +577,9 @@ During initialization, the OCI manager automatically maps container limits to ZY
 - **Memory Limits** (`linux.resources.memory.limit`): Translated into maximum heap constraints inside the `Store`, preventing OOM DoS attacks on the host.
 - **CPU Quota/Period Limits** (`linux.resources.cpu.quota` & `period`): Calculated into milliseconds allocation and enforced dynamically by the `EpochManager` during JIT execution.
 - **Sandbox Directory Isolation:** All volume mounts (`mounts`) are validated against directory traversal attacks (`../`) before being pre-opened.
+
+### 5. Interactive & Module-Preparation Commands
+The executable also provides an interactive REPL (`zygos repl`, optionally loading a module file first) and a module pre-initialization command (`zygos preinit <in.wasm> <out.wasm>`) that writes a new module with the initialized memory and globals snapshotted into it.
 
 ---
 
