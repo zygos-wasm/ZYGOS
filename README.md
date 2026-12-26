@@ -77,21 +77,63 @@ ZYGOS is built on a fully isolated, multi-tiered architecture that separates dec
 
 ```mermaid
 graph TD
-    A[WASM Bytecode] --> B[Decoder]
-    B -->|AST Module| C[Static Validator]
-    C -->|Verified AST| D[Linker & Bindings]
-    D -->|Instance Context| E[Execution Engine]
-    
-    subgraph Execution Engine
-        E --> F[Secure Interpreter Loop]
-        E -.-> G[Baseline / SSA JIT Compiler]
-        E -.-> H[AOT Native Compiler]
+    subgraph FE["Front end"]
+        BC["WebAssembly bytecode"]
+        DEC["Decoder"]
+        VAL["Validator"]
+        LNK["Linker"]
+        BC --> DEC
+        DEC -->|AST module| VAL
+        VAL -->|Verified module| LNK
     end
-    
-    F <-->|W^X memory isolation| I[Linear Memory]
-    F <-->|Virtual FS Directory| J[WASI Preview 1]
-    F <-->|DWARF symbols resolution| K[Stack Unwinder]
-    F <-->|GDB Remote Protocol| L[Interactive Debugger]
+
+    subgraph ENG["Execution engines"]
+        INT["Interpreter"]
+        subgraph JIT["JIT compiler (two-tier)"]
+            JX["x86_64 backend"]
+            JA["ARM64 backend"]
+            JR["RISC-V 64 backend"]
+            JL["LoongArch64 backend"]
+        end
+        AOT["AOT compiler (native)"]
+        LLVM["LLVM AOT backend (optional, -Dllvm)"]
+    end
+
+    subgraph RT["Runtime"]
+        MEM["Linear memory"]
+        GC["Garbage collection"]
+        THR["Threads & atomics"]
+        UNW["Unwinder"]
+        SNAP["Snapshots & migration"]
+    end
+
+    subgraph HOST["Host interfaces"]
+        P1["WASI Preview 1"]
+        P2["WASI Preview 2"]
+        P3["WASI Preview 3 + async machinery"]
+        CM["Component Model"]
+        WGPU["WASI WebGPU"]
+        OCI["OCI container lifecycle"]
+        ZK["zk proofs (STARK)"]
+    end
+
+    subgraph PLAT["Platform & embedding"]
+        PAL["Platform abstraction layer"]
+        SEC["Security & sandboxing"]
+        FFI["FFI & C API (zygos.h / wasm.h)"]
+        DBG["Debugging (GDB RSP / CDP)"]
+    end
+
+    LNK --> INT
+    LNK --> JIT
+    LNK --> AOT
+    LNK --> LLVM
+    INT --> RT
+    JIT --> RT
+    AOT --> RT
+    LLVM --> RT
+    RT --> HOST
+    HOST --> PLAT
 ```
 
 ---
