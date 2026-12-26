@@ -503,7 +503,11 @@ pub fn decodeCodeSection(dec: anytype, mod: *Module) WasmError!void {
             };
 
             if (start < end) {
-                if (std.Thread.spawn(.{}, struct {
+                // Worker stacks are capped at 1 MiB. A decode worker's measured
+                // worst-case stack usage is ~365 KiB in Debug builds, almost all
+                // of it the thread TLS image the binary carries; smaller explicit
+                // sizes are rejected by pthread creation outright.
+                if (std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, struct {
                     fn run(state: *ThreadState) void {
                         for (state.start_idx..state.end_idx) |idx| {
                             const job = state.jobs[idx];

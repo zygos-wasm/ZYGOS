@@ -2,7 +2,7 @@
 
 [![Zig Version](https://img.shields.io/badge/Zig-0.17.1-orange.svg)](https://ziglang.org)
 [![WASM Compliance](https://img.shields.io/badge/W3C_spec_suite-19367_assertions_passing-brightgreen.svg)](https://github.com/WebAssembly/spec)
-[![Tests](https://img.shields.io/badge/Tests-1853%2F1859%20passing-yellowgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-1931%2F1939%20passing-yellowgreen.svg)]()
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blueviolet.svg)]()
 [![Architectures](https://img.shields.io/badge/Architectures-x86__64%20%7C%20aarch64%20%7C%20riscv64%20%7C%20loongarch64-blueviolet.svg)]()
@@ -11,7 +11,7 @@
 
 > **Why ZYGOS?** Unlike monolithic runtimes, ZYGOS is written entirely in Zig — **the core interpreter and two-tier JIT engine are 100% LLVM-independent**, enabling deployment on bare-metal, microcontrollers, embedded systems, and WASM-in-WASM environments with zero external C/Rust dependencies (`1.945 MiB` / `2,039,808 B` `zygos.dll`, `5.478 MiB` / `5,744,128 B` standalone `zygos.exe` CLI on Windows x64 built with `zig build -Doptimize=ReleaseFast`). For server workloads requiring static compilation, an **optional Tier-3 LLVM AOT backend** can be enabled at build time (`-Dllvm=true`).
 
-> **Status: under active development.** ZYGOS is pre-1.0. We audit our own 859-item master plan as the work lands: the current audit verifies **559 items as fully implemented and connected**, 28 as built but not yet wired end-to-end, and the remainder as partial or pending; the count moves as items close. The W3C WebAssembly spec suite runs green (19,367 assertions executed, 19,367 passing, 0 failures, 0 module load/instantiate errors, module failure gate OK with an empty known-failure list, measured 2026-12-14) and the test suite passes 394/396 steps and 1853/1859 tests (`zig build test`); the one failure is a bench-environment artifact — a Unix-socket test on a mounted filesystem — not a code defect, and it passes on a native filesystem. Every performance number in this README was reproduced by running it on the stated machine; anything not yet measured is not claimed.
+> **Status: under active development.** ZYGOS is pre-1.0. We audit our own 859-item master plan as the work lands: the current audit (2026-12-23) verifies **567 items as fully implemented and connected**, 19 as built but not yet wired end-to-end, and the remainder as partial or pending; the count moves as items close. The W3C WebAssembly spec suite runs green (19,367 assertions executed, 19,367 passing, 0 failures, 0 module load/instantiate errors, module failure gate OK with an empty known-failure list, measured 2026-12-14) and the test suite passes 422/422 steps and 1931/1939 tests (`zig build test`, measured 2026-12-25) with no failures; the 8 tests not run are skips. Every performance number in this README was reproduced by running it on the stated machine; anything not yet measured is not claimed.
 
 **Platforms:** ZYGOS targets Windows, Linux and macOS, on x86_64, aarch64, riscv64 and loongarch64. Platform support is validated continuously in CI; any platform that fails there is treated as a defect and fixed as part of ongoing development.
 
@@ -104,7 +104,7 @@ graph TD
 - [x] **Formal Verification (Lean 4 & Z3 SMT):** Lean 4 theorem generation and kernel verification harness (`tests/formal_lean4_test.zig`) and SMT-LIB2 BitVector equivalence checks (`tests/formal_verification_z3_test.zig`).
 - [x] **High-Performance Two-Tier JIT Compiler:** Liftoff-style Baseline JIT and SSA IR Optimizing JIT producing native x86_64, ARM64, and RISC-V 64 (`RV64IMAFDC` + optional `Zbb`, `RVC`, and inline `RVV 1.0`) machine instructions. Features dedicated RISC-V 64 `f0..f31` FP register allocation, stack spill slots, strict W^X memory protection, multi-core I-Cache invalidation (`FlushInstructionCache`/`__clear_cache`/`SYS_riscv_flush_icache` + `fence.i`), branchless Spectre v1 masking, OSR/deoptimization state recovery, J-type/`bl`/`rel32` call patching, and live execution verification on `qemu-riscv64-static` (`baseline` & `baseline+zbb+v+c`) + bare-metal QEMU boot.
 - [x] **Epoch Interrupts & Safepoint Manager:** Background-thread-driven `EpochManager` preempting execution based on configured deadlines, with lock-free thread coordination.
-- [x] **Hardware & OS Sandboxing:** Restricted stack parsing threads (64KB quota), hardware page guard isolation (`PROT_NONE` / `PAGE_NOACCESS`), memory-map quota enforcement, and zero-allocation parser sandboxing.
+- [x] **Hardware & OS Sandboxing:** Restricted stack parsing threads (1MB quota), hardware page guard isolation (`PROT_NONE` / `PAGE_NOACCESS`), memory-map quota enforcement, and zero-allocation parser sandboxing.
 - [x] **Vector Processing (SIMD v128):** Fully vectorized instruction set utilizing Zig's native compiler optimized `@Vector` targets.
 - [x] **Wasm GC & Component Model Foundation:** Mark-and-Sweep Garbage Collector (`structref`, `arrayref`, `i31ref`), Thread-Local Allocation Buffers (TLAB), WIT parser, and Canonical ABI integration.
 - [x] **DWARF Metadata Symbolication:** Custom-built `.debug_line`, `.debug_info`, `.debug_abbrev` and `.debug_str` parser for native, zero-dependency symbol resolution and rich backtraces on VM traps.
@@ -185,7 +185,7 @@ ZYGOS is hardened against common exploit vectors:
 3. **WASI Sanitization:** The WASI filesystem virtualizes folder structures. All guest path paths are parsed substractively to eliminate directory traversal bypasses (`../` attacks).
 4. **Execution Quotas:** Instruction fuel limits and clock Epoch checks prevent CPU starvation (DoS) from malicious loops.
 5. **Continuous Fuzzing & Sanitizers:** The project fuzz targets run in public CI on every push and on a daily schedule (workflow `Continuous Fuzzing & Sanitizers`, `.github/workflows/fuzzing.yml`), and the fuzz campaign and C FFI tests are built and exercised under AddressSanitizer and UndefinedBehaviorSanitizer in CI (`-Duse-asan=true -Duse-ubsan=true`). An AddressSanitizer crash on the seed corpus was traced to its root cause \— the Zig standard library installs a per-thread alternate signal stack that collides with the sanitizer's own \— and fixed in the fuzz target root (`src/fuzz_target.zig`); the `address` and `undefined` configurations both run the seed corpus clean (300/300 runs).
-6. **Fuzz Coverage Measurement:** Edge coverage of the fuzz target is measured by a reproducible local route (`bash fuzz/coverage/run_coverage.sh`). The 2026-12-14 measurement over the seed corpus instruments 58,055 edges and covers 3,013 of them (5.19%).
+6. **Fuzz Coverage Measurement:** Edge coverage of the fuzz target is measured by a reproducible local route (`bash fuzz/coverage/run_coverage.sh`). The 2026-12-23 measurement over the seed corpus instruments 60,632 edges and covers 3,080 of them (5.08%).
 
 ---
 

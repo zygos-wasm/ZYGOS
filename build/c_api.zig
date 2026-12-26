@@ -27,6 +27,11 @@ pub fn registerCApi(
     const wasm_header_install = b.addInstallFile(b.path("src/wasm.h"), "include/wasm.h");
     b.getInstallStep().dependOn(&wasm_header_install.step);
 
+    // The own-API header ships under the same rule: a C consumer of
+    // an installed prefix finds include/zygos.h next to the library.
+    const zygos_header_install = b.addInstallFile(b.path("src/zygos.h"), "include/zygos.h");
+    b.getInstallStep().dependOn(&zygos_header_install.step);
+
     // C FFI test executable (non-WASM only)
     const ffi_test_exe = b.addExecutable(.{
         .name = "ffi_test",
@@ -107,6 +112,14 @@ pub fn registerCApi(
     else
         b.addSystemCommand(&.{ "bash", "tools/c_consumer_test.sh" });
     c_consumer_step.dependOn(&run_c_consumer.step);
+
+    // Shipped-header C consumer proof (own C API)
+    const zygos_consumer_step = b.step("zygos-consumer-test", "Build and run a C consumer against the installed zygos.h");
+    const run_zygos_consumer = if (target.result.os.tag == .windows)
+        b.addSystemCommand(&.{ "wsl", "bash", "tools/zygos_consumer_test.sh" })
+    else
+        b.addSystemCommand(&.{ "bash", "tools/zygos_consumer_test.sh" });
+    zygos_consumer_step.dependOn(&run_zygos_consumer.step);
 
     build_java.registerJavaBridge(b, target, optimize, shared_lib, shared_install, test_step);
 }
