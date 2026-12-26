@@ -701,7 +701,7 @@ pub noinline fn initTraps() void {
         var act: std.posix.Sigaction = .{
             .handler = .{ .sigaction = &posixSignalHandler },
             .mask = std.mem.zeroes(std.posix.sigset_t),
-            .flags = std.posix.SA.SIGINFO | std.posix.SA.NODEFER,
+            .flags = std.posix.SA.SIGINFO | std.posix.SA.NODEFER | std.posix.SA.ONSTACK,
         };
         const wrapSigaction = struct {
             fn call(sig: std.posix.SIG, sig_act: *const std.posix.Sigaction, old_act: *std.posix.Sigaction) void {
@@ -722,7 +722,7 @@ pub noinline fn initTraps() void {
         var act_usr1: std.posix.Sigaction = .{
             .handler = .{ .sigaction = &sigusr1Handler },
             .mask = std.mem.zeroes(std.posix.sigset_t),
-            .flags = std.posix.SA.SIGINFO | std.posix.SA.NODEFER,
+            .flags = std.posix.SA.SIGINFO | std.posix.SA.NODEFER | std.posix.SA.ONSTACK,
         };
         wrapSigaction(std.posix.SIG.USR1, &act_usr1, &old_usr1_act);
     }
