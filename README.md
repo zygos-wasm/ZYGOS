@@ -13,7 +13,7 @@
 
 > **Status: under active development.** ZYGOS is pre-1.0. We audit our own 859-item master plan as the work lands: the current audit (2026-12-23) verifies **567 items as fully implemented and connected**, 19 as built but not yet wired end-to-end, and the remainder as partial or pending; the count moves as items close. The W3C WebAssembly spec suite runs green (19,367 assertions executed, 19,367 passing, 0 failures, 0 module load/instantiate errors, module failure gate OK with an empty known-failure list, measured 2026-12-14) and the test suite passes 422/422 steps and 1931/1939 tests (`zig build test`, measured 2026-12-25) with no failures; the 8 tests not run are skips. Every performance number in this README was reproduced by running it on the stated machine; anything not yet measured is not claimed.
 
-**Platforms:** ZYGOS targets Windows, Linux and macOS, on x86_64, aarch64, riscv64 and loongarch64. Platform support is validated continuously in CI; any platform that fails there is treated as a defect and fixed as part of ongoing development.
+**Platforms:** ZYGOS targets Windows, Linux and macOS, on x86_64, aarch64, riscv64 and loongarch64. Platform support is validated continuously in CI on native x86_64 (Linux and Windows) and arm64 (macOS) runners; riscv64 and loongarch64 have no native CI runner, and their code generators are covered by tests inside the same suite. Any platform that fails validation is treated as a defect and fixed as part of ongoing development.
 
 
 ---
@@ -28,7 +28,7 @@
 
 ```bash
 git clone https://github.com/zygos-wasm/ZYGOS.git
-cd zygos
+cd ZYGOS
 zig build --summary all          # Build the runtime
 zig build test --summary all     # Run the complete test suite
 ```
@@ -77,21 +77,63 @@ ZYGOS is built on a fully isolated, multi-tiered architecture that separates dec
 
 ```mermaid
 graph TD
-    A[WASM Bytecode] --> B[Decoder]
-    B -->|AST Module| C[Static Validator]
-    C -->|Verified AST| D[Linker & Bindings]
-    D -->|Instance Context| E[Execution Engine]
-    
-    subgraph Execution Engine
-        E --> F[Secure Interpreter Loop]
-        E -.-> G[Baseline / SSA JIT Compiler]
-        E -.-> H[AOT Native Compiler]
+    subgraph FE["Front end"]
+        BC["WebAssembly bytecode"]
+        DEC["Decoder"]
+        VAL["Validator"]
+        LNK["Linker"]
+        BC --> DEC
+        DEC -->|AST module| VAL
+        VAL -->|Verified module| LNK
     end
-    
-    F <-->|W^X memory isolation| I[Linear Memory]
-    F <-->|Virtual FS Directory| J[WASI Preview 1]
-    F <-->|DWARF symbols resolution| K[Stack Unwinder]
-    F <-->|GDB Remote Protocol| L[Interactive Debugger]
+
+    subgraph ENG["Execution engines"]
+        INT["Interpreter"]
+        subgraph JIT["JIT compiler (two-tier)"]
+            JX["x86_64 backend"]
+            JA["ARM64 backend"]
+            JR["RISC-V 64 backend"]
+            JL["LoongArch64 backend"]
+        end
+        AOT["AOT compiler (native)"]
+        LLVM["LLVM AOT backend (optional, -Dllvm)"]
+    end
+
+    subgraph RT["Runtime"]
+        MEM["Linear memory"]
+        GC["Garbage collection"]
+        THR["Threads & atomics"]
+        UNW["Unwinder"]
+        SNAP["Snapshots & migration"]
+    end
+
+    subgraph HOST["Host interfaces"]
+        P1["WASI Preview 1"]
+        P2["WASI Preview 2"]
+        P3["WASI Preview 3 + async machinery"]
+        CM["Component Model"]
+        WGPU["WASI WebGPU"]
+        OCI["OCI container lifecycle"]
+        ZK["zk proofs (STARK)"]
+    end
+
+    subgraph PLAT["Platform & embedding"]
+        PAL["Platform abstraction layer"]
+        SEC["Security & sandboxing"]
+        FFI["FFI & C API (zygos.h / wasm.h)"]
+        DBG["Debugging (GDB RSP / CDP)"]
+    end
+
+    LNK --> INT
+    LNK --> JIT
+    LNK --> AOT
+    LNK --> LLVM
+    INT --> RT
+    JIT --> RT
+    AOT --> RT
+    LLVM --> RT
+    RT --> HOST
+    HOST --> PLAT
 ```
 
 ---
@@ -102,19 +144,24 @@ graph TD
 - [x] **WasmFX / Native Stack Switching:** Support for delimited continuations (`cont.new`, `cont.bind`, `suspend`, `resume`) backed by native assembly fiber context switching preserving callee-saved registers on x86_64 (`RBX`, `RBP`, `R12-R15`) and ARM64 (`X19-X28`, `FP`, `LR`).
 - [x] **Wasm Threads & Shared Memory Concurrency:** Concurrent execution with shared linear memory, atomic operators (`0xFE` prefix), 64-bit CAS (`@cmpxchgStrong`), and wait/notify backed by OS primitives (`WaitOnAddress` on Windows, `sys_futex` on Linux).
 - [x] **Formal Verification (Lean 4 & Z3 SMT):** Lean 4 theorem generation and kernel verification harness (`tests/formal_lean4_test.zig`) and SMT-LIB2 BitVector equivalence checks (`tests/formal_verification_z3_test.zig`).
-- [x] **High-Performance Two-Tier JIT Compiler:** Liftoff-style Baseline JIT and SSA IR Optimizing JIT producing native x86_64, ARM64, and RISC-V 64 (`RV64IMAFDC` + optional `Zbb`, `RVC`, and inline `RVV 1.0`) machine instructions. Features dedicated RISC-V 64 `f0..f31` FP register allocation, stack spill slots, strict W^X memory protection, multi-core I-Cache invalidation (`FlushInstructionCache`/`__clear_cache`/`SYS_riscv_flush_icache` + `fence.i`), branchless Spectre v1 masking, OSR/deoptimization state recovery, J-type/`bl`/`rel32` call patching, and live execution verification on `qemu-riscv64-static` (`baseline` & `baseline+zbb+v+c`) + bare-metal QEMU boot.
+- [x] **High-Performance Two-Tier JIT Compiler:** Liftoff-style Baseline JIT and SSA IR Optimizing JIT producing native x86_64, ARM64, RISC-V 64 (`RV64IMAFDC` + optional `Zbb`, `RVC`, and inline `RVV 1.0`), and LoongArch64 machine instructions. Features dedicated RISC-V 64 `f0..f31` FP register allocation, stack spill slots, strict W^X memory protection, multi-core I-Cache invalidation (`FlushInstructionCache`/`__clear_cache`/`SYS_riscv_flush_icache` + `fence.i`), branchless Spectre v1 masking, OSR/deoptimization state recovery, J-type/`bl`/`rel32` call patching, and live execution verification on `qemu-riscv64-static` (`baseline` & `baseline+zbb+v+c`) + bare-metal QEMU boot. The LoongArch64 backend is execution-verified under QEMU user-mode emulation; it has no native CI runner or silicon validation yet.
+- [x] **Native AOT Compilation:** In-tree ahead-of-time compiler with per-architecture native emitters, relocatable binary images, a compilation cache, and standalone packaging, exposed through the public `AotCompiler` / `compileModule` API — distinct from the optional Tier-3 LLVM backend.
 - [x] **Epoch Interrupts & Safepoint Manager:** Background-thread-driven `EpochManager` preempting execution based on configured deadlines, with lock-free thread coordination.
 - [x] **Hardware & OS Sandboxing:** Restricted stack parsing threads (1MB quota), hardware page guard isolation (`PROT_NONE` / `PAGE_NOACCESS`), memory-map quota enforcement, and zero-allocation parser sandboxing.
 - [x] **Vector Processing (SIMD v128):** Fully vectorized instruction set utilizing Zig's native compiler optimized `@Vector` targets.
-- [x] **Wasm GC & Component Model Foundation:** Mark-and-Sweep Garbage Collector (`structref`, `arrayref`, `i31ref`), Thread-Local Allocation Buffers (TLAB), WIT parser, and Canonical ABI integration.
+- [x] **Wasm GC & Component Model:** Mark-and-Sweep Garbage Collector (`structref`, `arrayref`, `i31ref`) with Thread-Local Allocation Buffers (TLAB); Component Model runtime with WIT parsing and binding generation, canonical ABI with JIT lowering, component instances and resource tables, and CLI hosting of components (`zygos run <component.wasm> --invoke <name> <args...>`) over the v1 hosting subset (one core module, flat scalar signatures).
 - [x] **DWARF Metadata Symbolication:** Custom-built `.debug_line`, `.debug_info`, `.debug_abbrev` and `.debug_str` parser for native, zero-dependency symbol resolution and rich backtraces on VM traps.
 - [x] **GDB RSP Server Integration:** Embedded TCP/IP GDB Remote Serial Protocol server supporting software breakpoints, hardware watchpoints, register inspection (`PC`, `SP`, `FP`), and single-stepping.
 - [x] **Polyglot FFI & Zero-Copy Bindings:** ABI-stable C interface (`zygos.h`), W3C standard `wasm-c-api`, and multi-language wrapper bindings in `bindings/`.
 - [x] **Self-Hosting (WASM-in-WASM) & PAL:** Compiles to `wasm32-wasi` and `wasm32-freestanding`, with a modular Platform Abstraction Layer (PAL).
 - [x] **Snapshotting, Warm Starts & Memory CoW:** VM Store state snapshotting with Copy-on-Write (CoW) memory isolation via OS page mappings (`VirtualAlloc`/`PAGE_WRITECOPY` and `mmap(MAP_PRIVATE)`), Standby `InstancePool`, and Ed25519-signed state migration.
 - [x] **WASI Preview 1 (Partial):** 18 syscalls registered under `wasi_snapshot_preview1` in `src/wasi.zig` (`fd_write`, `fd_read`, `fd_seek`, `fd_tell`, `proc_exit`, `environ_sizes_get`, `environ_get`, `args_sizes_get`, `args_get`, `fd_prestat_get`, `fd_prestat_dir_name`, `path_open`, `fd_close`, `fd_fdstat_get`, `random_get`, `clock_time_get`, `sock_send`, `sock_recv`) with directory traversal sanitization.
-- [x] **Hardware Extensions & Fallbacks:** Hardware enclave support with `/dev/sgx_enclave` and `/dev/sev-guest` detection and clean fallback (`error.HardwareEnclaveUnavailable`); WASI-NN matrix multiplication (GEMM) with weight tensors; WebGPU SPIR-V 1.5 bytecode validation; and optional Tier-3 LLVM backend managing dynamic DLL lifecycles (`loaded_instances`).
+- [x] **WASI Preview 2 (In Development):** Preview 2 host layer with typed resource tables, sockets, polling, terminal handling, and live socket migration, covered by dedicated production tests; HTTP handling is still in development.
+- [x] **WASI Preview 3 & Async Host Machinery:** Preview 3 plumbing (streams, resources, capabilities) plus an async host layer — reactor, sockets, polling backends, TLS, and DNS — exposed in the public module and covered by async WASI tests; full Preview 3 host coverage remains a roadmap item.
+- [x] **WASI WebGPU:** WebGPU host functions exposed through Preview 2 (adapter, device, queue, buffers, shader modules, compute pipelines, dispatch, and submission), backed by an in-tree engine with a WGSL parser and typed AST, SPIR-V 1.5 emission, and a compute execution path over shared linear memory.
+- [x] **Hardware Extensions & Fallbacks:** Hardware enclave support with `/dev/sgx_enclave` and `/dev/sev-guest` detection and clean fallback (`error.HardwareEnclaveUnavailable`); WASI-NN matrix multiplication (GEMM) with weight tensors; and optional Tier-3 LLVM backend managing dynamic DLL lifecycles (`loaded_instances`).
 - [x] **Cloud-Native Telemetry & OCI:** OpenTelemetry-compatible JSON traces, memory allocation metrics, Prometheus `/metrics` exporter, and OCI lifecycle commands (`create`, `start`, `state`, `delete`).
+- [x] **Zero-Knowledge Proving (STARK):** In-tree STARK prover and verifier over WebAssembly execution traces, exposed through the CLI commands `zk-vk`, `zk-prove`, and `zk-verify`.
 
 ---
 
@@ -170,7 +217,7 @@ A rigorous engineering evaluation recognizes that runtimes are tailored to disti
 | DWARF Symbolication | Yes | Yes | Partial | No |
 | W3C wasm-c-api | Yes | Yes | Yes | Partial |
 | Snapshotting (Memory CoW) | Yes (VirtualAlloc/mmap) | Partial | No | No |
-| OCI / Containerd | Via runwasi | Via runwasi | Via runwasi | No |
+| OCI / Containerd | Native OCI lifecycle CLI | Via runwasi | Via runwasi | No |
 | Embedded (no-OS / bare-metal) | Yes (PAL abstraction) | No | No | Yes |
 | Static library size | `9.844 MiB` (`10,322,348 B` `zygos_static.lib`, Windows `ReleaseFast`) | — | — | — |
 | C FFI (zero-copy) | Yes | Yes | Yes | Yes |
@@ -233,6 +280,8 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(exe);
 }
 ```
+
+Other consumption surfaces live alongside the Zig module: language SDKs in `sdk/` (Go, Node.js, Python, and Rust), the `zygos-rs` and `zygos-sys` crates in `crates/` for Rust consumers, and runnable examples in `examples/` (`c_api_demo.c` and `hello_zygos.zig`).
 
 ---
 
@@ -479,6 +528,8 @@ ZYGOS features an embedded GDB Remote Serial Protocol server. To debug your WASM
    (gdb) info registers
    ```
 
+Alongside the GDB server, the public module exposes a Chrome DevTools Protocol (CDP) surface (`zygos.cdp`, in `src/cdp/`) with its own socket transport (WebSocket framing) and debugging bridge, available outside the minimal profile.
+
 ---
 
 ## Cloud-Native & OCI Integration (Phase 27)
@@ -526,6 +577,9 @@ During initialization, the OCI manager automatically maps container limits to ZY
 - **Memory Limits** (`linux.resources.memory.limit`): Translated into maximum heap constraints inside the `Store`, preventing OOM DoS attacks on the host.
 - **CPU Quota/Period Limits** (`linux.resources.cpu.quota` & `period`): Calculated into milliseconds allocation and enforced dynamically by the `EpochManager` during JIT execution.
 - **Sandbox Directory Isolation:** All volume mounts (`mounts`) are validated against directory traversal attacks (`../`) before being pre-opened.
+
+### 5. Interactive & Module-Preparation Commands
+The executable also provides an interactive REPL (`zygos repl`, optionally loading a module file first) and a module pre-initialization command (`zygos preinit <in.wasm> <out.wasm>`) that writes a new module with the initialized memory and globals snapshotted into it.
 
 ---
 
