@@ -13,7 +13,7 @@
 
 > **Status: under active development.** ZYGOS is pre-1.0. We audit our own 859-item master plan as the work lands: the current audit (2026-12-23) verifies **567 items as fully implemented and connected**, 19 as built but not yet wired end-to-end, and the remainder as partial or pending; the count moves as items close. The W3C WebAssembly spec suite runs green (19,367 assertions executed, 19,367 passing, 0 failures, 0 module load/instantiate errors, module failure gate OK with an empty known-failure list, measured 2026-12-14) and the test suite passes 422/422 steps and 1931/1939 tests (`zig build test`, measured 2026-12-25) with no failures; the 8 tests not run are skips. Every performance number in this README was reproduced by running it on the stated machine; anything not yet measured is not claimed.
 
-**Platforms:** ZYGOS targets Windows, Linux and macOS, on x86_64, aarch64, riscv64 and loongarch64. Platform support is validated continuously in CI; any platform that fails there is treated as a defect and fixed as part of ongoing development.
+**Platforms:** ZYGOS targets Windows, Linux and macOS, on x86_64, aarch64, riscv64 and loongarch64. Platform support is validated continuously in CI on native x86_64 (Linux and Windows) and arm64 (macOS) runners; riscv64 and loongarch64 have no native CI runner, and their code generators are covered by tests inside the same suite. Any platform that fails validation is treated as a defect and fixed as part of ongoing development.
 
 
 ---
@@ -28,7 +28,7 @@
 
 ```bash
 git clone https://github.com/zygos-wasm/ZYGOS.git
-cd zygos
+cd ZYGOS
 zig build --summary all          # Build the runtime
 zig build test --summary all     # Run the complete test suite
 ```
@@ -217,7 +217,7 @@ A rigorous engineering evaluation recognizes that runtimes are tailored to disti
 | DWARF Symbolication | Yes | Yes | Partial | No |
 | W3C wasm-c-api | Yes | Yes | Yes | Partial |
 | Snapshotting (Memory CoW) | Yes (VirtualAlloc/mmap) | Partial | No | No |
-| OCI / Containerd | Via runwasi | Via runwasi | Via runwasi | No |
+| OCI / Containerd | Native OCI lifecycle CLI | Via runwasi | Via runwasi | No |
 | Embedded (no-OS / bare-metal) | Yes (PAL abstraction) | No | No | Yes |
 | Static library size | `9.844 MiB` (`10,322,348 B` `zygos_static.lib`, Windows `ReleaseFast`) | — | — | — |
 | C FFI (zero-copy) | Yes | Yes | Yes | Yes |
