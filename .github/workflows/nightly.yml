@@ -1,0 +1,91 @@
+name: Nightly Instruments
+
+on:
+  schedule:
+    # 04:00 UTC = 01:00 America/Sao_Paulo. After the 02:00 UTC fuzzing run,
+    # before the morning reading.
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-instruments
+  cancel-in-progress: false
+
+jobs:
+  cheap-package:
+    name: Consumer Steps, Header Censuses & Line Ceiling
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
+      - name: Line Ceiling Guard (800 total lines, splitlines)
+        run: python3 scripts/check_line_ceiling.py
+
+      - name: Consumer Package Step
+        run: zig build consumer-package-test --summary all
+
+      - name: C Consumer Step (installed wasm.h)
+        run: zig build c-consumer-test --summary all
+
+      - name: C Consumer Step (installed zygos.h)
+        run: zig build zygos-consumer-test --summary all
+
+      - name: Shipped Header Census (wasm.h)
+        run: tools/wasm_header_census.sh
+
+      - name: Shipped Header Census (zygos.h)
+        run: tools/zygos_header_census.sh
+
+  report:
+    name: Nightly Consolidated Report
+    needs: [cheap-package]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Write Step Summary
+        run: |
+          {
+            echo "## Nightly instruments — ${{ github.sha }}"
+            echo "- cheap-package: ${{ needs.cheap-package.result }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The morning channel of record: exactly one open issue, opened only
+      # when a ratchet fired and updated on later red nights. Green nights
+      # produce the step summary only — no noise.
+      - name: Open or Update Issue on Ratchet Failure
+        if: contains(needs.*.result, 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh label create nightly --force \
+            --color B60205 \
+            --description "Nightly instrument ratchet findings" || true
+          body="A nightly ratchet fired on ${{ github.sha }}. Job results are in the run step summary; per-instrument named findings are in the uploaded artifacts. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          existing="$(gh issue list --repo "${{ github.repository }}" \
+            --label nightly --state open --json number \
+            --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "${{ github.repository }}" \
+              --body "$body"
+          else
+            gh issue create --repo "${{ github.repository }}" \
+              --title "Nightly instruments: ratchet fired ($(date -u +%F))" \
+              --label nightly \
+              --body "$body"
+          fi
