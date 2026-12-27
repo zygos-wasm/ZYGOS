@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const zygos = @import("zygos");
 const vm = zygos.vm;
 const types = zygos.types;
@@ -62,6 +63,36 @@ fn expectOpen(store: *vm.Store, allocator: std.mem.Allocator, mem: []u8, label: 
     const rc = try pathOpen(store, allocator, mem, path, dirflags, oflags);
     std.debug.print("preopen battery: {s} rc={d} (expected {d})\n", .{ label, rc, expected });
     try std.testing.expectEqual(expected, rc);
+}
+
+// Opens without following the final component and, when the open succeeds,
+// reads from the resulting fd. Returns the open result code and the number
+// of bytes read.
+fn openAndRead(store: *vm.Store, allocator: std.mem.Allocator, mem: []u8, path: []const u8) !struct { rc: i32, nread: u32 } {
+    @memcpy(mem[100 .. 100 + path.len], path);
+    var results = [_]Value{.{ .i32 = 0 }};
+    try zygos.wasi.wasi_path_open(null, allocator, store, &.{
+        .{ .i32 = 3 },
+        .{ .i32 = 0 },
+        .{ .i32 = 100 },
+        .{ .i32 = @intCast(path.len) },
+        .{ .i32 = 0 },
+        .{ .i64 = RIGHTS_RW },
+        .{ .i64 = 0 },
+        .{ .i32 = 0 },
+        .{ .i32 = 200 },
+    }, &results);
+    const rc = results[0].i32;
+    if (rc != 0) return .{ .rc = rc, .nread = 0 };
+    const fd = std.mem.readInt(u32, mem[200..204], .little);
+    std.mem.writeInt(u32, mem[300..304], 400, .little);
+    std.mem.writeInt(u32, mem[304..308], 64, .little);
+    var read_results = [_]Value{.{ .i32 = 0 }};
+    try zygos.wasi.wasi_fd_read(null, allocator, store, &.{ .{ .i32 = @intCast(fd) }, .{ .i32 = 300 }, .{ .i32 = 1 }, .{ .i32 = 320 } }, &read_results);
+    const nread = if (read_results[0].i32 == 0) std.mem.readInt(u32, mem[320..324], .little) else 0;
+    var close_results = [_]Value{.{ .i32 = 0 }};
+    try zygos.wasi.wasi_fd_close(null, allocator, store, &.{.{ .i32 = @intCast(fd) }}, &close_results);
+    return .{ .rc = rc, .nread = nread };
 }
 
 test "WASI preopen - guest stays inside the preopen across symlink layouts" {
@@ -148,9 +179,18 @@ test "WASI preopen - guest stays inside the preopen across symlink layouts" {
     try expectOpen(&store, allocator, mem, "create esc_abs/planted.txt", "esc_abs/planted.txt", 0, OFLAG_CREAT, perm);
     try std.testing.expectError(error.FileNotFound, outside_dir.statFile(io, "planted.txt", .{}));
 
-    // Reading a final symlink without following it is refused, and creating
-    // exclusively on top of an escaping one is denied as an escape.
-    try expectOpen(&store, allocator, mem, "read esc_file", "esc_file", 0, 0, loop_err);
+    // Reading a final symlink without following it must not hand the guest
+    // the target's contents. Linux refuses the open with the loop error;
+    // Windows opens the link itself, which reads back empty. Either way the
+    // target bytes stay unreachable without the follow flag.
+    if (builtin.os.tag == .windows) {
+        const res = try openAndRead(&store, allocator, mem, "esc_file");
+        std.debug.print("preopen battery: read esc_file rc={d} nread={d} (expected rc 0, nread 0 on Windows)\n", .{ res.rc, res.nread });
+        try std.testing.expectEqual(success, res.rc);
+        try std.testing.expectEqual(@as(u32, 0), res.nread);
+    } else {
+        try expectOpen(&store, allocator, mem, "read esc_file", "esc_file", 0, 0, loop_err);
+    }
     try expectOpen(&store, allocator, mem, "create|excl esc_file", "esc_file", 0, OFLAG_CREAT | OFLAG_EXCL, perm);
 
     // Creating on a final symlink that points outside, with the follow flag
