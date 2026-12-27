@@ -460,6 +460,145 @@ const AltStackFailAllocator = struct {
     }
 };
 
+// the alternate signal stack the runner installs must
+// still be installed while the guest runs. The probe is a host function
+// the guest calls from inside a spawned thread; it queries the calling
+// thread's alternate stack with sigaltstack and records what it finds.
+// On the base the uninstall defer was scoped to the install block, so
+// it executed before the interpreter started and the probe observed a
+// disabled stack; with the defer armed on the function, the probe
+// observes the live 32 KiB block.
+
+var alt_probe_calls: usize = 0;
+var alt_probe_sp: usize = 0;
+var alt_probe_size: usize = 0;
+var alt_probe_flags: i64 = 0;
+
+fn probeAltStackHostFn(userdata: ?*anyopaque, host_alloc: std.mem.Allocator, store: *zygos.Store, args: []const zygos.types.Value, results: []zygos.types.Value) zygos.errors.WasmError!void {
+    _ = userdata;
+    _ = host_alloc;
+    _ = store;
+    _ = args;
+    _ = results;
+    alt_probe_calls += 1;
+    if (comptime @import("builtin").os.tag == .windows) return;
+    const posix = std.posix;
+    var old: posix.stack_t = undefined;
+    _ = posix.sigaltstack(null, &old) catch return;
+    if (comptime @hasField(posix.stack_t, "ss_sp")) {
+        alt_probe_sp = if (old.ss_sp) |p| @intFromPtr(p) else 0;
+        alt_probe_size = old.ss_size;
+        alt_probe_flags = @intCast(old.ss_flags);
+    } else {
+        const sp_ptr: ?*anyopaque = old.sp;
+        alt_probe_sp = if (sp_ptr) |p| @intFromPtr(p) else 0;
+        alt_probe_size = @intCast(old.size);
+        alt_probe_flags = @intCast(old.flags);
+    }
+}
+
+/// Worker body: call the imported probe (function 0), then return.
+/// The worker itself is defined function 1, of type (i32) -> (), with
+/// the same guest TLS declaration shape as the recycling fixture.
+const alt_probe_worker = [_]u8{ 0x10, 0x00, 0x0B };
+
+const AltProbeFixture = struct {
+    types_list: [2]zygos.types.CompositeType,
+    params: [1]zygos.types.ValType,
+    no_params: [0]zygos.types.ValType,
+    results: [0]zygos.types.ValType,
+    memories: [1]zygos.module.MemoryType,
+    imports: [1]zygos.module.Import,
+    globals: [3]zygos.module.Global,
+    exports: [3]zygos.module.Export,
+    functions: [1]u32,
+    codes: [1]zygos.module.FuncBody,
+    locals: [1]zygos.module.Locals,
+    size_buf: [8]u8,
+    align_buf: [8]u8,
+    base_buf: [8]u8,
+    mod: zygos.Module,
+
+    fn build(self: *AltProbeFixture, allocator: std.mem.Allocator) void {
+        self.params = .{.i32};
+        self.no_params = .{};
+        self.results = .{};
+        self.types_list = .{
+            .{ .def = .{ .func = .{ .params = &self.params, .results = &self.results } }, .super_types = &.{}, .is_final = true, .rec_group_id = 0 },
+            .{ .def = .{ .func = .{ .params = &self.no_params, .results = &self.results } }, .super_types = &.{}, .is_final = true, .rec_group_id = 0 },
+        };
+        const mt = zygos.module.MemoryType{ .limits = .{ .min = 1, .max = 4, .shared = true } };
+        self.memories = .{mt};
+        self.imports = .{.{ .module = "env", .name = "probe_altstack", .desc = .{ .func = 1 } }};
+        self.globals = .{
+            .{ .type = .{ .val_type = .i32, .mutable = false }, .init_expr = constExpr(&self.size_buf, 64) },
+            .{ .type = .{ .val_type = .i32, .mutable = false }, .init_expr = constExpr(&self.align_buf, 16) },
+            .{ .type = .{ .val_type = .i32, .mutable = false }, .init_expr = constExpr(&self.base_buf, 1024) },
+        };
+        self.exports = .{
+            .{ .name = "__tls_size", .desc = .{ .global = 0 } },
+            .{ .name = "__tls_align", .desc = .{ .global = 1 } },
+            .{ .name = "__tls_base", .desc = .{ .global = 2 } },
+        };
+        self.locals = .{.{ .count = 1, .type = .i32 }};
+        self.functions = .{0};
+        self.codes = .{.{ .code = &alt_probe_worker, .locals = &self.locals }};
+        self.mod = .{
+            .allocator = allocator,
+            .types = &self.types_list,
+            .imports = &self.imports,
+            .functions = &self.functions,
+            .tables = &.{},
+            .memories = &self.memories,
+            .globals = &self.globals,
+            .exports = &self.exports,
+            .start = null,
+            .elements = &.{},
+            .codes = &self.codes,
+            .datas = &.{},
+        };
+    }
+};
+
+test "guest TLS runner: the alternate signal stack is installed while the guest runs" {
+    // The alternate signal stack exists only on the POSIX runner.
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    alt_probe_calls = 0;
+    alt_probe_sp = 0;
+    alt_probe_size = 0;
+    alt_probe_flags = 0;
+
+    var fx: AltProbeFixture = undefined;
+    fx.build(allocator);
+    var store = try definedStore(allocator);
+    defer deinitStore(&store);
+    var linker = vm.Linker.init(allocator);
+    defer linker.deinit();
+    const probe_addr = try vm.createHostFunction(allocator, &store, .{ .params = &.{}, .results = &.{} }, probeAltStackHostFn, null);
+    try linker.define("env", "probe_altstack", .{ .func = probe_addr });
+    const instance = try zygos.instantiate(allocator, &store, &fx.mod, &linker);
+    defer instance.deinit();
+    const mem = &store.mems.items[instance.mem_addrs[0]];
+    writeTemplate(mem);
+
+    // Function 1 is the defined worker; function 0 is the imported
+    // probe it calls. spawnAndWait returns only after the runner's
+    // exit cleanup has decremented the active count, which is after
+    // interp.run returned, so the probe's records are complete here.
+    try spawnAndWait(&store, instance, 1, 0);
+
+    std.debug.print("alt stack probe: calls={} sp=0x{x} size={} flags={}\n", .{ alt_probe_calls, alt_probe_sp, alt_probe_size, alt_probe_flags });
+    try std.testing.expectEqual(@as(usize, 1), alt_probe_calls);
+    // Installed, not disabled: a base pointer is present, the size is
+    // the runner's 32 KiB block, and SS_DISABLE (2) is clear. On the
+    // base the block-scoped defer had already disabled the stack
+    // before the guest started, so all three observations differ.
+    try std.testing.expect(alt_probe_sp != 0);
+    try std.testing.expectEqual(@as(usize, 32 * 1024), alt_probe_size);
+    try std.testing.expectEqual(@as(i64, 0), alt_probe_flags & 2);
+}
+
 test "guest TLS runner: alternate stack allocation failure still runs the exit cleanup" {
     // The alternate signal stack exists only on the POSIX runner; on
     // Windows the allocation this test fails is never made.

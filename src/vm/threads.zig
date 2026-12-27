@@ -194,24 +194,19 @@ pub const ThreadManager = struct {
                     _ = ctx.store.thread_manager.active_count.fetchSub(1, .release);
                 }
 
+                // The alternate signal stack stays installed for the
+                // whole run of the guest: the block is held in a
+                // function-scope variable and the uninstall defer is
+                // armed on the function, so it executes when runner.run
+                // returns, after interp.run has finished. Armed after
+                // the exit cleanup above, LIFO order runs it first:
+                // the stack is disabled and the block freed before the
+                // exit cleanup releases the thread state.
+                var alt_stack_mem: []u8 = &.{};
                 if (comptime traps.has_posix_signals) {
                     const posix = std.posix;
                     var alt_stack: posix.stack_t = undefined;
-                    const alt_stack_mem = ctx.allocator.alloc(u8, 32 * 1024) catch return;
-                    defer {
-                        var disable_stack: posix.stack_t = undefined;
-                        if (comptime @hasField(posix.stack_t, "ss_sp")) {
-                            disable_stack.ss_sp = null;
-                            disable_stack.ss_flags = 2; // SS_DISABLE
-                            disable_stack.ss_size = 0;
-                        } else {
-                            disable_stack.sp = undefined;
-                            disable_stack.flags = 2; // SS_DISABLE
-                            disable_stack.size = 0;
-                        }
-                        _ = posix.sigaltstack(&disable_stack, null) catch {};
-                        ctx.allocator.free(alt_stack_mem);
-                    }
+                    alt_stack_mem = ctx.allocator.alloc(u8, 32 * 1024) catch return;
                     if (comptime @hasField(posix.stack_t, "ss_sp")) {
                         alt_stack.ss_sp = alt_stack_mem.ptr;
                         alt_stack.ss_size = alt_stack_mem.len;
@@ -223,6 +218,23 @@ pub const ThreadManager = struct {
                     }
                     _ = posix.sigaltstack(&alt_stack, null) catch {};
                 }
+                defer if (alt_stack_mem.len > 0) {
+                    if (comptime traps.has_posix_signals) {
+                        const posix = std.posix;
+                        var disable_stack: posix.stack_t = undefined;
+                        if (comptime @hasField(posix.stack_t, "ss_sp")) {
+                            disable_stack.ss_sp = null;
+                            disable_stack.ss_flags = 2; // SS_DISABLE
+                            disable_stack.ss_size = 0;
+                        } else {
+                            disable_stack.sp = undefined;
+                            disable_stack.flags = 2; // SS_DISABLE
+                            disable_stack.size = 0;
+                        }
+                        _ = posix.sigaltstack(&disable_stack, null) catch {};
+                    }
+                    ctx.allocator.free(alt_stack_mem);
+                };
 
                 const inner_alloc = ctx.allocator;
                 const target_func_addr = ctx.instance.func_addrs[ctx.func_idx];
