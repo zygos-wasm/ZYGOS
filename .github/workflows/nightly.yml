@@ -42,6 +42,9 @@ jobs:
       - name: C Consumer Step (installed zygos.h)
         run: zig build zygos-consumer-test --summary all
 
+      - name: Build Shared Library
+        run: zig build --summary all
+
       - name: Shipped Header Census (wasm.h)
         run: bash tools/wasm_header_census.sh
 
