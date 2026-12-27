@@ -43,10 +43,10 @@ jobs:
         run: zig build zygos-consumer-test --summary all
 
       - name: Shipped Header Census (wasm.h)
-        run: tools/wasm_header_census.sh
+        run: bash tools/wasm_header_census.sh
 
       - name: Shipped Header Census (zygos.h)
-        run: tools/zygos_header_census.sh
+        run: bash tools/zygos_header_census.sh
 
   report:
     name: Nightly Consolidated Report
@@ -74,8 +74,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh label create nightly --force \
+            --repo "${{ github.repository }}" \
             --color B60205 \
-            --description "Nightly instrument ratchet findings" || true
+            --description "Nightly instrument ratchet findings"
           body="A nightly ratchet fired on ${{ github.sha }}. Job results are in the run step summary; per-instrument named findings are in the uploaded artifacts. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           existing="$(gh issue list --repo "${{ github.repository }}" \
             --label nightly --state open --json number \
