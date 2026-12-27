@@ -47,6 +47,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/guest_tls_test.zig", .step_name = "guest-tls-test", .step_desc = "Run guest TLS tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/guest_tls_hardening_test.zig", .step_name = "guest-tls-hardening-test", .step_desc = "Run guest TLS hardening tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/guest_tls_recycling_test.zig", .step_name = "guest-tls-recycling-test", .step_desc = "Run guest TLS recycling tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/wasi_preopen_path_test.zig", .step_name = "wasi-preopen-path-test", .step_desc = "Run WASI preopen path resolution tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/guest_tls_jit_test.zig", .step_name = "guest-tls-jit-test", .step_desc = "Run guest TLS JIT tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/guest_tls_aot_test.zig", .step_name = "guest-tls-aot-test", .step_desc = "Run guest TLS AOT tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/invoke_underflow_test.zig", .step_name = "invoke-underflow-test", .step_desc = "Run concurrent invoke call stack depth regression tests", .install_bin = false, .in_test_step = true },

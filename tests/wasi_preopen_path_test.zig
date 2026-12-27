@@ -1,0 +1,178 @@
+const std = @import("std");
+const zygos = @import("zygos");
+const vm = zygos.vm;
+const types = zygos.types;
+const Value = types.Value;
+
+fn setupMockStoreAndInstance(allocator: std.mem.Allocator, store: *vm.Store, mock_module: *vm.Module) !*vm.Instance {
+    // Allocate 1 page of memory for the store
+    const mem_inst = try vm.MemoryInstance.init(allocator, .{ .min = 1, .max = 1 });
+    const mem_addr = @as(u32, @intCast(store.mems.items.len));
+    try store.mems.append(allocator, mem_inst);
+
+    const mock_instance = try allocator.create(vm.Instance);
+    mock_instance.* = .{
+        .store = store,
+        .module = mock_module,
+        .allocator = allocator,
+        .mem_addrs = try allocator.dupe(u32, &.{mem_addr}),
+    };
+    store.active_instance = mock_instance;
+    return mock_instance;
+}
+
+fn teardownMockStoreAndInstance(allocator: std.mem.Allocator, mock_instance: *vm.Instance) void {
+    allocator.free(mock_instance.mem_addrs);
+    allocator.destroy(mock_instance);
+}
+
+const OFLAG_CREAT: i32 = 0x01;
+const OFLAG_DIRECTORY: i32 = 0x02;
+const OFLAG_EXCL: i32 = 0x04;
+const OFLAG_TRUNC: i32 = 0x08;
+const DIRFLAG_SYMLINK_FOLLOW: i32 = 0x01;
+
+// rights_base: fd_read (1 << 1) | fd_write (1 << 6)
+const RIGHTS_RW: i64 = (1 << 1) | (1 << 6);
+
+fn pathOpen(store: *vm.Store, allocator: std.mem.Allocator, mem: []u8, path: []const u8, dirflags: i32, oflags: i32) !i32 {
+    @memcpy(mem[100 .. 100 + path.len], path);
+    var results = [_]Value{.{ .i32 = 0 }};
+    try zygos.wasi.wasi_path_open(null, allocator, store, &.{
+        .{ .i32 = 3 }, // dirfd: first preopen
+        .{ .i32 = dirflags },
+        .{ .i32 = 100 },
+        .{ .i32 = @intCast(path.len) },
+        .{ .i32 = oflags },
+        .{ .i64 = RIGHTS_RW },
+        .{ .i64 = 0 },
+        .{ .i32 = 0 },
+        .{ .i32 = 200 },
+    }, &results);
+    const rc = results[0].i32;
+    if (rc == 0) {
+        const fd = std.mem.readInt(u32, mem[200..204], .little);
+        var close_results = [_]Value{.{ .i32 = 0 }};
+        try zygos.wasi.wasi_fd_close(null, allocator, store, &.{.{ .i32 = @intCast(fd) }}, &close_results);
+    }
+    return rc;
+}
+
+fn expectOpen(store: *vm.Store, allocator: std.mem.Allocator, mem: []u8, label: []const u8, path: []const u8, dirflags: i32, oflags: i32, expected: i32) !void {
+    const rc = try pathOpen(store, allocator, mem, path, dirflags, oflags);
+    std.debug.print("preopen battery: {s} rc={d} (expected {d})\n", .{ label, rc, expected });
+    try std.testing.expectEqual(expected, rc);
+}
+
+test "WASI preopen - guest stays inside the preopen across symlink layouts" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+
+    var preopen_dir = try tmp.dir.createDirPathOpen(io, "preopen", .{ .open_options = .{ .iterate = true } });
+    defer preopen_dir.close(io);
+    var outside_dir = try tmp.dir.createDirPathOpen(io, "outside", .{ .open_options = .{ .iterate = true } });
+    defer outside_dir.close(io);
+    var sub_dir = try preopen_dir.createDirPathOpen(io, "sub", .{ .open_options = .{ .iterate = true } });
+    sub_dir.close(io);
+
+    try outside_dir.writeFile(io, .{ .sub_path = "secret.txt", .data = "outside-secret\n" });
+    try preopen_dir.writeFile(io, .{ .sub_path = "real_file", .data = "inside-data" });
+
+    var outside_abs_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const outside_abs_len = try outside_dir.realPath(io, &outside_abs_buf);
+    const outside_abs = outside_abs_buf[0..outside_abs_len];
+    const secret_abs = try std.fs.path.join(allocator, &.{ outside_abs, "secret.txt" });
+    defer allocator.free(secret_abs);
+
+    // Plant the link layout. If the platform refuses to create symlinks at
+    // all (for example a missing privilege), this battery cannot run here.
+    preopen_dir.symLink(io, "sub", "in_link", .{ .is_directory = true }) catch |err| switch (err) {
+        error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
+        else => return err,
+    };
+    try preopen_dir.symLink(io, "real_file", "in_file_link", .{});
+    try preopen_dir.symLink(io, outside_abs, "esc_abs", .{ .is_directory = true });
+    try preopen_dir.symLink(io, "../outside", "esc_rel", .{ .is_directory = true });
+    try preopen_dir.symLink(io, secret_abs, "esc_file", .{});
+    try preopen_dir.symLink(io, "../outside/secret.txt", "esc_file_rel", .{});
+    try preopen_dir.symLink(io, "loop_b", "loop_a", .{});
+    try preopen_dir.symLink(io, "loop_a", "loop_b", .{});
+    try preopen_dir.symLink(io, "sub/../../outside", "nested_link", .{ .is_directory = true });
+
+    var preopen_abs_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const preopen_abs_len = try preopen_dir.realPath(io, &preopen_abs_buf);
+    const preopen_abs = preopen_abs_buf[0..preopen_abs_len];
+
+    var store = vm.Store.init(allocator);
+    defer store.deinit();
+
+    var mock_module = vm.Module{ .allocator = allocator };
+    defer mock_module.deinit();
+
+    const mock_instance = try setupMockStoreAndInstance(allocator, &store, &mock_module);
+    defer teardownMockStoreAndInstance(allocator, mock_instance);
+
+    var ctx = try zygos.wasi.WasiContext.init(allocator);
+    defer ctx.deinit();
+    try ctx.addPreopen(".", preopen_abs);
+    store.wasi_ctx = &ctx;
+
+    const mem = store.mems.items[mock_instance.mem_addrs[0]].data;
+    const success: i32 = @backingInt(zygos.wasi.WasiError.success);
+    const perm: i32 = @backingInt(zygos.wasi.WasiError.perm);
+    const loop_err: i32 = @backingInt(zygos.wasi.WasiError.loop);
+
+    // Controls: a plain directory, and a final symlink to an inside directory
+    // followed because the guest asked for it.
+    try expectOpen(&store, allocator, mem, "ctrl sub (dir)", "sub", DIRFLAG_SYMLINK_FOLLOW, OFLAG_DIRECTORY, success);
+    try expectOpen(&store, allocator, mem, "ctrl in_link (dir)", "in_link", DIRFLAG_SYMLINK_FOLLOW, OFLAG_DIRECTORY, success);
+
+    // Legitimate creation keeps working: a brand new file, and truncation of
+    // a real file already inside the preopen.
+    try expectOpen(&store, allocator, mem, "create new_file", "new_file", 0, OFLAG_CREAT, success);
+    _ = try preopen_dir.statFile(io, "new_file", .{});
+    try expectOpen(&store, allocator, mem, "create|trunc real_file", "real_file", 0, OFLAG_CREAT | OFLAG_TRUNC, success);
+    _ = try preopen_dir.statFile(io, "real_file", .{});
+    try preopen_dir.writeFile(io, .{ .sub_path = "real_file", .data = "inside-data" });
+
+    // Escape attempts through planted links are denied.
+    try expectOpen(&store, allocator, mem, "esc_abs (dir)", "esc_abs", DIRFLAG_SYMLINK_FOLLOW, OFLAG_DIRECTORY, perm);
+    try expectOpen(&store, allocator, mem, "esc_abs/secret.txt", "esc_abs/secret.txt", 0, 0, perm);
+    try expectOpen(&store, allocator, mem, "esc_rel (dir)", "esc_rel", DIRFLAG_SYMLINK_FOLLOW, OFLAG_DIRECTORY, perm);
+    try expectOpen(&store, allocator, mem, "loop_a (dir)", "loop_a", DIRFLAG_SYMLINK_FOLLOW, OFLAG_DIRECTORY, loop_err);
+    try expectOpen(&store, allocator, mem, "nested_link (dir)", "nested_link", DIRFLAG_SYMLINK_FOLLOW, OFLAG_DIRECTORY, perm);
+    try expectOpen(&store, allocator, mem, "literal ../outside/secret.txt", "../outside/secret.txt", 0, 0, perm);
+    try expectOpen(&store, allocator, mem, "create esc_abs/planted.txt", "esc_abs/planted.txt", 0, OFLAG_CREAT, perm);
+    try std.testing.expectError(error.FileNotFound, outside_dir.statFile(io, "planted.txt", .{}));
+
+    // Reading a final symlink without following it is refused, and creating
+    // exclusively on top of an escaping one is denied as an escape.
+    try expectOpen(&store, allocator, mem, "read esc_file", "esc_file", 0, 0, loop_err);
+    try expectOpen(&store, allocator, mem, "create|excl esc_file", "esc_file", 0, OFLAG_CREAT | OFLAG_EXCL, perm);
+
+    // Creating on a final symlink that points outside, with the follow flag
+    // set, is denied by target validation.
+    try expectOpen(&store, allocator, mem, "create|trunc esc_file (follow)", "esc_file", DIRFLAG_SYMLINK_FOLLOW, OFLAG_CREAT | OFLAG_TRUNC, perm);
+
+    // Creating on a final symlink that points outside, without the follow
+    // flag, must be denied the same way: no live fd on the outside file and
+    // no truncation of it.
+    try expectOpen(&store, allocator, mem, "create|trunc esc_file", "esc_file", 0, OFLAG_CREAT | OFLAG_TRUNC, perm);
+    const secret_after_abs = try outside_dir.readFileAlloc(io, "secret.txt", allocator, .unlimited);
+    defer allocator.free(secret_after_abs);
+    try std.testing.expectEqualStrings("outside-secret\n", secret_after_abs);
+
+    try expectOpen(&store, allocator, mem, "create|trunc esc_file_rel", "esc_file_rel", 0, OFLAG_CREAT | OFLAG_TRUNC, perm);
+    const secret_after_rel = try outside_dir.readFileAlloc(io, "secret.txt", allocator, .unlimited);
+    defer allocator.free(secret_after_rel);
+    try std.testing.expectEqualStrings("outside-secret\n", secret_after_rel);
+
+    // A final symlink to an inside file behaves on the create path exactly
+    // like on the read path: refused when the guest did not ask to follow it,
+    // followed when it did.
+    try expectOpen(&store, allocator, mem, "create|trunc in_file_link", "in_file_link", 0, OFLAG_CREAT | OFLAG_TRUNC, loop_err);
+    try expectOpen(&store, allocator, mem, "create|trunc in_file_link (follow)", "in_file_link", DIRFLAG_SYMLINK_FOLLOW, OFLAG_CREAT | OFLAG_TRUNC, success);
+}

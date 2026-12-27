@@ -25,6 +25,49 @@ const RIGHTS_PATH_CREATE_FILE = p1_types.RIGHTS_PATH_CREATE_FILE;
 const RIGHTS_FD_READ = p1_types.RIGHTS_FD_READ;
 const RIGHTS_FD_WRITE = p1_types.RIGHTS_FD_WRITE;
 
+/// Decide whether a symlink target would resolve outside the preopen.
+/// Absolute targets are compared against the preopen's real path; relative
+/// targets are walked against the depth of the directory that holds the
+/// link, mirroring how the resolver itself treats both shapes.
+fn symlinkTargetEscapes(base_abs_path: []const u8, raw_target: []const u8, current_depth: usize) bool {
+    const is_abs_nt = raw_target.len >= 4 and
+        std.mem.eql(u8, raw_target[0..4], "\\??\\");
+    const is_abs_drive = raw_target.len >= 2 and raw_target[1] == ':';
+    const is_abs_slash = raw_target.len > 0 and (raw_target[0] == '/' or raw_target[0] == '\\');
+
+    if (is_abs_nt or is_abs_drive or is_abs_slash) {
+        // Without the preopen's real path there is nothing to validate
+        // against, so treat the target as escaping.
+        if (base_abs_path.len == 0) return true;
+        var abs = raw_target;
+        if (is_abs_nt) abs = raw_target[4..];
+        if (abs.len < base_abs_path.len) return true;
+        if (abs.len > base_abs_path.len and abs[base_abs_path.len] != '/' and abs[base_abs_path.len] != '\\') {
+            return true;
+        }
+        const prefix = abs[0..base_abs_path.len];
+        const matches = if (comptime builtin.os.tag == .windows)
+            std.ascii.eqlIgnoreCase(prefix, base_abs_path)
+        else
+            std.mem.eql(u8, prefix, base_abs_path);
+        return !matches;
+    }
+
+    if (raw_target.len == 0) return true;
+
+    var depth = current_depth;
+    var it = std.mem.tokenizeAny(u8, raw_target, "/\\");
+    while (it.next()) |comp| {
+        if (std.mem.eql(u8, comp, "..")) {
+            if (depth == 0) return true;
+            depth -= 1;
+        } else if (!std.mem.eql(u8, comp, ".")) {
+            depth += 1;
+        }
+    }
+    return false;
+}
+
 fn openRelativePathSecurely(
     allocator: std.mem.Allocator,
     base_dir: std.Io.Dir,
@@ -99,10 +142,13 @@ fn openRelativePathSecurely(
             current_dir_is_base = true;
 
             for (resolved_path.items) |resolved_comp| {
-                const next_dir = try current_dir.openDir(std.Options.debug_io, resolved_comp, .{
+                const next_dir = current_dir.openDir(std.Options.debug_io, resolved_comp, .{
                     .iterate = true,
                     .follow_symlinks = false,
-                });
+                }) catch |err| {
+                    if (!current_dir_is_base) current_dir.close(std.Options.debug_io);
+                    return err;
+                };
                 if (!current_dir_is_base) {
                     current_dir.close(std.Options.debug_io);
                 }
@@ -119,7 +165,7 @@ fn openRelativePathSecurely(
         var link_target_buf: [2048]u8 = undefined;
         var link_target_len: usize = 0;
 
-        if (!is_last or follow_last_symlink) {
+        if (!is_last or follow_last_symlink or create_file) {
             if (current_dir.readLink(std.Options.debug_io, comp, &link_target_buf)) |len| {
                 is_symlink = true;
                 link_target_len = len;
@@ -127,6 +173,23 @@ fn openRelativePathSecurely(
         }
 
         if (is_symlink) {
+            if (is_last and create_file and !follow_last_symlink) {
+                // The creation branch below cannot promise the no-follow
+                // behaviour the other branches get from openFile/openDir:
+                // createFile has no follow_symlinks option and follows a
+                // final symlink. Validate the inspected target instead: an
+                // escaping target is denied like every other escape attempt,
+                // and an inside target is refused the same way the other
+                // branches refuse a final symlink the guest did not ask to
+                // follow.
+                const escapes = symlinkTargetEscapes(
+                    base_abs_path,
+                    link_target_buf[0..link_target_len],
+                    resolved_path.items.len,
+                );
+                if (!current_dir_is_base) current_dir.close(std.Options.debug_io);
+                return if (escapes) error.AccessDenied else error.SymLinkLoop;
+            }
             symlink_deref_count += 1;
             if (symlink_deref_count > 40) {
                 if (!current_dir_is_base) current_dir.close(std.Options.debug_io);
