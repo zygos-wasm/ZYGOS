@@ -141,13 +141,30 @@ test "WASI preopen - guest stays inside the preopen across symlink layouts" {
     defer long_dots.deinit(allocator);
     for (0..1490) |_| try long_dots.appendSlice(allocator, "./");
     try long_dots.appendSlice(allocator, "../outside/secret.txt");
-    try preopen_dir.symLink(io, long_dots.items, "esc_long_dots", .{});
 
     var long_under = std.ArrayList(u8).empty;
     defer long_under.deinit(allocator);
     for (0..990) |_| try long_under.appendSlice(allocator, "../");
     try long_under.appendSlice(allocator, "outside/secret.txt");
-    try preopen_dir.symLink(io, long_under.items, "esc_long_under", .{});
+
+    // Some platforms cap a link target below the length these two cases
+    // need (Darwin's PATH_MAX is 1024), so the setup cannot be planted
+    // there at all; the cases below then skip, and stay pinned on the
+    // platforms that can plant them.
+    var long_links = true;
+    preopen_dir.symLink(io, long_dots.items, "esc_long_dots", .{}) catch |err| switch (err) {
+        error.NameTooLong => long_links = false,
+        else => return err,
+    };
+    if (long_links) {
+        preopen_dir.symLink(io, long_under.items, "esc_long_under", .{}) catch |err| switch (err) {
+            error.NameTooLong => long_links = false,
+            else => return err,
+        };
+    }
+    if (!long_links) {
+        std.debug.print("preopen battery: long-target cases skipped (target too long to plant here)\n", .{});
+    }
 
     var preopen_abs_buf: [std.fs.max_path_bytes]u8 = undefined;
     const preopen_abs_len = try preopen_dir.realPath(io, &preopen_abs_buf);
@@ -237,15 +254,17 @@ test "WASI preopen - guest stays inside the preopen across symlink layouts" {
 
     // The long-target links are refused the same way: the answer does not
     // depend on how much of the target fits in the resolver's link buffer.
-    try expectOpen(&store, allocator, mem, "create|trunc esc_long_dots", "esc_long_dots", 0, OFLAG_CREAT | OFLAG_TRUNC, loop_err);
-    const secret_after_dots = try outside_dir.readFileAlloc(io, "secret.txt", allocator, .unlimited);
-    defer allocator.free(secret_after_dots);
-    try std.testing.expectEqualStrings("outside-secret\n", secret_after_dots);
+    if (long_links) {
+        try expectOpen(&store, allocator, mem, "create|trunc esc_long_dots", "esc_long_dots", 0, OFLAG_CREAT | OFLAG_TRUNC, loop_err);
+        const secret_after_dots = try outside_dir.readFileAlloc(io, "secret.txt", allocator, .unlimited);
+        defer allocator.free(secret_after_dots);
+        try std.testing.expectEqualStrings("outside-secret\n", secret_after_dots);
 
-    try expectOpen(&store, allocator, mem, "create|trunc esc_long_under", "esc_long_under", 0, OFLAG_CREAT | OFLAG_TRUNC, loop_err);
-    const secret_after_under = try outside_dir.readFileAlloc(io, "secret.txt", allocator, .unlimited);
-    defer allocator.free(secret_after_under);
-    try std.testing.expectEqualStrings("outside-secret\n", secret_after_under);
+        try expectOpen(&store, allocator, mem, "create|trunc esc_long_under", "esc_long_under", 0, OFLAG_CREAT | OFLAG_TRUNC, loop_err);
+        const secret_after_under = try outside_dir.readFileAlloc(io, "secret.txt", allocator, .unlimited);
+        defer allocator.free(secret_after_under);
+        try std.testing.expectEqualStrings("outside-secret\n", secret_after_under);
+    }
 
     // A final symlink to an inside file behaves on the create path exactly
     // like on the read path: refused when the guest did not ask to follow it,
