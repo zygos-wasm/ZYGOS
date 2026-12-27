@@ -133,6 +133,22 @@ test "WASI preopen - guest stays inside the preopen across symlink layouts" {
     try preopen_dir.symLink(io, "loop_a", "loop_b", .{});
     try preopen_dir.symLink(io, "sub/../../outside", "nested_link", .{ .is_directory = true });
 
+    // Long targets, past the resolver's 2048-byte link buffer: one made of
+    // "." segments that only steps out at the very end, and one that starts
+    // with more ".." segments than the depth allows. Both end at the
+    // outside secret.
+    var long_dots = std.ArrayList(u8).empty;
+    defer long_dots.deinit(allocator);
+    for (0..1490) |_| try long_dots.appendSlice(allocator, "./");
+    try long_dots.appendSlice(allocator, "../outside/secret.txt");
+    try preopen_dir.symLink(io, long_dots.items, "esc_long_dots", .{});
+
+    var long_under = std.ArrayList(u8).empty;
+    defer long_under.deinit(allocator);
+    for (0..990) |_| try long_under.appendSlice(allocator, "../");
+    try long_under.appendSlice(allocator, "outside/secret.txt");
+    try preopen_dir.symLink(io, long_under.items, "esc_long_under", .{});
+
     var preopen_abs_buf: [std.fs.max_path_bytes]u8 = undefined;
     const preopen_abs_len = try preopen_dir.realPath(io, &preopen_abs_buf);
     const preopen_abs = preopen_abs_buf[0..preopen_abs_len];
@@ -155,6 +171,7 @@ test "WASI preopen - guest stays inside the preopen across symlink layouts" {
     const success: i32 = @backingInt(zygos.wasi.WasiError.success);
     const perm: i32 = @backingInt(zygos.wasi.WasiError.perm);
     const loop_err: i32 = @backingInt(zygos.wasi.WasiError.loop);
+    const exist: i32 = @backingInt(zygos.wasi.WasiError.exist);
 
     // Controls: a plain directory, and a final symlink to an inside directory
     // followed because the guest asked for it.
@@ -191,24 +208,44 @@ test "WASI preopen - guest stays inside the preopen across symlink layouts" {
     } else {
         try expectOpen(&store, allocator, mem, "read esc_file", "esc_file", 0, 0, loop_err);
     }
-    try expectOpen(&store, allocator, mem, "create|excl esc_file", "esc_file", 0, OFLAG_CREAT | OFLAG_EXCL, perm);
+    // Exclusive creation answers EXIST for any name that is already there,
+    // without looking at what a symlink points to: the link that escapes,
+    // a link to an inside file, and a plain existing file all behave the
+    // same, which is the answer the kernel gives for this flag pair.
+    try expectOpen(&store, allocator, mem, "create|excl esc_file", "esc_file", 0, OFLAG_CREAT | OFLAG_EXCL, exist);
+    try expectOpen(&store, allocator, mem, "create|excl in_file_link", "in_file_link", 0, OFLAG_CREAT | OFLAG_EXCL, exist);
+    try expectOpen(&store, allocator, mem, "create|excl real_file", "real_file", 0, OFLAG_CREAT | OFLAG_EXCL, exist);
 
     // Creating on a final symlink that points outside, with the follow flag
     // set, is denied by target validation.
     try expectOpen(&store, allocator, mem, "create|trunc esc_file (follow)", "esc_file", DIRFLAG_SYMLINK_FOLLOW, OFLAG_CREAT | OFLAG_TRUNC, perm);
 
     // Creating on a final symlink that points outside, without the follow
-    // flag, must be denied the same way: no live fd on the outside file and
-    // no truncation of it.
-    try expectOpen(&store, allocator, mem, "create|trunc esc_file", "esc_file", 0, OFLAG_CREAT | OFLAG_TRUNC, perm);
+    // flag, is refused without consulting the target, with the same loop
+    // error the read path returns: no live fd on the outside file and no
+    // truncation of it, and the answer does not depend on where the link
+    // points.
+    try expectOpen(&store, allocator, mem, "create|trunc esc_file", "esc_file", 0, OFLAG_CREAT | OFLAG_TRUNC, loop_err);
     const secret_after_abs = try outside_dir.readFileAlloc(io, "secret.txt", allocator, .unlimited);
     defer allocator.free(secret_after_abs);
     try std.testing.expectEqualStrings("outside-secret\n", secret_after_abs);
 
-    try expectOpen(&store, allocator, mem, "create|trunc esc_file_rel", "esc_file_rel", 0, OFLAG_CREAT | OFLAG_TRUNC, perm);
+    try expectOpen(&store, allocator, mem, "create|trunc esc_file_rel", "esc_file_rel", 0, OFLAG_CREAT | OFLAG_TRUNC, loop_err);
     const secret_after_rel = try outside_dir.readFileAlloc(io, "secret.txt", allocator, .unlimited);
     defer allocator.free(secret_after_rel);
     try std.testing.expectEqualStrings("outside-secret\n", secret_after_rel);
+
+    // The long-target links are refused the same way: the answer does not
+    // depend on how much of the target fits in the resolver's link buffer.
+    try expectOpen(&store, allocator, mem, "create|trunc esc_long_dots", "esc_long_dots", 0, OFLAG_CREAT | OFLAG_TRUNC, loop_err);
+    const secret_after_dots = try outside_dir.readFileAlloc(io, "secret.txt", allocator, .unlimited);
+    defer allocator.free(secret_after_dots);
+    try std.testing.expectEqualStrings("outside-secret\n", secret_after_dots);
+
+    try expectOpen(&store, allocator, mem, "create|trunc esc_long_under", "esc_long_under", 0, OFLAG_CREAT | OFLAG_TRUNC, loop_err);
+    const secret_after_under = try outside_dir.readFileAlloc(io, "secret.txt", allocator, .unlimited);
+    defer allocator.free(secret_after_under);
+    try std.testing.expectEqualStrings("outside-secret\n", secret_after_under);
 
     // A final symlink to an inside file behaves on the create path exactly
     // like on the read path: refused when the guest did not ask to follow it,
