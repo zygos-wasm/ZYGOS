@@ -87,6 +87,8 @@ pub const SendError = error{
     HostUnreachable,
     NetworkUnreachable,
     NetworkDown,
+    ConnectionTimedOut,
+    FastOpenAlreadyInProgress,
     Unexpected,
 };
 
@@ -103,7 +105,9 @@ pub const SendError = error{
 /// WSAEINTR is retried and WSAEWOULDBLOCK is a send that made no
 /// progress, both as in the POSIX send path, and WSAETIMEDOUT means
 /// the send timeout the caller armed expired, which POSIX reports as
-/// EAGAIN.
+/// EAGAIN. The set also carries ConnectionTimedOut and
+/// FastOpenAlreadyInProgress, which only the POSIX table in
+/// sendErrorFromErrno produces.
 pub fn sendErrorFromWsa(wsa_err: i32) SendError {
     return switch (wsa_err) {
         10013 => error.AccessDenied,
@@ -119,12 +123,48 @@ pub fn sendErrorFromWsa(wsa_err: i32) SendError {
     };
 }
 
+/// Reports a failed POSIX send or sendto under the name the standard
+/// library's send path gives that errno: EACCES is AccessDenied,
+/// ECONNRESET is ConnectionResetByPeer, EMSGSIZE is MessageOversize,
+/// ENOBUFS and ENOMEM are SystemResources, EPIPE and ENOTCONN are
+/// SocketUnconnected, EAFNOSUPPORT is AddressFamilyUnsupported,
+/// EHOSTUNREACH is HostUnreachable, ENETUNREACH is
+/// NetworkUnreachable, ENETDOWN is NetworkDown, ETIMEDOUT is
+/// ConnectionTimedOut and EALREADY is FastOpenAlreadyInProgress. Any
+/// other errno takes the fallback the send path uses for an errno it
+/// does not name; the errnos that path treats as caller bugs take the
+/// fallback too. One errno never reaches this function because the
+/// caller resolves it first: EAGAIN is a send that made no progress.
+/// EINTR also takes the fallback here: the standard send path
+/// retries an interrupted call, but these call sites issue a single
+/// send, so an interrupted call surfaces under the fallback name
+/// instead of being retried.
+pub fn sendErrorFromErrno(err: std.posix.E) SendError {
+    return switch (err) {
+        .ACCES => error.AccessDenied,
+        .CONNRESET => error.ConnectionResetByPeer,
+        .MSGSIZE => error.MessageOversize,
+        .NOBUFS, .NOMEM => error.SystemResources,
+        .PIPE, .NOTCONN => error.SocketUnconnected,
+        .AFNOSUPPORT => error.AddressFamilyUnsupported,
+        .HOSTUNREACH => error.HostUnreachable,
+        .NETUNREACH => error.NetworkUnreachable,
+        .NETDOWN => error.NetworkDown,
+        .TIMEDOUT => error.ConnectionTimedOut,
+        .ALREADY => error.FastOpenAlreadyInProgress,
+        else => error.Unexpected,
+    };
+}
+
 pub const RecvFromError = error{
     ConnectionResetByPeer,
     SystemResources,
     SocketUnconnected,
     MessageOversize,
     NetworkDown,
+    ConnectionTimedOut,
+    ProcessFdQuotaExceeded,
+    SystemFdQuotaExceeded,
     Unexpected,
 };
 
@@ -142,7 +182,10 @@ pub const RecvFromError = error{
 /// resolves them first: WSAEINTR is retried and WSAEWOULDBLOCK is a
 /// receive that produced no data, both as in the POSIX receive path,
 /// and WSAETIMEDOUT means the receive timeout the caller armed expired
-/// without data, which POSIX reports as EAGAIN.
+/// without data, which POSIX reports as EAGAIN. The set also carries
+/// ConnectionTimedOut, ProcessFdQuotaExceeded and
+/// SystemFdQuotaExceeded, which only the POSIX table in
+/// recvFromErrorFromErrno produces.
 pub fn recvFromErrorFromWsa(wsa_err: i32) RecvFromError {
     return switch (wsa_err) {
         10054 => error.ConnectionResetByPeer,
@@ -150,6 +193,104 @@ pub fn recvFromErrorFromWsa(wsa_err: i32) RecvFromError {
         10057, 10058 => error.SocketUnconnected,
         10040 => error.MessageOversize,
         10050 => error.NetworkDown,
+        else => error.Unexpected,
+    };
+}
+
+/// Reports a failed POSIX recvfrom under the name the standard
+/// library's datagram receive path gives that errno: ECONNRESET is
+/// ConnectionResetByPeer, ENOBUFS and ENOMEM are SystemResources,
+/// ENOTCONN and EPIPE are SocketUnconnected, EMSGSIZE is
+/// MessageOversize, ENETDOWN is NetworkDown, ETIMEDOUT is
+/// ConnectionTimedOut, EMFILE is ProcessFdQuotaExceeded and ENFILE
+/// is SystemFdQuotaExceeded. Any other errno takes the fallback that
+/// path uses for an errno it does not name; the errnos that path
+/// treats as caller bugs take the fallback too. One errno never
+/// reaches this function because the caller resolves it first:
+/// EAGAIN is a receive that produced no data. EINTR also takes the
+/// fallback here, for the same reason as in sendErrorFromErrno.
+pub fn recvFromErrorFromErrno(err: std.posix.E) RecvFromError {
+    return switch (err) {
+        .CONNRESET => error.ConnectionResetByPeer,
+        .NOBUFS, .NOMEM => error.SystemResources,
+        .NOTCONN, .PIPE => error.SocketUnconnected,
+        .MSGSIZE => error.MessageOversize,
+        .NETDOWN => error.NetworkDown,
+        .TIMEDOUT => error.ConnectionTimedOut,
+        .MFILE => error.ProcessFdQuotaExceeded,
+        .NFILE => error.SystemFdQuotaExceeded,
+        else => error.Unexpected,
+    };
+}
+
+pub const ConnectError = error{
+    AccessDenied,
+    AddressUnavailable,
+    AddressFamilyUnsupported,
+    ConnectionPending,
+    ConnectionRefused,
+    ConnectionResetByPeer,
+    HostUnreachable,
+    NetworkDown,
+    NetworkUnreachable,
+    Timeout,
+    Unexpected,
+};
+
+/// Reports a failed POSIX connect under the name the standard
+/// library's connect path gives that errno: EACCES is AccessDenied,
+/// EADDRNOTAVAIL is AddressUnavailable, EAFNOSUPPORT is
+/// AddressFamilyUnsupported, ECONNREFUSED is ConnectionRefused,
+/// ECONNRESET is ConnectionResetByPeer, EHOSTUNREACH is
+/// HostUnreachable, ENETDOWN is NetworkDown, ENETUNREACH is
+/// NetworkUnreachable and ETIMEDOUT is Timeout. Any other errno
+/// takes the fallback that path uses for an errno it does not name;
+/// the errnos that path treats as caller bugs take the fallback too.
+/// Three errnos never reach this function because the caller resolves
+/// them first: EAGAIN, EINPROGRESS and EALREADY all report a
+/// connection attempt still in progress. EINTR also takes the
+/// fallback here, for the same reason as in sendErrorFromErrno.
+pub fn connectErrorFromErrno(err: std.posix.E) ConnectError {
+    return switch (err) {
+        .ACCES => error.AccessDenied,
+        .ADDRNOTAVAIL => error.AddressUnavailable,
+        .AFNOSUPPORT => error.AddressFamilyUnsupported,
+        .CONNREFUSED => error.ConnectionRefused,
+        .CONNRESET => error.ConnectionResetByPeer,
+        .HOSTUNREACH => error.HostUnreachable,
+        .NETDOWN => error.NetworkDown,
+        .NETUNREACH => error.NetworkUnreachable,
+        .TIMEDOUT => error.Timeout,
+        else => error.Unexpected,
+    };
+}
+
+/// Reports a failed Windows ConnectEx under the same name
+/// connectErrorFromErrno gives the equivalent POSIX condition:
+/// WSAEACCES is AccessDenied, WSAEADDRNOTAVAIL is
+/// AddressUnavailable, WSAEAFNOSUPPORT is AddressFamilyUnsupported,
+/// WSAEALREADY is ConnectionPending, WSAECONNREFUSED is
+/// ConnectionRefused, WSAECONNRESET is ConnectionResetByPeer,
+/// WSAEHOSTUNREACH is HostUnreachable, WSAENETDOWN is NetworkDown,
+/// WSAENETUNREACH is NetworkUnreachable and WSAETIMEDOUT is Timeout.
+/// Any other code takes the same fallback as the POSIX table. One
+/// code never reaches this function because the caller resolves it
+/// first: WSA_IO_PENDING is a connection attempt in flight, which
+/// the caller reports as success. WSAEALREADY is named here rather
+/// than resolved by the caller because the ConnectEx caller does not
+/// poll for completion the way the POSIX caller does.
+pub fn connectErrorFromWsa(wsa_err: i32) ConnectError {
+    return switch (wsa_err) {
+        10013 => error.AccessDenied,
+        10049 => error.AddressUnavailable,
+        10047 => error.AddressFamilyUnsupported,
+        10037 => error.ConnectionPending,
+        10061 => error.ConnectionRefused,
+        10054 => error.ConnectionResetByPeer,
+        10065 => error.HostUnreachable,
+        10050 => error.NetworkDown,
+        10051 => error.NetworkUnreachable,
+        10060 => error.Timeout,
         else => error.Unexpected,
     };
 }

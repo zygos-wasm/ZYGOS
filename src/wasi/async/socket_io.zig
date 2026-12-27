@@ -120,7 +120,7 @@ pub fn writeRaw(self: *AsyncSocket, data: []const u8) !usize {
         if (rc < 0) {
             const err: std.posix.E = @fromBackingInt(@intCast(std.c._errno().*));
             if (err == .AGAIN) return 0;
-            return error.Unsupported;
+            return os.sendErrorFromErrno(err);
         }
         written = @intCast(rc);
     }
@@ -171,7 +171,7 @@ pub fn sendTo(self: *AsyncSocket, buf: []const u8, host: []const u8, port: u16) 
                 if (rc < 0) {
                     const err: std.posix.E = @fromBackingInt(@intCast(std.c._errno().*));
                     if (err == .AGAIN) return 0;
-                    return error.Unsupported;
+                    return os.sendErrorFromErrno(err);
                 }
                 written = @intCast(rc);
             }
@@ -208,7 +208,7 @@ pub fn sendTo(self: *AsyncSocket, buf: []const u8, host: []const u8, port: u16) 
                 if (rc < 0) {
                     const err: std.posix.E = @fromBackingInt(@intCast(std.c._errno().*));
                     if (err == .AGAIN) return 0;
-                    return error.Unsupported;
+                    return os.sendErrorFromErrno(err);
                 }
                 written = @intCast(rc);
             }
@@ -260,7 +260,7 @@ pub fn recvFrom(self: *AsyncSocket, buf: []u8) !struct { nread: usize, port: u16
         if (rc < 0) {
             const err: std.posix.E = @fromBackingInt(@intCast(std.c._errno().*));
             if (err == .AGAIN) return .{ .nread = 0, .port = 0 };
-            return error.Unsupported;
+            return os.recvFromErrorFromErrno(err);
         }
         read_bytes = @intCast(rc);
     }
