@@ -494,7 +494,6 @@ pub fn evalSmtLib2InMemory(allocator: std.mem.Allocator, smt_script: []const u8)
     return parseSolverVerdict(std.mem.span(res_ptr));
 }
 
-
 /// Strictly classifies a solver response for the route machinery: the
 /// response must consist of exactly one verdict line and nothing else
 /// (blank lines aside). An "(error" line anywhere is error output; a
