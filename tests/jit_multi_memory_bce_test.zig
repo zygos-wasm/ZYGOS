@@ -526,6 +526,59 @@ test "CFG builder decodes 0x40 multi-memory flag on atomic notify/wait32" {
         error.UnsupportedOpcode,
         zygos.jit_impl.buildCfg(allocator, ft, code_mem1, false, null, false),
     );
+
+    // Explicit multi-memory atomic.wait32 targeting mem 0 (align=2|0x40, mem_idx=0, offset=8) must decode cleanly.
+    const wait32_mem0 = zygos.module.FuncBody{
+        .locals = &.{},
+        .code = &.{
+            0x41, 0x00, // i32.const 0 (addr)
+            0x41, 0x07, // i32.const 7 (expected)
+            0x42, 0x00, // i64.const 0 (timeout)
+            0xFE, 0x01, 0x42, 0x00, 0x08, // memory.atomic.wait32 align=2|0x40 mem=0 off=8
+            0x0B,
+        },
+    };
+    var cfg_w0 = try zygos.jit_impl.buildCfg(allocator, ft, wait32_mem0, false, null, false);
+    defer cfg_w0.deinit();
+    const wait32_instr = cfg_w0.blocks.items[0].instructions.items[3];
+    try std.testing.expectEqual(zygos.jit_impl.IrOpcode.atomic_wait32, wait32_instr.op);
+    try std.testing.expectEqual(@as(u32, 8), wait32_instr.alignment);
+
+    // Multi-memory atomic.wait32 targeting mem 1 must be refused by CFG builder.
+    const wait32_mem1 = zygos.module.FuncBody{
+        .locals = &.{},
+        .code = &.{
+            0x41, 0x00,
+            0x41, 0x07,
+            0x42, 0x00,
+            0xFE, 0x01,
+            0x42, 0x01,
+            0x08, 0x0B,
+        },
+    };
+    try std.testing.expectError(
+        error.UnsupportedOpcode,
+        zygos.jit_impl.buildCfg(allocator, ft, wait32_mem1, false, null, false),
+    );
+
+    // Multi-memory atomic.wait32 targeting mem 0 with offset > maxInt(u32) (0x1_0000_0000) must be refused.
+    const wait32_wide_offset = zygos.module.FuncBody{
+        .locals = &.{},
+        .code = &.{
+            0x41, 0x00,
+            0x41, 0x07,
+            0x42, 0x00,
+            0xFE, 0x01,
+            0x42, 0x00,
+            0x80, 0x80,
+            0x80, 0x80,
+            0x10, 0x0B,
+        },
+    };
+    try std.testing.expectError(
+        error.UnsupportedOpcode,
+        zygos.jit_impl.buildCfg(allocator, ft, wait32_wide_offset, false, null, false),
+    );
 }
 
 test "jit_v128_load helper addresses the requested memory index and checks its size" {
@@ -618,4 +671,85 @@ test "Single-memory BCE parity keeps zero heap allocation and static elimination
     const elim = try bce.eliminateBoundsChecksStatic(allocator, &cfg, limits);
     try std.testing.expectEqual(@as(usize, 1), elim);
     try std.testing.expectEqual(true, bb.instructions.items[1].skip_bounds_check);
+}
+
+fn makeIrInstrSentinel(
+    comptime fname: []const u8,
+    comptime FType: type,
+    comptime field_idx: usize,
+    comptime opcode: zygos.jit_impl.IrOpcode,
+) FType {
+    if (FType == zygos.jit_impl.IrOpcode) return opcode;
+    if (FType == zygos.jit_impl.IrOperand) {
+        if (std.mem.eql(u8, fname, "dst")) return .{ .vreg = 11 };
+        if (std.mem.eql(u8, fname, "src1")) return .{ .vreg = 7 };
+        if (std.mem.eql(u8, fname, "src2")) return .{ .vreg = 9 };
+        return .{ .vreg = @intCast(20 + field_idx) };
+    }
+    return switch (@typeInfo(FType)) {
+        .bool => true,
+        .int => |info| blk: {
+            const raw: comptime_int = if (info.bits <= 2)
+                2
+            else if (info.bits <= 8)
+                @as(comptime_int, @intCast((field_idx % 200) + 17))
+            else if (info.bits <= 16)
+                @as(comptime_int, @intCast(0x0100 + field_idx * 7 + 3))
+            else if (info.bits <= 32)
+                @as(comptime_int, @intCast(0x0002_0000 + field_idx * 13 + 5))
+            else
+                @as(comptime_int, @intCast(0x0003_0000_0000_0000 + field_idx * 29 + 11));
+            break :blk @as(FType, raw);
+        },
+        else => @compileError("IrInstr field '" ++ fname ++ "' needs an explicit round-trip sentinel or documented exclusion"),
+    };
+}
+
+fn verifyIrInstrRoundTrip(
+    allocator: std.mem.Allocator,
+    comptime opcode: zygos.jit_impl.IrOpcode,
+) !void {
+    const IrInstr = zygos.jit_impl.IrInstr;
+    const struct_info = @typeInfo(IrInstr).@"struct";
+    const default_instr: IrInstr = .{ .op = .nop };
+
+    // No fields are excluded: every IrInstr field must carry a non-default
+    // sentinel and round-trip identically through toSsa/fromSsa.
+    var expected: IrInstr = undefined;
+    inline for (struct_info.field_names, struct_info.field_types, 0..) |fname, FType, idx| {
+        const sentinel = comptime makeIrInstrSentinel(fname, FType, idx, opcode);
+        comptime {
+            if (std.meta.eql(sentinel, @field(default_instr, fname))) {
+                @compileError("Sentinel for IrInstr." ++ fname ++ " equals its default value");
+            }
+        }
+        @field(expected, fname) = sentinel;
+    }
+
+    var cfg = ControlFlowGraph.init(allocator);
+    defer cfg.deinit();
+    const b0 = try cfg.newBlock();
+    const bb = cfg.getBlock(b0);
+    try bb.instructions.append(expected);
+
+    var ssa_ir = try ssa.toSsa(allocator, &cfg, 0);
+    defer ssa_ir.deinit();
+
+    const out_cfg_ptr: *ControlFlowGraph = @ptrCast(@alignCast(try ssa.fromSsa(allocator, &ssa_ir)));
+    var out_cfg = out_cfg_ptr.*;
+    allocator.destroy(out_cfg_ptr);
+    defer out_cfg.deinit();
+
+    try std.testing.expectEqual(@as(usize, 1), out_cfg.blocks.items[0].instructions.items.len);
+    const actual = out_cfg.blocks.items[0].instructions.items[0];
+    inline for (struct_info.field_names) |fname| {
+        try std.testing.expectEqual(@field(expected, fname), @field(actual, fname));
+    }
+}
+
+test "Reflection-driven SSA round-trip preserves every IrInstr field verbatim" {
+    const allocator = std.testing.allocator;
+    // Exercise both the `.other` SSA opcode path and a core arithmetic SSA opcode path.
+    try verifyIrInstrRoundTrip(allocator, .i32_load);
+    try verifyIrInstrRoundTrip(allocator, .i32_add);
 }
