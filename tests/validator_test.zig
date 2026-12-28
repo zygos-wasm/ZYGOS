@@ -467,3 +467,106 @@ test "Validator - select with non-numeric types" {
 
     try std.testing.expectError(error.TypeMismatch, validator.validateFunction(0, body));
 }
+
+fn appendUleb128(buf: *std.ArrayList(u8), allocator: std.mem.Allocator, v: u64) !void {
+    var x = v;
+    while (true) {
+        var b: u8 = @intCast(x & 0x7F);
+        x >>= 7;
+        if (x != 0) b |= 0x80;
+        try buf.append(allocator, b);
+        if (x == 0) break;
+    }
+}
+
+fn appendSleb128(buf: *std.ArrayList(u8), allocator: std.mem.Allocator, v: i64) !void {
+    var x = v;
+    while (true) {
+        const b: u8 = @intCast(@as(u64, @bitCast(x)) & 0x7F);
+        x >>= 7;
+        const sign = (b & 0x40) != 0;
+        if ((x == 0 and !sign) or (x == -1 and sign)) {
+            try buf.append(allocator, b);
+            break;
+        }
+        try buf.append(allocator, b | 0x80);
+    }
+}
+
+/// Builds a module with two chains of `n` structs each: S_0 holds an i32,
+/// every later S_i holds one (ref null S_{i-1}) field, and the T chain
+/// mirrors the S chain. A function of type (ref null S_{n-1}) ->
+/// (ref null T_{n-1}) whose body is `local.get 0; end` forces a subtype
+/// check between the two chain tips, which descends the whole chain.
+fn buildRecursiveChainModule(allocator: std.mem.Allocator, n: u32) ![]u8 {
+    var wasm = std.ArrayList(u8).empty;
+    errdefer wasm.deinit(allocator);
+    try wasm.appendSlice(allocator, &.{ 0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00 });
+    var payload = std.ArrayList(u8).empty;
+    defer payload.deinit(allocator);
+    try appendUleb128(&payload, allocator, 2 * n + 1);
+    try payload.appendSlice(allocator, &.{ 0x5F, 0x01, 0x7F, 0x00 }); // S_0
+    var i: u32 = 1;
+    while (i < n) : (i += 1) {
+        try payload.appendSlice(allocator, &.{ 0x5F, 0x01, 0x63 });
+        try appendSleb128(&payload, allocator, @intCast(i - 1));
+        try payload.append(allocator, 0x00);
+    }
+    try payload.appendSlice(allocator, &.{ 0x5F, 0x01, 0x7F, 0x00 }); // T_0
+    i = 1;
+    while (i < n) : (i += 1) {
+        try payload.appendSlice(allocator, &.{ 0x5F, 0x01, 0x63 });
+        try appendSleb128(&payload, allocator, @intCast(n + i - 1));
+        try payload.append(allocator, 0x00);
+    }
+    try payload.appendSlice(allocator, &.{ 0x60, 0x01, 0x63 }); // F: param (ref null S_{n-1})
+    try appendSleb128(&payload, allocator, @intCast(n - 1));
+    try payload.appendSlice(allocator, &.{ 0x01, 0x63 }); // result (ref null T_{n-1})
+    try appendSleb128(&payload, allocator, @intCast(2 * n - 1));
+    try wasm.append(allocator, 0x01);
+    try appendUleb128(&wasm, allocator, payload.items.len);
+    try wasm.appendSlice(allocator, payload.items);
+    var fsec = std.ArrayList(u8).empty;
+    defer fsec.deinit(allocator);
+    try appendUleb128(&fsec, allocator, 1);
+    try appendUleb128(&fsec, allocator, 2 * n);
+    try wasm.append(allocator, 0x03);
+    try appendUleb128(&wasm, allocator, fsec.items.len);
+    try wasm.appendSlice(allocator, fsec.items);
+    try wasm.appendSlice(allocator, &.{ 0x0A, 0x06, 0x01, 0x04, 0x00, 0x20, 0x00, 0x0B });
+    return wasm.toOwnedSlice(allocator);
+}
+
+test "Validator - recursive type chain at the equivalence depth ceiling validates" {
+    const allocator = std.testing.allocator;
+    const wasm = try buildRecursiveChainModule(allocator, types.max_equivalence_depth);
+    defer allocator.free(wasm);
+    var mod = try zygos.parseAndValidate(allocator, wasm);
+    defer mod.deinit();
+}
+
+test "Validator - recursive type chain past the equivalence depth ceiling is refused" {
+    const allocator = std.testing.allocator;
+    const wasm = try buildRecursiveChainModule(allocator, types.max_equivalence_depth + 1);
+    defer allocator.free(wasm);
+    try std.testing.expectError(error.TypeMismatch, zygos.parseAndValidate(allocator, wasm));
+}
+
+test "Validator - a single large recursive group validates" {
+    const allocator = std.testing.allocator;
+    const group_size: u32 = 20000;
+    var wasm = std.ArrayList(u8).empty;
+    defer wasm.deinit(allocator);
+    try wasm.appendSlice(allocator, &.{ 0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00 });
+    var payload = std.ArrayList(u8).empty;
+    defer payload.deinit(allocator);
+    try appendUleb128(&payload, allocator, 1); // one entry: a single rec group
+    try payload.append(allocator, 0x4E);
+    try appendUleb128(&payload, allocator, group_size);
+    for (0..group_size) |_| try payload.appendSlice(allocator, &.{ 0x60, 0x00, 0x00 });
+    try wasm.append(allocator, 0x01);
+    try appendUleb128(&wasm, allocator, payload.items.len);
+    try wasm.appendSlice(allocator, payload.items);
+    var mod = try zygos.parseAndValidate(allocator, wasm.items);
+    defer mod.deinit();
+}
