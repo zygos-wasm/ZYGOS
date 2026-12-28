@@ -3,6 +3,8 @@ const ir = @import("ir.zig");
 const ng = @import("neuro_graph.zig");
 const z3_mod = @import("formal_verifier_z3.zig");
 
+pub const VerificationState = z3_mod.VerificationState;
+
 const ControlFlowGraph = ir.ControlFlowGraph;
 const BasicBlock = ir.BasicBlock;
 const IrInstr = ir.IrInstr;
@@ -59,6 +61,11 @@ pub const EGraphStats = struct {
     cycles_saved: u32 = 0,
     z3_verified_blocks: usize = 0,
     rollbacks: usize = 0,
+    /// Whether Z3 verification was requested and, when it was, whether
+    /// it actually ran: `.unverified_unavailable` means verification was
+    /// requested but no solver answered, so rewrites were applied
+    /// without proof instead of being silently treated as verified.
+    verification: z3_mod.VerificationState = .not_requested,
 };
 
 pub const SymbolicEGraph = struct {
@@ -418,6 +425,9 @@ pub const SymbolicEGraph = struct {
         try self.collectGlobalSingleDefConstants(cfg);
         var stats = EGraphStats{};
         const z3_ready = if (verify_z3) z3_mod.FormalVerifierZ3.isZ3Available(self.allocator) else false;
+        if (verify_z3) {
+            stats.verification = if (z3_ready) .verified else .unverified_unavailable;
+        }
         for (cfg.blocks.items) |*bb| {
             var backup = std.ArrayListUnmanaged(IrInstr).empty;
             defer backup.deinit(self.allocator);
@@ -657,7 +667,7 @@ pub const SymbolicEGraph = struct {
     /// internal fallback prover may be the deciding party.
     pub fn verifyWithZ3(allocator: std.mem.Allocator, cfg_before: *const ControlFlowGraph, cfg_after: *const ControlFlowGraph) !bool {
         var verifier = z3_mod.FormalVerifierZ3.init(allocator);
-        return (try verifier.proveEquivalence(cfg_before, cfg_after)).isProved();
+        return (try verifier.proveEquivalence(cfg_before, cfg_after)).provedByAnyParty();
     }
 };
 

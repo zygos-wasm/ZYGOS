@@ -42,6 +42,7 @@ pub const NeuroJitMetrics = struct {
     egraph_cycles_saved: u32 = 0,
     egraph_z3_verified_blocks: usize = 0,
     egraph_rollbacks: usize = 0,
+    egraph_verification: neuro_egraph.VerificationState = .not_requested,
     inlined_call_sites: usize = 0,
     unrolled_loops: usize = 0,
     licm_hoisted_loops: usize = 0,
@@ -152,6 +153,7 @@ pub const NeuroSymbolicJit = struct {
         metrics.egraph_cycles_saved = eg_stats.cycles_saved;
         metrics.egraph_z3_verified_blocks = eg_stats.z3_verified_blocks;
         metrics.egraph_rollbacks = eg_stats.rollbacks;
+        metrics.egraph_verification = eg_stats.verification;
 
         var dce_opt = @import("optimizer_p24.zig").SsaOptimizerP24.init(self.allocator);
         _ = dce_opt.runDeadCodeElimination(cfg) catch {};
