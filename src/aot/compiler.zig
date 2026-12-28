@@ -180,7 +180,18 @@ pub const AotCompiler = struct {
         return CompilationCache.computeCacheKey(&digest);
     }
 
+    /// The AOT code generators address a single memory through the
+    /// VmContext's one base/size pair and never read a memory index,
+    /// so a module with more than one memory must not enter AOT
+    /// compilation at all. Callers that asked for AOT receive this
+    /// named error and decide themselves whether to fall back to the
+    /// JIT or the interpreter, which handle multiple memories.
+    pub fn ensureSingleMemory(mod: *const module.Module) !void {
+        if (mod.memoryCount() > 1) return error.MultipleMemoriesUnsupported;
+    }
+
     pub fn compileWithCache(self: *AotCompiler, mod: *const module.Module, source_bytes: ?[]const u8) !AotInstance {
+        try ensureSingleMemory(mod);
         self.last_cache_hit = false;
         const cache = self.cache orelse return try self.compile(mod);
         const pub_key = self.cache_public_key orelse return try self.compile(mod);
@@ -212,6 +223,7 @@ pub const AotCompiler = struct {
     }
 
     pub fn compile(self: *AotCompiler, mod: *const module.Module) !AotInstance {
+        try ensureSingleMemory(mod);
         if (comptime builtin.cpu.arch == .aarch64) {
             // The AAPCS64 backend covers the POSIX AArch64 targets.
             // The Windows ARM64 ABI differs from AAPCS64 and stays
