@@ -21,6 +21,48 @@ pub const Z3Ast = ?*anyopaque;
 pub const Z3Sort = ?*anyopaque;
 pub const Z3Solver = ?*anyopaque;
 
+/// Verdict answered by an SMT solver for a `(check-sat)` query.
+pub const SolverVerdict = enum { sat, unsat };
+
+/// Parses a solver response as a verdict. The verdict is the response's
+/// sole verdict line: a line whose trimmed content is exactly "sat" or
+/// "unsat". An error line, a missing verdict, or more than one verdict
+/// line makes the response unusable and yields null, so callers fail
+/// closed instead of pattern-matching substrings of a response that may
+/// echo the query text.
+pub fn parseSolverVerdict(response: []const u8) ?SolverVerdict {
+    var verdict: ?SolverVerdict = null;
+    var lines = std.mem.splitScalar(u8, response, '\n');
+    while (lines.next()) |raw_line| {
+        const line = std.mem.trim(u8, raw_line, " \t\r");
+        if (line.len == 0) continue;
+        if (std.mem.startsWith(u8, line, "(error")) return null;
+        if (std.mem.eql(u8, line, "sat") or std.mem.eql(u8, line, "unsat")) {
+            if (verdict != null) return null;
+            verdict = if (line[0] == 'u') .unsat else .sat;
+        }
+    }
+    return verdict;
+}
+
+/// Outcome of a proof attempt, with the deciding party kept explicit so
+/// a consumer never receives a bare boolean whose origin is lost.
+pub const ProofResult = enum {
+    /// The SMT solver answered UNSAT to the counterexample query.
+    proved_by_solver,
+    /// The internal fallback prover proved it; no solver verdict took part.
+    proved_by_internal,
+    /// A decider answered without proving: solver SAT, an unusable solver
+    /// answer held fail-closed, or a refutation of the claim.
+    not_proved,
+    /// No solver answered and the internal prover could not decide.
+    solver_unavailable,
+
+    pub fn isProved(self: ProofResult) bool {
+        return self == .proved_by_solver or self == .proved_by_internal;
+    }
+};
+
 pub const Z3NativeApi = struct {
     handle: ?*anyopaque = null,
 
@@ -181,25 +223,28 @@ pub const Z3NativeApi = struct {
         };
     }
 
-    /// Returns dynamic library search candidates for libz3 on the target OS.
+    /// Returns dynamic library candidates for libz3 on the target OS.
+    /// Only fixed locations are probed: bare library names are never
+    /// handed to the loader, so the loader search path (PATH,
+    /// LD_LIBRARY_PATH, working directory) cannot substitute a different
+    /// build for the system one. The one relative entry is the bundled
+    /// Windows tree, resolved against the working directory.
     pub fn libraryCandidates(os_tag: std.Target.Os.Tag) []const [*:0]const u8 {
         return switch (os_tag) {
             .windows => &.{
-                "libz3.dll",
                 "z3_win\\z3-4.13.0-x64-win\\bin\\libz3.dll",
             },
             .macos => &.{
-                "libz3.dylib",
-                "libz3.4.dylib",
                 "/opt/homebrew/lib/libz3.dylib",
                 "/usr/local/lib/libz3.dylib",
             },
             else => &.{
-                "libz3.so.4",
-                "libz3.so",
                 "/usr/lib/x86_64-linux-gnu/libz3.so.4",
+                "/lib/x86_64-linux-gnu/libz3.so.4",
+                "/usr/lib/aarch64-linux-gnu/libz3.so.4",
                 "/usr/local/lib/libz3.so.4",
                 "/usr/local/lib/libz3.so",
+                "/usr/lib/libz3.so.4",
             },
         };
     }
@@ -320,7 +365,7 @@ fn buildBvAst(api: *const Z3NativeApi, ctx: Z3Context, sort32: Z3Sort, cfg: *con
     return written_mask;
 }
 
-pub fn evalSmtLib2InMemory(allocator: std.mem.Allocator, smt_script: []const u8) ?bool {
+pub fn evalSmtLib2InMemory(allocator: std.mem.Allocator, smt_script: []const u8) ?SolverVerdict {
     var api = Z3NativeApi.load() orelse return null;
     defer api.deinit();
 
@@ -334,10 +379,7 @@ pub fn evalSmtLib2InMemory(allocator: std.mem.Allocator, smt_script: []const u8)
     defer api.Z3_del_context(ctx);
 
     const res_ptr = api.Z3_eval_smtlib2_string(ctx, script_z.ptr) orelse return null;
-    const res = std.mem.span(res_ptr);
-    if (std.mem.indexOf(u8, res, "unsat") != null) return true;
-    if (std.mem.indexOf(u8, res, "sat") != null) return false;
-    return null;
+    return parseSolverVerdict(std.mem.span(res_ptr));
 }
 
 pub fn verifyBceBoundInternalFallback(min_val: i64, max_val: i64, mem_offset: u64, access_size: u8, heap_limit: u64) bool {
@@ -592,13 +634,19 @@ fn buildSingleBlockCanonical(
     return true;
 }
 
+/// Verdict of the internal fallback prover: a proof, a refutation
+/// (concrete counterexample or differing canonical forms), or undecided
+/// when the query's shape cannot be evaluated internally at all.
+pub const InternalVerdict = enum { proved, not_proved, undecided };
+
 /// Honest internal fallback prover used only when neither libz3 nor the z3 CLI is available.
 /// Rejects any counterexample found via concrete bitvector evaluation and otherwise requires canonical symbolic proof.
+/// A query it cannot evaluate reports undecided instead of borrowing the answer of a different outcome.
 pub fn proveEquivalenceInternalFallback(
     allocator: std.mem.Allocator,
     cfg_before: *const ControlFlowGraph,
     cfg_after: *const ControlFlowGraph,
-) bool {
+) InternalVerdict {
     const seeds = [_]u64{ 0, 1, 2, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFFF, 0x1234_5678, 0xDEAD_BEEF };
     for (seeds) |seed| {
         var vb = std.AutoHashMap(u16, u64).init(allocator);
@@ -616,25 +664,25 @@ pub fn proveEquivalenceInternalFallback(
         var rb: ?u64 = null;
         var ra: ?u64 = null;
 
-        const ok_b = evalConcreteCfg(allocator, cfg_before, seed, &vb, &lb, &mb, &rb) catch return false;
-        const ok_a = evalConcreteCfg(allocator, cfg_after, seed, &va, &la, &ma, &ra) catch return false;
-        if (!ok_b or !ok_a) return false;
-        if (rb != ra) return false;
+        const ok_b = evalConcreteCfg(allocator, cfg_before, seed, &vb, &lb, &mb, &rb) catch return .undecided;
+        const ok_a = evalConcreteCfg(allocator, cfg_after, seed, &va, &la, &ma, &ra) catch return .undecided;
+        if (!ok_b or !ok_a) return .undecided;
+        if (rb != ra) return .not_proved;
 
         var vit = vb.iterator();
         while (vit.next()) |e| {
             const av = va.get(e.key_ptr.*) orelse (seed ^ (@as(u64, e.key_ptr.*) *% 0x9E3779B97F4A7C15));
-            if (av != e.value_ptr.*) return false;
+            if (av != e.value_ptr.*) return .not_proved;
         }
         var lit = lb.iterator();
         while (lit.next()) |e| {
             const av = la.get(e.key_ptr.*) orelse (seed ^ ((@as(u64, e.key_ptr.*) +% 17) *% 0xBF58476D1CE4E5B9));
-            if (av != e.value_ptr.*) return false;
+            if (av != e.value_ptr.*) return .not_proved;
         }
         var mit = mb.iterator();
         while (mit.next()) |e| {
             const av = ma.get(e.key_ptr.*) orelse (seed ^ e.key_ptr.*);
-            if (av != e.value_ptr.*) return false;
+            if (av != e.value_ptr.*) return .not_proved;
         }
     }
 
@@ -645,21 +693,21 @@ pub fn proveEquivalenceInternalFallback(
     var map_a = std.AutoHashMap(u16, u32).init(allocator);
     defer map_a.deinit();
 
-    const sym_b = buildSingleBlockCanonical(allocator, cfg_before, &nodes, &map_b) catch return false;
-    const sym_a = buildSingleBlockCanonical(allocator, cfg_after, &nodes, &map_a) catch return false;
-    if (!sym_b or !sym_a) return false;
+    const sym_b = buildSingleBlockCanonical(allocator, cfg_before, &nodes, &map_b) catch return .undecided;
+    const sym_a = buildSingleBlockCanonical(allocator, cfg_after, &nodes, &map_a) catch return .undecided;
+    if (!sym_b or !sym_a) return .undecided;
 
     var it = map_b.iterator();
     while (it.next()) |e| {
-        const a_id = map_a.get(e.key_ptr.*) orelse return false;
-        if (a_id != e.value_ptr.*) return false;
+        const a_id = map_a.get(e.key_ptr.*) orelse return .not_proved;
+        if (a_id != e.value_ptr.*) return .not_proved;
     }
     var it2 = map_a.iterator();
     while (it2.next()) |e| {
-        const b_id = map_b.get(e.key_ptr.*) orelse return false;
-        if (b_id != e.value_ptr.*) return false;
+        const b_id = map_b.get(e.key_ptr.*) orelse return .not_proved;
+        if (b_id != e.value_ptr.*) return .not_proved;
     }
-    return true;
+    return .proved;
 }
 
 test "FormalVerifierZ3 internal fallback proves power-of-two mul/div_u/rem_u strength reductions" {
@@ -678,9 +726,9 @@ test "FormalVerifierZ3 internal fallback proves power-of-two mul/div_u/rem_u str
     try cfg_a.blocks.items[a0].addInstr(.{ .op = .i32_shr_u, .dst = .{ .vreg = 2 }, .src1 = .{ .vreg = 0 }, .src2 = .{ .imm_i32 = 3 } });
     try cfg_a.blocks.items[a0].addInstr(.{ .op = .i32_and, .dst = .{ .vreg = 3 }, .src1 = .{ .vreg = 0 }, .src2 = .{ .imm_i32 = 31 } });
 
-    try std.testing.expect(proveEquivalenceInternalFallback(alloc, &cfg_b, &cfg_a));
+    try std.testing.expect(proveEquivalenceInternalFallback(alloc, &cfg_b, &cfg_a) == .proved);
 
     // Non-equivalent mutation must be rejected.
     cfg_a.blocks.items[a0].instructions.items[2].src2 = .{ .imm_i32 = 15 };
-    try std.testing.expect(!proveEquivalenceInternalFallback(alloc, &cfg_b, &cfg_a));
+    try std.testing.expect(proveEquivalenceInternalFallback(alloc, &cfg_b, &cfg_a) == .not_proved);
 }

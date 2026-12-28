@@ -16,6 +16,9 @@ pub const Z3Ast = native.Z3Ast;
 pub const Z3Sort = native.Z3Sort;
 pub const Z3Solver = native.Z3Solver;
 pub const Z3NativeApi = native.Z3NativeApi;
+pub const SolverVerdict = native.SolverVerdict;
+pub const ProofResult = native.ProofResult;
+pub const parseSolverVerdict = native.parseSolverVerdict;
 
 const BufferWriter = emit.BufferWriter;
 
@@ -32,27 +35,29 @@ pub const FormalVerifierZ3 = struct {
     /// produce identical register, local, memory, and return states for all inputs.
     /// Emits SMT-LIB2 equivalence queries searching for counterexamples via Z3.
     /// Fails closed on cyclic CFGs, opaque side effects, or unavailable solvers.
+    /// The result names the deciding party: a solver proof is never
+    /// indistinguishable from an internal fallback proof.
     fn is64BitIrOp(op: ir.IrOpcode) bool {
         return emit.is64BitIrOp(op);
     }
 
-    pub fn proveEquivalence(self: *FormalVerifierZ3, cfg_before: *const ControlFlowGraph, cfg_after: *const ControlFlowGraph) !bool {
-        if (cfg_before.blocks.items.len == 0 and cfg_after.blocks.items.len == 0) return true;
-        if (cfg_before.blocks.items.len == 0 or cfg_after.blocks.items.len == 0) return false;
+    pub fn proveEquivalence(self: *FormalVerifierZ3, cfg_before: *const ControlFlowGraph, cfg_after: *const ControlFlowGraph) !ProofResult {
+        if (cfg_before.blocks.items.len == 0 and cfg_after.blocks.items.len == 0) return .proved_by_internal;
+        if (cfg_before.blocks.items.len == 0 or cfg_after.blocks.items.len == 0) return .not_proved;
 
         // Fast native Z3 path for single-block 32-bit pure vreg CFGs
         if (self.proveViaZ3Native(cfg_before, cfg_after)) |native_res| {
-            return native_res;
+            return if (native_res) .proved_by_solver else .not_proved;
         }
 
         // Acyclic CFG structural check + topological order (fail closed on loops/opaque ops)
         var topo_b = std.ArrayList(u32).empty;
         defer topo_b.deinit(self.allocator);
-        if (!try self.analyzeAcyclicCfg(cfg_before, &topo_b)) return false;
+        if (!try self.analyzeAcyclicCfg(cfg_before, &topo_b)) return .not_proved;
 
         var topo_a = std.ArrayList(u32).empty;
         defer topo_a.deinit(self.allocator);
-        if (!try self.analyzeAcyclicCfg(cfg_after, &topo_a)) return false;
+        if (!try self.analyzeAcyclicCfg(cfg_after, &topo_a)) return .not_proved;
 
         var widths_b = std.AutoHashMap(u16, u8).init(self.allocator);
         defer widths_b.deinit();
@@ -100,11 +105,11 @@ pub const FormalVerifierZ3 = struct {
         defer state_a.deinit();
 
         self.emitCfgSmt(cfg_before, &topo_b, "b", &widths_b, &shared_inputs, uses_mem, &writer, &state_b) catch |err| switch (err) {
-            error.UnsupportedOpcode, error.UnsupportedOperand => return false,
+            error.UnsupportedOpcode, error.UnsupportedOperand => return .not_proved,
             else => return err,
         };
         self.emitCfgSmt(cfg_after, &topo_a, "a", &widths_a, &shared_inputs, uses_mem, &writer, &state_a) catch |err| switch (err) {
-            error.UnsupportedOpcode, error.UnsupportedOperand => return false,
+            error.UnsupportedOpcode, error.UnsupportedOperand => return .not_proved,
             else => return err,
         };
 
@@ -117,8 +122,8 @@ pub const FormalVerifierZ3 = struct {
         const both_return = (state_b.ret_sym != null and state_a.ret_sym != null);
         // Compare return values if either CFG returns explicitly
         if (state_b.ret_sym != null or state_a.ret_sym != null) {
-            if (state_b.ret_sym == null or state_a.ret_sym == null) return false;
-            if (state_b.ret_width != state_a.ret_width) return false;
+            if (state_b.ret_sym == null or state_a.ret_sym == null) return .not_proved;
+            if (state_b.ret_width != state_a.ret_width) return .not_proved;
             try clauses.append(self.allocator, try std.fmt.allocPrint(self.allocator, "(= {s} {s})", .{ state_b.ret_sym.?, state_a.ret_sym.? }));
         }
 
@@ -129,10 +134,10 @@ pub const FormalVerifierZ3 = struct {
                 const r = entry.key_ptr.*;
                 const wb = state_b.vreg_width.get(r) orelse (written_vregs.get(r) orelse 32);
                 const wa = state_a.vreg_width.get(r) orelse (written_vregs.get(r) orelse 32);
-                if (wb != wa) return false;
+                if (wb != wa) return .not_proved;
                 const sym_b = state_b.vreg_sym.get(r) orelse state_b.initialVregSym(r);
                 const sym_a = state_a.vreg_sym.get(r) orelse state_a.initialVregSym(r);
-                if (sym_b == null or sym_a == null) return false;
+                if (sym_b == null or sym_a == null) return .not_proved;
                 try clauses.append(self.allocator, try std.fmt.allocPrint(self.allocator, "(= {s} {s})", .{ sym_b.?, sym_a.? }));
             }
         }
@@ -143,7 +148,7 @@ pub const FormalVerifierZ3 = struct {
             const l = entry.key_ptr.*;
             const sym_b = state_b.local_sym.get(l) orelse state_b.initialLocalSym(l);
             const sym_a = state_a.local_sym.get(l) orelse state_a.initialLocalSym(l);
-            if (sym_b == null or sym_a == null) return false;
+            if (sym_b == null or sym_a == null) return .not_proved;
             try clauses.append(self.allocator, try std.fmt.allocPrint(self.allocator, "(= {s} {s})", .{ sym_b.?, sym_a.? }));
         }
 
@@ -151,7 +156,7 @@ pub const FormalVerifierZ3 = struct {
             try clauses.append(self.allocator, try std.fmt.allocPrint(self.allocator, "(= {s} {s})", .{ state_b.mem_sym, state_a.mem_sym }));
         }
 
-        if (clauses.items.len == 0) return true;
+        if (clauses.items.len == 0) return .proved_by_internal;
 
         try writer.writeAll("\n; Search for any output/local/memory counterexample\n");
         if (clauses.items.len == 1) {
@@ -166,13 +171,17 @@ pub const FormalVerifierZ3 = struct {
         try writer.writeAll("(check-sat)\n");
 
         const solver_result = try self.solveSmtViaZ3SolverProcess(smt_query.items);
-        if (solver_result) |unsat_proof| {
-            return unsat_proof;
+        if (solver_result) |verdict| {
+            return if (verdict == .unsat) .proved_by_solver else .not_proved;
         }
         if (!isZ3Available(self.allocator)) {
-            return native.proveEquivalenceInternalFallback(self.allocator, cfg_before, cfg_after);
+            return switch (native.proveEquivalenceInternalFallback(self.allocator, cfg_before, cfg_after)) {
+                .proved => .proved_by_internal,
+                .not_proved => .not_proved,
+                .undecided => .solver_unavailable,
+            };
         }
-        return false;
+        return .not_proved;
     }
 
     const BlockVisitState = enum { unvisited, visiting, visited };
@@ -629,37 +638,38 @@ pub const FormalVerifierZ3 = struct {
 
     pub const NativeArch = lowering.NativeArch;
 
-    pub fn verifyLoweringEquivalence(self: *FormalVerifierZ3, ir_op: ir.IrOpcode, native_opcode: []const u8, arch: NativeArch) !bool {
+    pub fn verifyLoweringEquivalence(self: *FormalVerifierZ3, ir_op: ir.IrOpcode, native_opcode: []const u8, arch: NativeArch) !ProofResult {
         return lowering.verifyLoweringEquivalence(self.allocator, ir_op, native_opcode, arch);
     }
 
-    pub fn verifyTableBoundsInvariant(self: *FormalVerifierZ3, has_explicit_trap_on_oob: bool) !bool {
+    pub fn verifyTableBoundsInvariant(self: *FormalVerifierZ3, has_explicit_trap_on_oob: bool) !ProofResult {
         return lowering.verifyTableBoundsInvariant(self.allocator, has_explicit_trap_on_oob);
     }
 
-    pub fn findZ3Executable() []const u8 {
+    pub fn findZ3Executable() ?[]const u8 {
         return lowering.findZ3Executable();
     }
 
-    pub fn solveSmtViaZ3SolverProcess(self: *FormalVerifierZ3, smt_script: []const u8) !?bool {
+    pub fn evalSmtLib2InMemory(allocator: std.mem.Allocator, smt_script: []const u8) ?SolverVerdict {
+        return native.evalSmtLib2InMemory(allocator, smt_script);
+    }
+
+    pub fn solveSmtViaZ3SolverProcess(self: *FormalVerifierZ3, smt_script: []const u8) !?SolverVerdict {
         return lowering.solveSmtViaZ3SolverProcess(self.allocator, smt_script);
     }
 
+    pub fn solveSmtViaZ3CliProcess(self: *FormalVerifierZ3, smt_script: []const u8) !?SolverVerdict {
+        return lowering.solveSmtViaZ3CliProcess(self.allocator, smt_script);
+    }
+
+    /// True only when a solver genuinely answers: the native library
+    /// loads, or a validated CLI binary passes the identity handshake.
     pub fn isZ3Available(allocator: std.mem.Allocator) bool {
-        if (native.Z3NativeApi.load()) |loaded| {
-            var api = loaded;
-            api.deinit();
-            return true;
-        }
-        const probe = "(set-logic QF_BV)\n(check-sat)\n";
-        if (lowering.solveSmtViaZ3SolverProcess(allocator, probe) catch null) |_| {
-            return true;
-        }
-        return false;
+        return lowering.isSolverAvailable(allocator);
     }
 
     /// Formally verifies GVN/CSE rewrites by proving full bitvector semantic equivalence.
-    pub fn verifyGvnPass(self: *FormalVerifierZ3, cfg_before: *const ControlFlowGraph, cfg_after: *const ControlFlowGraph) !bool {
+    pub fn verifyGvnPass(self: *FormalVerifierZ3, cfg_before: *const ControlFlowGraph, cfg_after: *const ControlFlowGraph) !ProofResult {
         return self.proveEquivalence(cfg_before, cfg_after);
     }
 
@@ -670,12 +680,12 @@ pub const FormalVerifierZ3 = struct {
         cfg_before: *const ControlFlowGraph,
         cfg_after: *const ControlFlowGraph,
         loop_header_after: u32,
-    ) !bool {
-        if (loop_header_after >= cfg_after.blocks.items.len) return false;
+    ) !ProofResult {
+        if (loop_header_after >= cfg_after.blocks.items.len) return .not_proved;
         const header_after = &cfg_after.blocks.items[loop_header_after];
-        if (header_after.predecessors.items.len == 0) return false;
+        if (header_after.predecessors.items.len == 0) return .not_proved;
         const preheader_id = header_after.predecessors.items[0];
-        if (preheader_id >= cfg_after.blocks.items.len) return false;
+        if (preheader_id >= cfg_after.blocks.items.len) return .not_proved;
 
         var loop_writes = std.AutoHashMap(u16, void).init(self.allocator);
         defer loop_writes.deinit();
@@ -689,12 +699,12 @@ pub const FormalVerifierZ3 = struct {
         for (ph_bb.instructions.items) |ins| {
             if (ins.op == .jump or ins.op == .nop) continue;
             if (ins.op == .i32_store or ins.op == .i64_store or ins.op == .i32_div_s or ins.op == .i32_div_u or ins.op == .i32_rem_s or ins.op == .i32_rem_u or ins.op == .call or ins.op == .unreachable_trap) {
-                return false;
+                return .not_proved;
             }
-            if ((ins.op == .i32_load or ins.op == .i64_load) and loop_mem_writes) return false;
-            if (ins.src1 == .vreg and loop_writes.contains(ins.src1.vreg)) return false;
-            if (ins.src2 == .vreg and loop_writes.contains(ins.src2.vreg)) return false;
-            if (ins.dst == .vreg and loop_writes.contains(ins.dst.vreg)) return false;
+            if ((ins.op == .i32_load or ins.op == .i64_load) and loop_mem_writes) return .not_proved;
+            if (ins.src1 == .vreg and loop_writes.contains(ins.src1.vreg)) return .not_proved;
+            if (ins.src2 == .vreg and loop_writes.contains(ins.src2.vreg)) return .not_proved;
+            if (ins.dst == .vreg and loop_writes.contains(ins.dst.vreg)) return .not_proved;
         }
 
         // Flatten single-pass acyclic trace (preheader + loop header body) for Z3 proof.
@@ -731,8 +741,8 @@ pub const FormalVerifierZ3 = struct {
         mem_offset: u64,
         access_size: u8,
         heap_limit: u64,
-    ) !bool {
-        if (min_val < 0 or max_val < min_val or max_val > std.math.maxInt(u32)) return false;
+    ) !ProofResult {
+        if (min_val < 0 or max_val < min_val or max_val > std.math.maxInt(u32)) return .not_proved;
 
         var smt_query = std.ArrayList(u8).empty;
         defer smt_query.deinit(self.allocator);
@@ -751,12 +761,15 @@ pub const FormalVerifierZ3 = struct {
         );
         try writer.writeAll("(check-sat)\n");
 
-        if (try self.solveSmtViaZ3SolverProcess(smt_query.items)) |unsat_proof| {
-            return unsat_proof;
+        if (try self.solveSmtViaZ3SolverProcess(smt_query.items)) |verdict| {
+            return if (verdict == .unsat) .proved_by_solver else .not_proved;
         }
         if (!isZ3Available(self.allocator)) {
-            return native.verifyBceBoundInternalFallback(min_val, max_val, mem_offset, access_size, heap_limit);
+            return if (native.verifyBceBoundInternalFallback(min_val, max_val, mem_offset, access_size, heap_limit))
+                .proved_by_internal
+            else
+                .not_proved;
         }
-        return false;
+        return .not_proved;
     }
 };
