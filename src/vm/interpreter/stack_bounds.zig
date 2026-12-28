@@ -10,11 +10,16 @@
 //! POSIX the same measurement: the real bounds of the current thread's
 //! stack, with a named reserve kept free above the low bound.
 //!
-//! Fallback contract: when the platform cannot report the bounds, or the
-//! current frame does not run on the OS thread stack at all (continuation
-//! and fiber stacks live on the heap), the verdict is not_applicable and
-//! the caller keeps its previous fixed-budget behavior. The ceiling never
-//! disappears; it only gets measured instead of guessed where possible.
+//! Fallback contract: when the platform cannot report the thread bounds,
+//! the verdict is not_applicable and the caller keeps its previous
+//! fixed-budget behavior. That fallback only covers frames running on the
+//! OS thread stack. A frame inside a continuation runs on the
+//! continuation's own fiber stack, which lives on the heap, and the caller
+//! passes that allocation in: the verdict then measures against the
+//! fiber's real bounds and fails closed, because the fixed budget (2 MiB)
+//! is larger than the fiber stack itself (1 MiB) and cannot protect it.
+//! The ceiling never disappears; it only gets measured instead of guessed
+//! where possible.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -42,10 +47,39 @@ threadlocal var bounds_cache: ?ThreadStackBounds = null;
 threadlocal var bounds_queried: bool = false;
 
 /// Headroom verdict for a frame at `current_sp` on the current thread.
-pub fn posixHeadroomVerdict(current_sp: usize) HeadroomVerdict {
+///
+/// When `continuation_stack` is the fiber stack allocation of the
+/// continuation the frame is executing in, the verdict is measured
+/// against that allocation's bounds instead of the thread's. The frame
+/// does not run on the OS thread stack at all in that state, so the
+/// thread measurement cannot cover it; and a frame outside the fiber's
+/// own bounds means that stack is already blown, which fails closed as
+/// overflow rather than exempting the frame from measurement. Outside a
+/// continuation, a frame outside the reported thread bounds stays
+/// not_applicable: the measurement does not cover the frame (a
+/// host-provided stack, for example), and the caller's fixed budget
+/// remains the guard there.
+pub fn posixHeadroomVerdict(current_sp: usize, continuation_stack: ?[]const u8) HeadroomVerdict {
+    if (continuation_stack) |stack| {
+        if (stack.len > 0) {
+            const low = @intFromPtr(stack.ptr);
+            return measuredHeadroomVerdict(current_sp, low, low + stack.len);
+        }
+    }
     const bounds = currentThreadStackBounds() orelse return .not_applicable;
     if (current_sp < bounds.low or current_sp >= bounds.high) return .not_applicable;
-    if (current_sp - bounds.low < native_stack_reserve_bytes) return .overflow;
+    return measuredHeadroomVerdict(current_sp, bounds.low, bounds.high);
+}
+
+/// Headroom verdict for a frame at `current_sp` against the known bounds
+/// [low, high) of the stack it is executing on. The bounds are not in
+/// doubt here: they are the real extent of the executing stack. A frame
+/// outside them is not "no measurement applies"; the stack is already
+/// blown or the pointer is corrupt, and the verdict fails closed as
+/// overflow.
+pub fn measuredHeadroomVerdict(current_sp: usize, low: usize, high: usize) HeadroomVerdict {
+    if (current_sp < low or current_sp >= high) return .overflow;
+    if (current_sp - low < native_stack_reserve_bytes) return .overflow;
     return .ok;
 }
 
@@ -116,4 +150,44 @@ fn queryThreadStackBounds() ?ThreadStackBounds {
         return .{ .low = high - stack_size, .high = high };
     }
     return null;
+}
+
+test "measured headroom verdict: frame deep inside the bounds is ok" {
+    const low: usize = 0x1000_0000;
+    const high: usize = low + 1024 * 1024;
+    try std.testing.expectEqual(HeadroomVerdict.ok, measuredHeadroomVerdict(high - 4096, low, high));
+    try std.testing.expectEqual(HeadroomVerdict.ok, measuredHeadroomVerdict(low + native_stack_reserve_bytes, low, high));
+}
+
+test "measured headroom verdict: frame inside the reserve is overflow" {
+    const low: usize = 0x1000_0000;
+    const high: usize = low + 1024 * 1024;
+    try std.testing.expectEqual(HeadroomVerdict.overflow, measuredHeadroomVerdict(low + native_stack_reserve_bytes - 1, low, high));
+    try std.testing.expectEqual(HeadroomVerdict.overflow, measuredHeadroomVerdict(low, low, high));
+}
+
+test "measured headroom verdict: frame outside the bounds fails closed" {
+    const low: usize = 0x1000_0000;
+    const high: usize = low + 1024 * 1024;
+    // Below the low bound and at or above the high bound: against the
+    // bounds of the stack the frame claims to run on, both are overflow,
+    // never not_applicable.
+    try std.testing.expectEqual(HeadroomVerdict.overflow, measuredHeadroomVerdict(low - 1, low, high));
+    try std.testing.expectEqual(HeadroomVerdict.overflow, measuredHeadroomVerdict(0, low, high));
+    try std.testing.expectEqual(HeadroomVerdict.overflow, measuredHeadroomVerdict(high, low, high));
+    try std.testing.expectEqual(HeadroomVerdict.overflow, measuredHeadroomVerdict(high + 4096, low, high));
+}
+
+test "headroom verdict: a continuation stack is measured against its own bounds" {
+    // A fake fiber allocation on the heap: a frame in its middle is not
+    // on the OS thread stack, yet the verdict measures it against the
+    // allocation and finds real headroom; a frame below the allocation,
+    // or inside its reserve, fails closed.
+    const stack = try std.testing.allocator.alloc(u8, 1024 * 1024);
+    defer std.testing.allocator.free(stack);
+    const low = @intFromPtr(stack.ptr);
+    const mid = low + stack.len / 2;
+    try std.testing.expectEqual(HeadroomVerdict.ok, posixHeadroomVerdict(mid, stack));
+    try std.testing.expectEqual(HeadroomVerdict.overflow, posixHeadroomVerdict(low - 1, stack));
+    try std.testing.expectEqual(HeadroomVerdict.overflow, posixHeadroomVerdict(low + 1024, stack));
 }

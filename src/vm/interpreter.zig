@@ -227,8 +227,10 @@ pub const Interpreter = struct {
         }
         if (comptime builtin.os.tag == .linux or builtin.os.tag == .macos) {
             // POSIX parity with the Windows branch: measure against the
-            // real thread stack bounds; not_applicable falls through.
-            switch (stack_bounds.posixHeadroomVerdict(current_sp)) {
+            // real bounds of the executing stack (the active continuation's
+            // fiber stack, or the OS thread stack). not_applicable falls through.
+            const cont_stack: ?[]const u8 = if (self.store.active_continuation) |cont| cont.stack_memory else null;
+            switch (stack_bounds.posixHeadroomVerdict(current_sp, cont_stack)) {
                 .overflow => return error.CallStackOverflow,
                 .ok => return,
                 .not_applicable => {},
