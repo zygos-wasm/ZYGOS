@@ -205,6 +205,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/altstack_hard_case_test.zig", .step_name = "altstack-hard-case-test", .step_desc = "Run alternate signal stack hard case tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/safepoint_dos_test.zig", .step_name = "safepoint-dos-test", .step_desc = "Run JIT Tier 2 Safepoint & Anti-DoS Preemption tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi_preview3_real_http_test.zig", .step_name = "wasi-p3-real-http-test", .step_desc = "Run WASI 0.3 Preview 3 Async Streams, HTTP/2 Multiplexing, and QUIC/HTTP/3 tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/tenant_quota_rollback_test.zig", .step_name = "tenant-quota-rollback-test", .step_desc = "Run Tenant Quota Rollback Exactly-Once tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/tenant_quota_isolation_test.zig", .step_name = "tenant-quota-test", .step_desc = "Run Granular Tenant Quota & Process Isolation (cgroups v2 / Job Objects) tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/unikernel_test.zig", .step_name = "unikernel-test", .step_desc = "Run Bare-Metal Unikernel Ring 0, UEFI Bootloader & VirtIO-Net tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/zkwasm_stark_test.zig", .step_name = "zkwasm-test", .step_desc = "Run zkWASM Goldilocks STARK & FRI Zero-Knowledge Proof tests", .install_bin = false, .in_test_step = true },

@@ -333,19 +333,19 @@ pub fn instantiateUnchecked(
         if (store.tenant_quota) |tq| {
             if (!tq.reserveTableElements(initial_elems)) return error.TenantQuotaExceeded;
         }
-        errdefer if (store.tenant_quota) |tq| tq.releaseTableElements(initial_elems);
+        var table_transferred = false;
+        errdefer if (!table_transferred) if (store.tenant_quota) |tq| tq.releaseTableElements(initial_elems);
         var table_inst = try TableInstance.init(allocator, t.ref_type, t.limits);
         table_inst.ref_meta = types.RefMeta.resolve(t.ref_type.toValType(), t.ref_meta);
         table_inst.owner_types = instance.types;
-        var table_transferred = false;
         errdefer if (!table_transferred) table_inst.deinit(allocator);
-        if (store.tenant_quota) |tq| {
-            table_inst.tenant_quota = tq.ref();
-        }
         const addr = @as(u32, @intCast(store.tables.items.len));
         try store.tables.append(allocator, table_inst);
         table_transferred = true;
         attached.tables += 1;
+        if (store.tenant_quota) |tq| {
+            store.tables.items[addr].tenant_quota = tq.ref();
+        }
         try allocated_tables.append(allocator, addr);
     }
     if (allocated_tables.items.len > 0) {
@@ -361,17 +361,17 @@ pub fn instantiateUnchecked(
         if (store.tenant_quota) |tq| {
             if (!tq.reserveMemory(initial_bytes)) return error.TenantQuotaExceeded;
         }
-        errdefer if (store.tenant_quota) |tq| tq.releaseMemory(initial_bytes);
-        var mem_inst = try MemoryInstance.init(allocator, m.limits);
         var mem_transferred = false;
+        errdefer if (!mem_transferred) if (store.tenant_quota) |tq| tq.releaseMemory(initial_bytes);
+        var mem_inst = try MemoryInstance.init(allocator, m.limits);
         errdefer if (!mem_transferred) mem_inst.deinit(allocator);
-        if (store.tenant_quota) |tq| {
-            mem_inst.tenant_quota = tq.ref();
-        }
         const addr = @as(u32, @intCast(store.mems.items.len));
         try store.mems.append(allocator, mem_inst);
         mem_transferred = true;
         attached.mems += 1;
+        if (store.tenant_quota) |tq| {
+            store.mems.items[addr].tenant_quota = tq.ref();
+        }
         try allocated_mems.append(allocator, addr);
     }
     if (allocated_mems.items.len > 0) {
