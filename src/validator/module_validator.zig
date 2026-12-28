@@ -90,39 +90,48 @@ fn validateMetaBound(vt: ValType, meta: types.RefMeta, max_type_idx: usize) bool
 }
 
 pub fn validateTypes(mod: *const Module) WasmError!void {
-    for (mod.types, 0..) |ct, i| {
-        var rec_end: usize = i + 1;
-        while (rec_end < mod.types.len and mod.types[rec_end].rec_group_id == ct.rec_group_id) {
-            rec_end += 1;
+    // Types are visited group by group and the end of each recursive
+    // group is computed once, so the cost of this pass stays linear in
+    // the number of types instead of growing with the square of the
+    // largest group.
+    var group_start: usize = 0;
+    while (group_start < mod.types.len) {
+        const group_id = mod.types[group_start].rec_group_id;
+        var group_end: usize = group_start + 1;
+        while (group_end < mod.types.len and mod.types[group_end].rec_group_id == group_id) {
+            group_end += 1;
         }
-        switch (ct.def) {
-            .func => |f| {
-                for (f.params, 0..) |p, pi| {
-                    if (!validateMetaBound(p, f.paramMetaAt(pi), rec_end)) return error.ValidationError;
-                }
-                for (f.results, 0..) |r, ri| {
-                    if (!validateMetaBound(r, f.resultMetaAt(ri), rec_end)) return error.ValidationError;
-                }
-            },
-            .struct_type => |s| {
-                for (s.fields) |fld| {
-                    if (fld.storage == .val and !validateMetaBound(fld.storage.val, fld.ref_meta, rec_end)) {
+        for (mod.types[group_start..group_end], group_start..) |ct, i| {
+            switch (ct.def) {
+                .func => |f| {
+                    for (f.params, 0..) |p, pi| {
+                        if (!validateMetaBound(p, f.paramMetaAt(pi), group_end)) return error.ValidationError;
+                    }
+                    for (f.results, 0..) |r, ri| {
+                        if (!validateMetaBound(r, f.resultMetaAt(ri), group_end)) return error.ValidationError;
+                    }
+                },
+                .struct_type => |s| {
+                    for (s.fields) |fld| {
+                        if (fld.storage == .val and !validateMetaBound(fld.storage.val, fld.ref_meta, group_end)) {
+                            return error.ValidationError;
+                        }
+                    }
+                },
+                .array => |a| {
+                    if (a.element.storage == .val and !validateMetaBound(a.element.storage.val, a.element.ref_meta, group_end)) {
                         return error.ValidationError;
                     }
-                }
-            },
-            .array => |a| {
-                if (a.element.storage == .val and !validateMetaBound(a.element.storage.val, a.element.ref_meta, rec_end)) {
-                    return error.ValidationError;
-                }
-            },
+                },
+            }
+            if (ct.super_types.len > 1) return error.ValidationError;
+            for (ct.super_types) |st_idx| {
+                if (st_idx >= mod.types.len or st_idx >= i) return error.ValidationError;
+                if (mod.types[st_idx].is_final) return error.ValidationError;
+                if (!ct.matchesSupertypeStructurally(mod.types[st_idx], mod.types)) return error.ValidationError;
+            }
         }
-        if (ct.super_types.len > 1) return error.ValidationError;
-        for (ct.super_types) |st_idx| {
-            if (st_idx >= mod.types.len or st_idx >= i) return error.ValidationError;
-            if (mod.types[st_idx].is_final) return error.ValidationError;
-            if (!ct.matchesSupertypeStructurally(mod.types[st_idx], mod.types)) return error.ValidationError;
-        }
+        group_start = group_end;
     }
     for (mod.functions) |ft_idx| {
         if (ft_idx >= mod.types.len) return error.ValidationError;
