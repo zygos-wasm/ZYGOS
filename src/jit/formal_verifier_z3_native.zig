@@ -6,6 +6,11 @@ const emit = @import("formal_verifier_z3_emit.zig");
 
 pub const ControlFlowGraph = ir.ControlFlowGraph;
 
+const internal = @import("formal_verifier_z3_internal.zig");
+pub const InternalVerdict = internal.InternalVerdict;
+pub const proveEquivalenceInternalFallback = internal.proveEquivalenceInternalFallback;
+pub const verifyBceBoundInternalFallback = internal.verifyBceBoundInternalFallback;
+
 extern "kernel32" fn LoadLibraryA(lpLibFileName: [*:0]const u8) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn GetProcAddress(hModule: ?*anyopaque, lpProcName: [*:0]const u8) callconv(.winapi) ?*const anyopaque;
 extern "kernel32" fn FreeLibrary(hLibModule: ?*anyopaque) callconv(.winapi) c_int;
@@ -47,21 +52,78 @@ pub fn parseSolverVerdict(response: []const u8) ?SolverVerdict {
 
 /// Outcome of a proof attempt, with the deciding party kept explicit so
 /// a consumer never receives a bare boolean whose origin is lost.
+/// Refutation, indecision, and solver failure are distinct outcomes.
 pub const ProofResult = enum {
     /// The SMT solver answered UNSAT to the counterexample query.
     proved_by_solver,
     /// The internal fallback prover proved it; no solver verdict took part.
     proved_by_internal,
-    /// A decider answered without proving: solver SAT, an unusable solver
-    /// answer held fail-closed, or a refutation of the claim.
-    not_proved,
+    /// The SMT solver answered SAT to the counterexample query.
+    refuted_by_solver,
+    /// The internal fallback refuted the claim: a concrete counterexample
+    /// or a structural mismatch decided it without any solver.
+    refuted_by_internal,
+    /// A solver route answered without a verdict ("unknown", a timeout
+    /// shape, or content carrying no verdict): the claim is undecided.
+    inconclusive,
+    /// A solver route failed to execute: non-zero exit, an SMT error
+    /// line, or a broken response channel.
+    solver_error,
     /// No solver answered and the internal prover could not decide.
     solver_unavailable,
 
-    pub fn isProved(self: ProofResult) bool {
+    /// True when either party proved the claim. This deliberately erases
+    /// provenance; call sites that gate on a solver verdict must compare
+    /// against `.proved_by_solver` directly, never through this helper.
+    pub fn provedByAnyParty(self: ProofResult) bool {
         return self == .proved_by_solver or self == .proved_by_internal;
     }
 };
+
+/// Outcome of one solver query, with the failure shapes kept apart:
+/// a verdict, an explicit non-verdict answer, output without any
+/// verdict, error output, an execution failure, or no reachable route.
+pub const SolverOutcome = union(enum) {
+    verdict: SolverVerdict,
+    unknown_answer,
+    no_verdict,
+    error_output,
+    exec_failure,
+    unavailable,
+};
+
+/// Route that produced a solver outcome.
+pub const SolverRoute = enum { native_library, cli_process };
+
+/// One solver query's outcome plus the route that produced it; a null
+/// route means no route was ever reached.
+pub const SolverReport = struct {
+    outcome: SolverOutcome = .unavailable,
+    route: ?SolverRoute = null,
+};
+
+/// Whether an opt-in verified optimization actually ran its proofs:
+/// never requested, verified, or requested but skipped because the
+/// solver was unreachable or the shape unsupported. Skips are reported,
+/// never silent.
+pub const VerificationState = enum {
+    not_requested,
+    verified,
+    unverified_unavailable,
+    unverified_unsupported,
+};
+
+/// Map a solver outcome onto the public proof taxonomy. An unavailable
+/// outcome maps to `.solver_unavailable`; callers that own an internal
+/// fallback intercept that outcome before mapping.
+pub fn proofResultForSolverOutcome(outcome: SolverOutcome) ProofResult {
+    return switch (outcome) {
+        .verdict => |v| if (v == .unsat) .proved_by_solver else .refuted_by_solver,
+        .unknown_answer, .no_verdict => .inconclusive,
+        .error_output, .exec_failure => .solver_error,
+        .unavailable => .solver_unavailable,
+    };
+}
 
 pub const Z3NativeApi = struct {
     handle: ?*anyopaque = null,
@@ -207,12 +269,17 @@ pub const Z3NativeApi = struct {
             };
         }
         const h: *anyopaque = blk: {
+            if (comptime builtin.os.tag == .windows) {
+                // The bundled tree is anchored at the executable's own
+                // directory, never at the process working directory: a
+                // bare relative load would let any directory the process
+                // happens to start in substitute a different library.
+                if (loadBundledLibrary()) |ptr| break :blk ptr;
+                return null;
+            }
+            if (loadHomeLibrary()) |ptr| break :blk ptr;
             for (libraryCandidates(builtin.os.tag)) |candidate| {
-                const loaded = if (comptime builtin.os.tag == .windows)
-                    LoadLibraryA(candidate)
-                else
-                    dlopen(candidate, 1);
-                if (loaded) |ptr| break :blk ptr;
+                if (dlopen(candidate, 1)) |ptr| break :blk ptr;
             }
             return null;
         };
@@ -223,20 +290,57 @@ pub const Z3NativeApi = struct {
         };
     }
 
+    /// Bundled Windows tree, relative to the executable's directory.
+    /// The version is pinned by the directory name.
+    pub const bundled_library_rel = "z3_win\\z3-4.13.0-x64-win\\bin\\libz3.dll";
+
+    /// Loads the bundled Windows library anchored at the executable's
+    /// own directory. Returns null when the anchor or the library is
+    /// missing; there is deliberately no working-directory fallback.
+    fn loadBundledLibrary() ?*anyopaque {
+        const io = std.Options.debug_io;
+        var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const dir_len = std.process.executableDirPath(io, &dir_buf) catch return null;
+        var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const path = std.fmt.bufPrintSentinel(&path_buf, "{s}\\{s}", .{ dir_buf[0..dir_len], bundled_library_rel }, 0) catch return null;
+        return LoadLibraryA(path.ptr);
+    }
+
+    /// Probes per-user fixed install locations (Nix profile, Conda)
+    /// under the home directory. POSIX only; every candidate is built
+    /// as an absolute path and handed straight to the loader.
+    fn loadHomeLibrary() ?*anyopaque {
+        if (comptime builtin.os.tag == .windows) return null;
+        const home = std.c.getenv("HOME") orelse return null;
+        const home_slice = std.mem.span(home);
+        if (home_slice.len == 0) return null;
+        const lib_name = if (comptime builtin.os.tag == .macos) "libz3.dylib" else "libz3.so";
+        const bases = [_][]const u8{ ".nix-profile/lib", "miniconda3/lib", "anaconda3/lib" };
+        for (bases) |base| {
+            var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+            const path = std.fmt.bufPrintSentinel(&path_buf, "{s}/{s}/{s}", .{ home_slice, base, lib_name }, 0) catch continue;
+            if (dlopen(path.ptr, 1)) |ptr| return ptr;
+        }
+        return null;
+    }
+
     /// Returns dynamic library candidates for libz3 on the target OS.
     /// Only fixed locations are probed: bare library names are never
     /// handed to the loader, so the loader search path (PATH,
     /// LD_LIBRARY_PATH, working directory) cannot substitute a different
     /// build for the system one. The one relative entry is the bundled
-    /// Windows tree, resolved against the working directory.
+    /// Windows tree, which `load` anchors at the executable's directory.
     pub fn libraryCandidates(os_tag: std.Target.Os.Tag) []const [*:0]const u8 {
         return switch (os_tag) {
             .windows => &.{
-                "z3_win\\z3-4.13.0-x64-win\\bin\\libz3.dll",
+                bundled_library_rel,
             },
             .macos => &.{
                 "/opt/homebrew/lib/libz3.dylib",
                 "/usr/local/lib/libz3.dylib",
+                "/opt/local/lib/libz3.dylib",
+                "/opt/anaconda3/lib/libz3.dylib",
+                "/opt/miniconda3/lib/libz3.dylib",
             },
             else => &.{
                 "/usr/lib/x86_64-linux-gnu/libz3.so.4",
@@ -245,6 +349,11 @@ pub const Z3NativeApi = struct {
                 "/usr/local/lib/libz3.so.4",
                 "/usr/local/lib/libz3.so",
                 "/usr/lib/libz3.so.4",
+                "/usr/lib64/libz3.so.4",
+                "/usr/lib64/libz3.so",
+                "/usr/lib/libz3.so",
+                "/opt/anaconda3/lib/libz3.so",
+                "/opt/miniconda3/lib/libz3.so",
             },
         };
     }
@@ -268,6 +377,9 @@ pub fn proveViaZ3Native(cfg1: *const ControlFlowGraph, cfg2: *const ControlFlowG
 
     var api = Z3NativeApi.load() orelse return null;
     defer api.deinit();
+    // Loading the library is not enough: the route is trusted only
+    // after it passes the nonce identity probes below.
+    if (!apiPassesIdentityProbes(&api)) return null;
 
     const cfg = api.Z3_mk_config();
     defer api.Z3_del_config(cfg);
@@ -382,353 +494,182 @@ pub fn evalSmtLib2InMemory(allocator: std.mem.Allocator, smt_script: []const u8)
     return parseSolverVerdict(std.mem.span(res_ptr));
 }
 
-pub fn verifyBceBoundInternalFallback(min_val: i64, max_val: i64, mem_offset: u64, access_size: u8, heap_limit: u64) bool {
-    if (min_val < 0 or max_val < min_val or max_val > std.math.maxInt(u32)) return false;
-    const max_u64: u64 = @intCast(max_val);
-    const with_off = std.math.add(u64, max_u64, mem_offset) catch return false;
-    const end_addr = std.math.add(u64, with_off, access_size) catch return false;
-    return end_addr <= heap_limit;
+
+/// Strictly classifies a solver response for the route machinery: the
+/// response must consist of exactly one verdict line and nothing else
+/// (blank lines aside). An "(error" line anywhere is error output; a
+/// lone "unknown" line is an explicit non-verdict answer; anything else
+/// (extra content, a missing verdict, two verdicts) is no verdict.
+/// This is deliberately stricter than `parseSolverVerdict`, the lenient
+/// primitive kept for direct script evaluation, whose responses may
+/// legitimately carry model output after the verdict.
+pub fn classifySolverResponse(response: []const u8) SolverOutcome {
+    var verdict: ?SolverVerdict = null;
+    var saw_unknown = false;
+    var lines = std.mem.splitScalar(u8, response, '\n');
+    while (lines.next()) |raw_line| {
+        const line = std.mem.trim(u8, raw_line, " \t\r");
+        if (line.len == 0) continue;
+        if (std.mem.startsWith(u8, line, "(error")) return .error_output;
+        if (std.mem.eql(u8, line, "sat") or std.mem.eql(u8, line, "unsat")) {
+            if (verdict != null) return .no_verdict;
+            verdict = if (line[0] == 's') .sat else .unsat;
+        } else if (std.mem.eql(u8, line, "unknown")) {
+            saw_unknown = true;
+        } else {
+            return .no_verdict;
+        }
+    }
+    if (verdict) |v| return if (saw_unknown) .no_verdict else .{ .verdict = v };
+    return if (saw_unknown) .unknown_answer else .no_verdict;
 }
 
-const SymNode = union(enum) {
-    vreg_in: u16,
-    local_in: u32,
-    imm: u64,
-    bin: struct { op: ir.IrOpcode, lhs: u32, rhs: u32 },
-    un: struct { op: ir.IrOpcode, arg: u32 },
-    opaque_val: u32,
+/// Fresh per-invocation nonce for the identity probes.
+pub fn freshNonce() u64 {
+    const io = std.Options.debug_io;
+    var bytes: [8]u8 = undefined;
+    io.randomSecure(&bytes) catch io.random(&bytes);
+    return std.mem.readInt(u64, &bytes, .little);
+}
+
+/// A pair of identity probes derived from one nonce. The satisfiable
+/// probe's only model is the nonce-derived witness, so a route passes
+/// only by actually solving it and reporting that exact witness back;
+/// the unsatisfiable probe is a nonce-derived contradiction. A program
+/// that merely recognizes fixed probe text cannot pass either probe.
+pub const IdentityProbeSet = struct {
+    sat_script: [512:0]u8 = undefined,
+    unsat_script: [512:0]u8 = undefined,
+    expected_witness: u32 = 0,
+
+    pub fn satScriptZ(self: *const IdentityProbeSet) [*:0]const u8 {
+        return &self.sat_script;
+    }
+    pub fn unsatScriptZ(self: *const IdentityProbeSet) [*:0]const u8 {
+        return &self.unsat_script;
+    }
+    pub fn satScript(self: *const IdentityProbeSet) []const u8 {
+        return std.mem.sliceTo(&self.sat_script, 0);
+    }
+    pub fn unsatScript(self: *const IdentityProbeSet) []const u8 {
+        return std.mem.sliceTo(&self.unsat_script, 0);
+    }
 };
 
-fn evalConcreteCfg(
-    allocator: std.mem.Allocator,
-    cfg: *const ControlFlowGraph,
-    seed: u64,
-    vregs_out: *std.AutoHashMap(u16, u64),
-    locals_out: *std.AutoHashMap(u32, u64),
-    mem_out: *std.AutoHashMap(u64, u64),
-    ret_out: *?u64,
-) !bool {
-    var vregs = std.AutoHashMap(u16, u64).init(allocator);
-    defer vregs.deinit();
-    var locals = std.AutoHashMap(u32, u64).init(allocator);
-    defer locals.deinit();
-
-    const getOp = struct {
-        fn val(op: ir.IrOperand, vr_map: *std.AutoHashMap(u16, u64), loc_map: *std.AutoHashMap(u32, u64), s: u64) !u64 {
-            return switch (op) {
-                .vreg => |r| blk: {
-                    if (vr_map.get(r)) |v| break :blk v;
-                    const init_v = (s ^ (@as(u64, r) *% 0x9E3779B97F4A7C15));
-                    try vr_map.put(r, init_v);
-                    break :blk init_v;
-                },
-                .local => |l| blk: {
-                    const lid = l & 0x7FFF_FFFF;
-                    if (loc_map.get(lid)) |v| break :blk v;
-                    const init_v = (s ^ ((@as(u64, lid) +% 17) *% 0xBF58476D1CE4E5B9));
-                    try loc_map.put(lid, init_v);
-                    break :blk init_v;
-                },
-                .imm_i32 => |v| @as(u64, @as(u32, @bitCast(v))),
-                .imm_i64 => |v| @bitCast(v),
-                else => return error.UnsupportedOperand,
-            };
-        }
-    };
-
-    if (cfg.blocks.items.len == 0 or cfg.entry_block >= cfg.blocks.items.len) return false;
-    var cur_blk: ?u32 = cfg.entry_block;
-    var steps: usize = 0;
-    while (cur_blk) |bid| : (steps += 1) {
-        if (steps > cfg.blocks.items.len or bid >= cfg.blocks.items.len) return false;
-        const bb = &cfg.blocks.items[bid];
-        if (bb.is_loop_header) return false;
-        var next_blk: ?u32 = bb.successors[0];
-        for (bb.instructions.items) |ins| {
-            switch (ins.op) {
-                .nop, .drop => continue,
-                .jump => {
-                    next_blk = @intCast(ins.extra);
-                    break;
-                },
-                .branch_if => {
-                    const cond = try getOp.val(ins.src1, &vregs, &locals, seed);
-                    const cond_nz = (@as(u32, @truncate(cond)) != 0);
-                    const take = if (ins.invert_cond) !cond_nz else cond_nz;
-                    next_blk = if (take) @intCast(ins.extra) else bb.successors[1];
-                    break;
-                },
-                .ret => {
-                    if (ins.src1 != .none) ret_out.* = try getOp.val(ins.src1, &vregs, &locals, seed);
-                    next_blk = null;
-                    break;
-                },
-                .store_local => {
-                    const lid = ins.dst.local & 0x7FFF_FFFF;
-                    const v = try getOp.val(ins.src1, &vregs, &locals, seed);
-                    try locals.put(lid, v);
-                    try locals_out.put(lid, v);
-                },
-                .i32_store, .i64_store => {
-                    const base = try getOp.val(ins.src1, &vregs, &locals, seed);
-                    const addr = (@as(u32, @truncate(base)) +% @as(u32, @truncate(ins.extra)));
-                    const v = try getOp.val(ins.src2, &vregs, &locals, seed);
-                    try mem_out.put(addr, v);
-                },
-                else => {
-                    if (ins.dst != .vreg) return false;
-                    const s1 = try getOp.val(ins.src1, &vregs, &locals, seed);
-                    const s2 = if (ins.src2 != .none) try getOp.val(ins.src2, &vregs, &locals, seed) else 0;
-                    const res: u64 = switch (ins.op) {
-                        .mov, .const_i32, .const_i64, .load_local => s1,
-                        .i32_add => @as(u32, @truncate(s1)) +% @as(u32, @truncate(s2)),
-                        .i32_sub => @as(u32, @truncate(s1)) -% @as(u32, @truncate(s2)),
-                        .i32_mul => @as(u32, @truncate(s1)) *% @as(u32, @truncate(s2)),
-                        .i32_div_u => blk: {
-                            const d = @as(u32, @truncate(s2));
-                            if (d == 0) return false;
-                            break :blk @as(u32, @truncate(s1)) / d;
-                        },
-                        .i32_rem_u => blk: {
-                            const d = @as(u32, @truncate(s2));
-                            if (d == 0) return false;
-                            break :blk @as(u32, @truncate(s1)) % d;
-                        },
-                        .i32_and => @as(u32, @truncate(s1)) & @as(u32, @truncate(s2)),
-                        .i32_or => @as(u32, @truncate(s1)) | @as(u32, @truncate(s2)),
-                        .i32_xor => @as(u32, @truncate(s1)) ^ @as(u32, @truncate(s2)),
-                        .i32_shl => @as(u32, @truncate(s1)) << @intCast(@as(u32, @truncate(s2)) & 31),
-                        .i32_shr_u => @as(u32, @truncate(s1)) >> @intCast(@as(u32, @truncate(s2)) & 31),
-                        .i32_shr_s => @as(u32, @bitCast(@as(i32, @bitCast(@as(u32, @truncate(s1)))) >> @intCast(@as(u32, @truncate(s2)) & 31))),
-                        .i64_add => s1 +% s2,
-                        .i64_sub => s1 -% s2,
-                        .i64_mul => s1 *% s2,
-                        .i64_div_u => blk: {
-                            if (s2 == 0) return false;
-                            break :blk s1 / s2;
-                        },
-                        .i64_rem_u => blk: {
-                            if (s2 == 0) return false;
-                            break :blk s1 % s2;
-                        },
-                        .i64_and => s1 & s2,
-                        .i64_or => s1 | s2,
-                        .i64_xor => s1 ^ s2,
-                        .i64_shl => s1 << @intCast(s2 & 63),
-                        .i64_shr_u => s1 >> @intCast(s2 & 63),
-                        .i32_load, .i64_load => blk: {
-                            const addr = (@as(u32, @truncate(s1)) +% @as(u32, @truncate(ins.extra)));
-                            break :blk mem_out.get(addr) orelse (seed ^ addr);
-                        },
-                        else => return false,
-                    };
-                    try vregs.put(ins.dst.vreg, res);
-                    try vregs_out.put(ins.dst.vreg, res);
-                },
-            }
-        }
-        cur_blk = next_blk;
-    }
-    return true;
+pub fn buildIdentityProbes(nonce: u64) ?IdentityProbeSet {
+    var set = IdentityProbeSet{};
+    const a: u32 = @truncate(nonce);
+    const b: u32 = @truncate(nonce >> 32);
+    const sum = a +% b;
+    set.expected_witness = a;
+    _ = std.fmt.bufPrintSentinel(&set.sat_script, "(set-logic QF_BV)\n(declare-const probe_x (_ BitVec 32))\n(assert (= (bvadd probe_x (_ bv{d} 32)) (_ bv{d} 32)))\n(check-sat)\n(get-value (probe_x))\n", .{ b, sum }, 0) catch return null;
+    _ = std.fmt.bufPrintSentinel(&set.unsat_script, "(set-logic QF_BV)\n(declare-const probe_y (_ BitVec 32))\n(assert (= probe_y (_ bv{d} 32)))\n(assert (= (bvadd probe_y (_ bv{d} 32)) (_ bv{d} 32)))\n(check-sat)\n", .{ a, b, sum +% 1 }, 0) catch return null;
+    return set;
 }
 
-fn buildSingleBlockCanonical(
-    allocator: std.mem.Allocator,
-    cfg: *const ControlFlowGraph,
-    nodes: *std.ArrayList(SymNode),
-    vreg_map: *std.AutoHashMap(u16, u32),
-) !bool {
-    if (cfg.blocks.items.len != 1 or cfg.blocks.items[0].is_loop_header) return false;
-    var mem_map = std.AutoHashMap(u64, u32).init(allocator);
-    defer mem_map.deinit();
-
-    const internSym = struct {
-        fn getOrAdd(alloc: std.mem.Allocator, ns: *std.ArrayList(SymNode), n: SymNode) !u32 {
-            for (ns.items, 0..) |ex, idx| {
-                if (std.meta.eql(ex, n)) return @intCast(idx);
-            }
-            try ns.append(alloc, n);
-            return @intCast(ns.items.len - 1);
-        }
-        fn operand(alloc: std.mem.Allocator, ns: *std.ArrayList(SymNode), vm: *std.AutoHashMap(u16, u32), op: ir.IrOperand) !?u32 {
-            return switch (op) {
-                .vreg => |r| vm.get(r) orelse try getOrAdd(alloc, ns, .{ .vreg_in = r }),
-                .imm_i32 => |v| try getOrAdd(alloc, ns, .{ .imm = @as(u32, @bitCast(v)) }),
-                .imm_i64 => |v| try getOrAdd(alloc, ns, .{ .imm = @bitCast(v) }),
-                else => null,
-            };
-        }
-    };
-
-    for (cfg.blocks.items[0].instructions.items) |ins| {
-        if (ins.op == .nop or ins.op == .drop) continue;
-        if (ins.op == .i32_store or ins.op == .i64_store) {
-            const addr_id = (try internSym.operand(allocator, nodes, vreg_map, ins.src1)) orelse return false;
-            const val_id = (try internSym.operand(allocator, nodes, vreg_map, ins.src2)) orelse return false;
-            const key = (@as(u64, addr_id) << 32) | @as(u32, @truncate(ins.extra));
-            try mem_map.put(key, val_id);
+/// Checks a satisfiable-probe response: exactly one "sat" line and a
+/// `(get-value ...)` line whose reported value for probe_x equals the
+/// nonce-derived witness, in hex (#x...) or decimal ((_ bvN 32)) form.
+/// Any other content fails the check.
+pub fn verifySatProbeResponse(response: []const u8, expected_witness: u32) bool {
+    var saw_sat = false;
+    var witness: ?u32 = null;
+    var lines = std.mem.splitScalar(u8, response, '\n');
+    while (lines.next()) |raw_line| {
+        const line = std.mem.trim(u8, raw_line, " \t\r");
+        if (line.len == 0) continue;
+        if (std.mem.eql(u8, line, "sat")) {
+            if (saw_sat) return false;
+            saw_sat = true;
             continue;
         }
-        if (ins.dst != .vreg) return false;
-        const s1 = (try internSym.operand(allocator, nodes, vreg_map, ins.src1)) orelse return false;
-        const id: u32 = switch (ins.op) {
-            .mov, .const_i32, .const_i64 => s1,
-            .i32_load, .i64_load => blk: {
-                const key = (@as(u64, s1) << 32) | @as(u32, @truncate(ins.extra));
-                break :blk mem_map.get(key) orelse return false;
-            },
-            .i32_add, .i32_sub, .i32_mul, .i32_div_u, .i32_rem_u, .i32_and, .i32_or, .i32_xor, .i32_shl, .i32_shr_u, .i32_shr_s => blk: {
-                var s2 = (try internSym.operand(allocator, nodes, vreg_map, ins.src2)) orelse return false;
-                var a = s1;
-                const n1 = nodes.items[a];
-                const n2 = nodes.items[s2];
-                // Algebraic identities & canonicalization
-                if (ins.op == .i32_add) {
-                    if (n2 == .imm and n2.imm == 0) break :blk a;
-                    if (n1 == .imm and n1.imm == 0) break :blk s2;
-                    if (a == s2) {
-                        const one = try internSym.getOrAdd(allocator, nodes, .{ .imm = 1 });
-                        break :blk try internSym.getOrAdd(allocator, nodes, .{ .bin = .{ .op = .i32_shl, .lhs = a, .rhs = one } });
-                    }
-                } else if (ins.op == .i32_mul) {
-                    if (n2 == .imm and n2.imm == 1) break :blk a;
-                    if (n1 == .imm and n1.imm == 1) break :blk s2;
-                    if ((n2 == .imm and n2.imm == 0) or (n1 == .imm and n1.imm == 0)) {
-                        break :blk try internSym.getOrAdd(allocator, nodes, .{ .imm = 0 });
-                    }
-                    if (n2 == .imm and n2.imm > 0 and (n2.imm & (n2.imm - 1)) == 0) {
-                        const sh = try internSym.getOrAdd(allocator, nodes, .{ .imm = @ctz(@as(u32, @truncate(n2.imm))) });
-                        break :blk try internSym.getOrAdd(allocator, nodes, .{ .bin = .{ .op = .i32_shl, .lhs = a, .rhs = sh } });
-                    }
-                    if (n1 == .imm and n1.imm > 0 and (n1.imm & (n1.imm - 1)) == 0) {
-                        const sh = try internSym.getOrAdd(allocator, nodes, .{ .imm = @ctz(@as(u32, @truncate(n1.imm))) });
-                        break :blk try internSym.getOrAdd(allocator, nodes, .{ .bin = .{ .op = .i32_shl, .lhs = s2, .rhs = sh } });
-                    }
-                } else if (ins.op == .i32_div_u) {
-                    if (n2 == .imm and n2.imm == 1) break :blk a;
-                    if (n2 == .imm and n2.imm > 0 and (n2.imm & (n2.imm - 1)) == 0) {
-                        const sh = try internSym.getOrAdd(allocator, nodes, .{ .imm = @ctz(@as(u32, @truncate(n2.imm))) });
-                        break :blk try internSym.getOrAdd(allocator, nodes, .{ .bin = .{ .op = .i32_shr_u, .lhs = a, .rhs = sh } });
-                    }
-                } else if (ins.op == .i32_rem_u) {
-                    if (n2 == .imm and n2.imm > 0 and (n2.imm & (n2.imm - 1)) == 0) {
-                        const mask = try internSym.getOrAdd(allocator, nodes, .{ .imm = n2.imm - 1 });
-                        break :blk try internSym.getOrAdd(allocator, nodes, .{ .bin = .{ .op = .i32_and, .lhs = a, .rhs = mask } });
-                    }
-                } else if (ins.op == .i32_xor and a == s2) {
-                    break :blk try internSym.getOrAdd(allocator, nodes, .{ .imm = 0 });
-                }
-                if (ins.op == .i32_add or ins.op == .i32_mul or ins.op == .i32_and or ins.op == .i32_or or ins.op == .i32_xor) {
-                    if (s2 < a) {
-                        const tmp = a;
-                        a = s2;
-                        s2 = tmp;
-                    }
-                }
-                break :blk try internSym.getOrAdd(allocator, nodes, .{ .bin = .{ .op = ins.op, .lhs = a, .rhs = s2 } });
-            },
-            else => return false,
-        };
-        try vreg_map.put(ins.dst.vreg, id);
+        if (std.mem.startsWith(u8, line, "(error")) return false;
+        if (!std.mem.startsWith(u8, line, "((")) return false;
+        if (witness != null) return false;
+        witness = parseProbeWitness(line) orelse return false;
     }
-    return true;
+    return saw_sat and witness != null and witness.? == expected_witness;
 }
 
-/// Verdict of the internal fallback prover: a proof, a refutation
-/// (concrete counterexample or differing canonical forms), or undecided
-/// when the query's shape cannot be evaluated internally at all.
-pub const InternalVerdict = enum { proved, not_proved, undecided };
-
-/// Honest internal fallback prover used only when neither libz3 nor the z3 CLI is available.
-/// Rejects any counterexample found via concrete bitvector evaluation and otherwise requires canonical symbolic proof.
-/// A query it cannot evaluate reports undecided instead of borrowing the answer of a different outcome.
-pub fn proveEquivalenceInternalFallback(
-    allocator: std.mem.Allocator,
-    cfg_before: *const ControlFlowGraph,
-    cfg_after: *const ControlFlowGraph,
-) InternalVerdict {
-    const seeds = [_]u64{ 0, 1, 2, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFFF, 0x1234_5678, 0xDEAD_BEEF };
-    for (seeds) |seed| {
-        var vb = std.AutoHashMap(u16, u64).init(allocator);
-        defer vb.deinit();
-        var va = std.AutoHashMap(u16, u64).init(allocator);
-        defer va.deinit();
-        var lb = std.AutoHashMap(u32, u64).init(allocator);
-        defer lb.deinit();
-        var la = std.AutoHashMap(u32, u64).init(allocator);
-        defer la.deinit();
-        var mb = std.AutoHashMap(u64, u64).init(allocator);
-        defer mb.deinit();
-        var ma = std.AutoHashMap(u64, u64).init(allocator);
-        defer ma.deinit();
-        var rb: ?u64 = null;
-        var ra: ?u64 = null;
-
-        const ok_b = evalConcreteCfg(allocator, cfg_before, seed, &vb, &lb, &mb, &rb) catch return .undecided;
-        const ok_a = evalConcreteCfg(allocator, cfg_after, seed, &va, &la, &ma, &ra) catch return .undecided;
-        if (!ok_b or !ok_a) return .undecided;
-        if (rb != ra) return .not_proved;
-
-        var vit = vb.iterator();
-        while (vit.next()) |e| {
-            const av = va.get(e.key_ptr.*) orelse (seed ^ (@as(u64, e.key_ptr.*) *% 0x9E3779B97F4A7C15));
-            if (av != e.value_ptr.*) return .not_proved;
-        }
-        var lit = lb.iterator();
-        while (lit.next()) |e| {
-            const av = la.get(e.key_ptr.*) orelse (seed ^ ((@as(u64, e.key_ptr.*) +% 17) *% 0xBF58476D1CE4E5B9));
-            if (av != e.value_ptr.*) return .not_proved;
-        }
-        var mit = mb.iterator();
-        while (mit.next()) |e| {
-            const av = ma.get(e.key_ptr.*) orelse (seed ^ e.key_ptr.*);
-            if (av != e.value_ptr.*) return .not_proved;
-        }
+fn parseProbeWitness(line: []const u8) ?u32 {
+    const name_idx = std.mem.indexOf(u8, line, "probe_x") orelse return null;
+    const rest = line[name_idx + "probe_x".len ..];
+    if (std.mem.indexOf(u8, rest, "#x")) |hex_idx| {
+        const digits = leadingDigits(rest[hex_idx + 2 ..], true);
+        if (digits.len == 0) return null;
+        return std.fmt.parseInt(u32, digits, 16) catch null;
     }
-
-    var nodes = std.ArrayList(SymNode).empty;
-    defer nodes.deinit(allocator);
-    var map_b = std.AutoHashMap(u16, u32).init(allocator);
-    defer map_b.deinit();
-    var map_a = std.AutoHashMap(u16, u32).init(allocator);
-    defer map_a.deinit();
-
-    const sym_b = buildSingleBlockCanonical(allocator, cfg_before, &nodes, &map_b) catch return .undecided;
-    const sym_a = buildSingleBlockCanonical(allocator, cfg_after, &nodes, &map_a) catch return .undecided;
-    if (!sym_b or !sym_a) return .undecided;
-
-    var it = map_b.iterator();
-    while (it.next()) |e| {
-        const a_id = map_a.get(e.key_ptr.*) orelse return .not_proved;
-        if (a_id != e.value_ptr.*) return .not_proved;
+    if (std.mem.indexOf(u8, rest, "(_ bv")) |bv_idx| {
+        const digits = leadingDigits(rest[bv_idx + "(_ bv".len ..], false);
+        if (digits.len == 0) return null;
+        return std.fmt.parseInt(u32, digits, 10) catch null;
     }
-    var it2 = map_a.iterator();
-    while (it2.next()) |e| {
-        const b_id = map_b.get(e.key_ptr.*) orelse return .not_proved;
-        if (b_id != e.value_ptr.*) return .not_proved;
-    }
-    return .proved;
+    return null;
 }
 
-test "FormalVerifierZ3 internal fallback proves power-of-two mul/div_u/rem_u strength reductions" {
-    const alloc = std.testing.allocator;
-    var cfg_b = ControlFlowGraph.init(alloc);
-    defer cfg_b.deinit();
-    const b0 = try cfg_b.newBlock();
-    try cfg_b.blocks.items[b0].addInstr(.{ .op = .i32_mul, .dst = .{ .vreg = 1 }, .src1 = .{ .vreg = 0 }, .src2 = .{ .imm_i32 = 16 } });
-    try cfg_b.blocks.items[b0].addInstr(.{ .op = .i32_div_u, .dst = .{ .vreg = 2 }, .src1 = .{ .vreg = 0 }, .src2 = .{ .imm_i32 = 8 } });
-    try cfg_b.blocks.items[b0].addInstr(.{ .op = .i32_rem_u, .dst = .{ .vreg = 3 }, .src1 = .{ .vreg = 0 }, .src2 = .{ .imm_i32 = 32 } });
+fn leadingDigits(text: []const u8, hex: bool) []const u8 {
+    var end: usize = 0;
+    while (end < text.len) : (end += 1) {
+        const c = text[end];
+        const ok = if (hex)
+            (c >= '0' and c <= '9') or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F')
+        else
+            c >= '0' and c <= '9';
+        if (!ok) break;
+    }
+    return text[0..end];
+}
 
-    var cfg_a = ControlFlowGraph.init(alloc);
-    defer cfg_a.deinit();
-    const a0 = try cfg_a.newBlock();
-    try cfg_a.blocks.items[a0].addInstr(.{ .op = .i32_shl, .dst = .{ .vreg = 1 }, .src1 = .{ .vreg = 0 }, .src2 = .{ .imm_i32 = 4 } });
-    try cfg_a.blocks.items[a0].addInstr(.{ .op = .i32_shr_u, .dst = .{ .vreg = 2 }, .src1 = .{ .vreg = 0 }, .src2 = .{ .imm_i32 = 3 } });
-    try cfg_a.blocks.items[a0].addInstr(.{ .op = .i32_and, .dst = .{ .vreg = 3 }, .src1 = .{ .vreg = 0 }, .src2 = .{ .imm_i32 = 31 } });
+fn evalProbeScript(api: *Z3NativeApi, script: [*:0]const u8, out: []u8) ?[]const u8 {
+    const cfg = api.Z3_mk_config();
+    defer api.Z3_del_config(cfg);
+    const ctx = api.Z3_mk_context(cfg);
+    defer api.Z3_del_context(ctx);
+    const res_ptr = api.Z3_eval_smtlib2_string(ctx, script) orelse return null;
+    const response = std.mem.span(res_ptr);
+    if (response.len > out.len) return null;
+    @memcpy(out[0..response.len], response);
+    return out[0..response.len];
+}
 
-    try std.testing.expect(proveEquivalenceInternalFallback(alloc, &cfg_b, &cfg_a) == .proved);
+/// Runs both identity probes against an already-loaded library handle.
+pub fn apiPassesIdentityProbes(api: *Z3NativeApi) bool {
+    const probes = buildIdentityProbes(freshNonce()) orelse return false;
+    var sat_buf: [1024]u8 = undefined;
+    const sat_response = evalProbeScript(api, probes.satScriptZ(), &sat_buf) orelse return false;
+    if (!verifySatProbeResponse(sat_response, probes.expected_witness)) return false;
+    var unsat_buf: [256]u8 = undefined;
+    const unsat_response = evalProbeScript(api, probes.unsatScriptZ(), &unsat_buf) orelse return false;
+    return switch (classifySolverResponse(unsat_response)) {
+        .verdict => |v| v == .unsat,
+        else => false,
+    };
+}
 
-    // Non-equivalent mutation must be rejected.
-    cfg_a.blocks.items[a0].instructions.items[2].src2 = .{ .imm_i32 = 15 };
-    try std.testing.expect(proveEquivalenceInternalFallback(alloc, &cfg_b, &cfg_a) == .not_proved);
+/// Loads the library route and requires it to pass the identity
+/// probes; a library that merely loads is not yet a trusted solver.
+pub fn libraryPassesIdentityProbes() bool {
+    var api = Z3NativeApi.load() orelse return false;
+    defer api.deinit();
+    return apiPassesIdentityProbes(&api);
+}
+
+/// Evaluates a script through the library route and classifies the
+/// response strictly, keeping the failure shape instead of collapsing
+/// it to a bare absence of verdict.
+pub fn evalSmtLib2Outcome(allocator: std.mem.Allocator, smt_script: []const u8) SolverOutcome {
+    var api = Z3NativeApi.load() orelse return .unavailable;
+    defer api.deinit();
+
+    const script_z = allocator.allocSentinel(u8, smt_script.len, 0) catch return .exec_failure;
+    defer allocator.free(script_z);
+    @memcpy(script_z, smt_script);
+
+    const cfg = api.Z3_mk_config();
+    defer api.Z3_del_config(cfg);
+    const ctx = api.Z3_mk_context(cfg);
+    defer api.Z3_del_context(ctx);
+
+    const res_ptr = api.Z3_eval_smtlib2_string(ctx, script_z.ptr) orelse return .exec_failure;
+    return classifySolverResponse(std.mem.span(res_ptr));
 }
