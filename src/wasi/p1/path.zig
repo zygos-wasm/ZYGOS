@@ -99,10 +99,13 @@ fn openRelativePathSecurely(
             current_dir_is_base = true;
 
             for (resolved_path.items) |resolved_comp| {
-                const next_dir = try current_dir.openDir(std.Options.debug_io, resolved_comp, .{
+                const next_dir = current_dir.openDir(std.Options.debug_io, resolved_comp, .{
                     .iterate = true,
                     .follow_symlinks = false,
-                });
+                }) catch |err| {
+                    if (!current_dir_is_base) current_dir.close(std.Options.debug_io);
+                    return err;
+                };
                 if (!current_dir_is_base) {
                     current_dir.close(std.Options.debug_io);
                 }
@@ -114,12 +117,46 @@ fn openRelativePathSecurely(
 
         const is_last = (work_queue.items.len == 0);
 
+        if (is_last and create_file and !follow_last_symlink) {
+            // The creation branch below cannot promise the no-follow
+            // behaviour the other branches get from openFile/openDir:
+            // createFile has no follow_symlinks option and follows a
+            // final symlink. Decide from a no-follow stat of the
+            // component itself, never from reading its target: a link is
+            // refused without the target being consulted, and any other
+            // stat failure closes the branch instead of creating over an
+            // undetermined component.
+            var is_final_link = false;
+            if (current_dir.statFile(std.Options.debug_io, comp, .{
+                .follow_symlinks = false,
+            })) |st| {
+                is_final_link = st.kind == .sym_link;
+            } else |err| {
+                if (err != error.FileNotFound) {
+                    if (!current_dir_is_base) current_dir.close(std.Options.debug_io);
+                    return err;
+                }
+            }
+            if (is_final_link) {
+                // With exclusive creation the name already exists, which
+                // is the answer the kernel gave for this case before the
+                // link was inspected at all; otherwise the refusal is
+                // the loop error the read branch returns for a final
+                // link the guest did not ask to follow, whatever the
+                // target is.
+                if (!current_dir_is_base) current_dir.close(std.Options.debug_io);
+                return if (excl) error.PathAlreadyExists else error.SymLinkLoop;
+            }
+            try work_queue.insert(allocator, 0, try allocator.dupe(u8, comp));
+            break;
+        }
+
         // Check if component is a symlink
         var is_symlink = false;
         var link_target_buf: [2048]u8 = undefined;
         var link_target_len: usize = 0;
 
-        if (!is_last or follow_last_symlink) {
+        if (!is_last or follow_last_symlink or create_file) {
             if (current_dir.readLink(std.Options.debug_io, comp, &link_target_buf)) |len| {
                 is_symlink = true;
                 link_target_len = len;
