@@ -570,3 +570,49 @@ test "Validator - a single large recursive group validates" {
     var mod = try zygos.parseAndValidate(allocator, wasm.items);
     defer mod.deinit();
 }
+
+/// Runs validation of a recursive chain module on a thread with an
+/// explicitly sized stack and reports the outcome, so the stack cost
+/// of the equivalence depth budget is exercised directly instead of
+/// being inferred from frame sizes. The bound this exercises is the
+/// one measured on Linux, where the requested stack size is a hard
+/// limit for the thread; stack-size semantics differ on Windows,
+/// where a requested size can act as an initial commit rather than
+/// a cap.
+fn validateChainOnSizedThread(allocator: std.mem.Allocator, n: u32, stack_size: usize) !enum { ok, type_mismatch } {
+    const wasm = try buildRecursiveChainModule(allocator, n);
+    defer allocator.free(wasm);
+    const Ctx = struct {
+        wasm: []const u8,
+        outcome: enum { pending, ok, type_mismatch, other_error } = .pending,
+        fn run(ctx: *@This()) void {
+            var gpa: std.heap.DebugAllocator(.{}) = .init;
+            const alloc = gpa.allocator();
+            var mod = zygos.parseAndValidate(alloc, ctx.wasm) catch |err| {
+                ctx.outcome = if (err == error.TypeMismatch) .type_mismatch else .other_error;
+                return;
+            };
+            mod.deinit();
+            _ = gpa.deinit();
+            ctx.outcome = .ok;
+        }
+    };
+    var ctx: Ctx = .{ .wasm = wasm };
+    const thread = try std.Thread.spawn(.{ .stack_size = stack_size, .allocator = allocator }, Ctx.run, .{&ctx});
+    thread.join();
+    return switch (ctx.outcome) {
+        .ok => .ok,
+        .type_mismatch => .type_mismatch,
+        else => error.UnexpectedValidationOutcome,
+    };
+}
+
+test "Validator - recursive type chain at the ceiling validates on a 1 MiB thread" {
+    const allocator = std.testing.allocator;
+    try std.testing.expectEqual(.ok, try validateChainOnSizedThread(allocator, types.max_equivalence_depth, 1024 * 1024));
+}
+
+test "Validator - recursive type chain of 30000 is refused on a 1 MiB thread" {
+    const allocator = std.testing.allocator;
+    try std.testing.expectEqual(.type_mismatch, try validateChainOnSizedThread(allocator, 30000, 1024 * 1024));
+}
