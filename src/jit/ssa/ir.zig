@@ -18,6 +18,7 @@ pub const PreservedMeta = struct {
     orig_dst: CompactIrOperand,
     orig_extra: u64,
     orig_alignment: u32,
+    orig_mem_idx: u16,
     inlined_safepoint: u64,
     skip_bounds_check: bool,
     sib_scale: u2,

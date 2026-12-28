@@ -13,6 +13,64 @@ pub const SsaOpcode = types.SsaOpcode;
 pub const SsaValue = types.SsaValue;
 pub const BasicBlock = types.BasicBlock;
 
+comptime {
+    // Exhaustiveness guard: every field of IrInstr must be accounted for in
+    // the toSsa/fromSsa round-trip so new metadata cannot silently reset to
+    // its default value during optimization.
+    const Mapping = struct {
+        ir_field: []const u8,
+        storage: enum { ssa_core, ssa_field, preserved_meta },
+        target_field: []const u8,
+    };
+    const round_trip_fields = [_]Mapping{
+        .{ .ir_field = "op", .storage = .ssa_core, .target_field = "op" },
+        .{ .ir_field = "dst", .storage = .ssa_core, .target_field = "orig_dst" },
+        .{ .ir_field = "src1", .storage = .ssa_core, .target_field = "orig_src1" },
+        .{ .ir_field = "src2", .storage = .ssa_core, .target_field = "orig_src2" },
+        .{ .ir_field = "extra", .storage = .ssa_field, .target_field = "orig_extra" },
+        .{ .ir_field = "alignment", .storage = .ssa_field, .target_field = "orig_alignment" },
+        .{ .ir_field = "wasm_pc", .storage = .ssa_field, .target_field = "orig_wasm_pc" },
+        .{ .ir_field = "inlined_safepoint", .storage = .preserved_meta, .target_field = "inlined_safepoint" },
+        .{ .ir_field = "skip_bounds_check", .storage = .preserved_meta, .target_field = "skip_bounds_check" },
+        .{ .ir_field = "invert_cond", .storage = .ssa_field, .target_field = "orig_invert_cond" },
+        .{ .ir_field = "sib_scale", .storage = .preserved_meta, .target_field = "sib_scale" },
+        .{ .ir_field = "arg_start", .storage = .ssa_field, .target_field = "orig_arg_start" },
+        .{ .ir_field = "arg_len", .storage = .ssa_field, .target_field = "orig_arg_len" },
+        .{ .ir_field = "mem_idx", .storage = .ssa_field, .target_field = "orig_mem_idx" },
+    };
+
+    for (round_trip_fields) |m| {
+        if (!@hasField(jit_ir.IrInstr, m.ir_field)) {
+            @compileError("round_trip_fields references nonexistent IrInstr field '" ++ m.ir_field ++ "'");
+        }
+    }
+
+    for (@typeInfo(jit_ir.IrInstr).@"struct".field_names) |field_name| {
+        var matched = false;
+        for (round_trip_fields) |m| {
+            if (std.mem.eql(u8, field_name, m.ir_field)) {
+                matched = true;
+                switch (m.storage) {
+                    .ssa_core, .ssa_field => {
+                        if (!@hasField(SsaInstruction, m.target_field)) {
+                            @compileError("SsaInstruction missing round-trip field '" ++ m.target_field ++ "' for IrInstr." ++ field_name);
+                        }
+                    },
+                    .preserved_meta => {
+                        if (!@hasField(ir_mod.PreservedMeta, m.target_field)) {
+                            @compileError("PreservedMeta missing round-trip field '" ++ m.target_field ++ "' for IrInstr." ++ field_name);
+                        }
+                    },
+                }
+                break;
+            }
+        }
+        if (!matched) {
+            @compileError("IrInstr field '" ++ field_name ++ "' is not handled in ssa/conversion.zig toSsa/fromSsa round-trip");
+        }
+    }
+}
+
 fn hasExtraVreg(op: jit_ir.IrOpcode) bool {
     return switch (op) {
         .atomic_wait32, .select, .memory_copy, .memory_fill, .f32_fma, .f64_fma, .array_set, .gc_array_set => true,
@@ -135,6 +193,7 @@ pub fn toSsa(allocator: std.mem.Allocator, cfg_opaque: *const anyopaque, num_loc
                     .orig_dst = orig_dst,
                     .orig_extra = orig_extra,
                     .orig_alignment = orig_alignment,
+                    .orig_mem_idx = instr.mem_idx,
                     .inlined_safepoint = instr.inlined_safepoint,
                     .skip_bounds_check = instr.skip_bounds_check,
                     .sib_scale = instr.sib_scale,
@@ -156,6 +215,7 @@ pub fn toSsa(allocator: std.mem.Allocator, cfg_opaque: *const anyopaque, num_loc
                 .orig_invert_cond = instr.invert_cond,
                 .orig_arg_start = instr.arg_start,
                 .orig_arg_len = instr.arg_len,
+                .orig_mem_idx = instr.mem_idx,
             });
         }
     }
@@ -276,7 +336,8 @@ pub fn fromSsa(allocator: std.mem.Allocator, ir: *SsaIr) !*anyopaque {
                     pm.orig_dst.tag == inst.orig_dst.tag and
                     pm.orig_dst.val == inst.orig_dst.val and
                     pm.orig_extra == inst.orig_extra and
-                    pm.orig_alignment == inst.orig_alignment)
+                    pm.orig_alignment == inst.orig_alignment and
+                    pm.orig_mem_idx == inst.orig_mem_idx)
                 {
                     meta_used[mi] = true;
                     inlined_safepoint = pm.inlined_safepoint;
@@ -300,6 +361,7 @@ pub fn fromSsa(allocator: std.mem.Allocator, ir: *SsaIr) !*anyopaque {
                 .invert_cond = inst.orig_invert_cond,
                 .arg_start = inst.orig_arg_start,
                 .arg_len = inst.orig_arg_len,
+                .mem_idx = inst.orig_mem_idx,
             });
         }
     }

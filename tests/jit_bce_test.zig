@@ -170,7 +170,7 @@ test "Static Bounds Check Elimination: Safe Memory Access" {
         .extra = 16,
     });
 
-    const eliminated = try bce.eliminateBoundsChecksStatic(allocator, &cfg, 4 * 1024 * 1024 * 1024);
+    const eliminated = try bce.eliminateBoundsChecksStatic(allocator, &cfg, &.{.{ .min_bytes = 4 * 1024 * 1024 * 1024 }});
     try std.testing.expect(eliminated >= 1);
 
     // The load instruction MUST have skip_bounds_check set to true
@@ -201,7 +201,7 @@ test "Adversarial BCE: Negative Index Must NOT Skip Bounds Check" {
         .extra = 0,
     });
 
-    _ = try bce.eliminateBoundsChecksStatic(allocator, &cfg, 1024 * 1024);
+    _ = try bce.eliminateBoundsChecksStatic(allocator, &cfg, &.{.{ .min_bytes = 1024 * 1024 }});
 
     // Negative index CANNOT skip bounds check!
     try std.testing.expectEqual(false, block.instructions.items[1].skip_bounds_check);
@@ -225,7 +225,7 @@ test "Adversarial BCE: Memory64 Must NOT Rely on 32-bit Guard Page Assumption" {
         .extra = 100,
     });
 
-    _ = try bce.eliminateBoundsChecksStatic(allocator, &cfg, 4 * 1024 * 1024 * 1024);
+    _ = try bce.eliminateBoundsChecksStatic(allocator, &cfg, &.{.{ .min_bytes = 4 * 1024 * 1024 * 1024 }});
 
     // For Memory64 with unknown 64-bit index, 32-bit guard page fallback MUST NOT eliminate bounds check!
     try std.testing.expectEqual(false, block.instructions.items[0].skip_bounds_check);
@@ -254,7 +254,7 @@ test "Adversarial BCE: Range Overflow Beyond Guard Page Boundary" {
         .extra = 0x1000,
     });
 
-    _ = try bce.eliminateBoundsChecksStatic(allocator, &cfg, 1024 * 1024 * 1024); // 1GB guard page limit
+    _ = try bce.eliminateBoundsChecksStatic(allocator, &cfg, &.{.{ .min_bytes = 1024 * 1024 * 1024 }}); // 1GB guard page limit
 
     // Exceeds guard page limit, MUST NOT skip bounds check!
     try std.testing.expectEqual(false, block.instructions.items[1].skip_bounds_check);
@@ -312,7 +312,7 @@ test "Static BCE Inside Loop: Masked Index Eliminates Check, Inductive PHI Prese
         .extra = 0,
     });
 
-    const eliminated = try bce.eliminateBoundsChecksStatic(allocator, &cfg, 65536);
+    const eliminated = try bce.eliminateBoundsChecksStatic(allocator, &cfg, &.{.{ .min_bytes = 65536 }});
     try std.testing.expectEqual(@as(usize, 1), eliminated);
     try std.testing.expectEqual(true, b_loop.instructions.items[2].skip_bounds_check);
     try std.testing.expectEqual(false, b_loop.instructions.items[3].skip_bounds_check);
@@ -356,7 +356,7 @@ test "Static BCE Inside Loop: Monotonic Induction, Modulo, and Explicit br_if Gu
     try b_body.instructions.append(.{ .op = .jump, .extra = header });
 
     // Heap limit 4096 easily covers max (255 << 2) + 4 = 1024 and (63 + 16 + 4 = 83).
-    const eliminated = try bce.eliminateBoundsChecksStatic(allocator, &cfg, 4096);
+    const eliminated = try bce.eliminateBoundsChecksStatic(allocator, &cfg, &.{.{ .min_bytes = 4096 }});
     try std.testing.expectEqual(@as(usize, 2), eliminated);
     try std.testing.expectEqual(true, b_body.instructions.items[1].skip_bounds_check);
     try std.testing.expectEqual(true, b_body.instructions.items[3].skip_bounds_check);
@@ -394,7 +394,7 @@ test "Adversarial BCE Loop: Rejects Wraparound Step, Unknown Signed Lower Bound,
         try b_body.instructions.append(.{ .op = .i32_add, .dst = .{ .vreg = 4 }, .src1 = .{ .vreg = 2 }, .src2 = .{ .imm_i32 = 0x7FFFFFFF } });
         try b_body.instructions.append(.{ .op = .jump, .extra = header });
 
-        const eliminated = try bce.eliminateBoundsChecksStatic(allocator, &cfg, 4096);
+        const eliminated = try bce.eliminateBoundsChecksStatic(allocator, &cfg, &.{.{ .min_bytes = 4096 }});
         try std.testing.expectEqual(@as(usize, 0), eliminated);
         try std.testing.expectEqual(false, b_body.instructions.items[0].skip_bounds_check);
     }
@@ -419,7 +419,7 @@ test "Adversarial BCE Loop: Rejects Wraparound Step, Unknown Signed Lower Bound,
         const b_then = cfg.getBlock(then_blk);
         try b_then.instructions.append(.{ .op = .i32_load, .dst = .{ .vreg = 4 }, .src1 = .{ .vreg = 2 }, .extra = 0 });
 
-        const eliminated = try bce.eliminateBoundsChecksStatic(allocator, &cfg, 4096);
+        const eliminated = try bce.eliminateBoundsChecksStatic(allocator, &cfg, &.{.{ .min_bytes = 4096 }});
         try std.testing.expectEqual(@as(usize, 0), eliminated);
         try std.testing.expectEqual(false, b_then.instructions.items[0].skip_bounds_check);
     }
@@ -454,7 +454,7 @@ test "Adversarial BCE Loop: Rejects Wraparound Step, Unknown Signed Lower Bound,
         try b_body.instructions.append(.{ .op = .jump, .extra = header });
 
         // Max accessed byte = 1023 + 4 = 1027 > heap_limit 1024
-        const eliminated = try bce.eliminateBoundsChecksStatic(allocator, &cfg, 1024);
+        const eliminated = try bce.eliminateBoundsChecksStatic(allocator, &cfg, &.{.{ .min_bytes = 1024 }});
         try std.testing.expectEqual(@as(usize, 0), eliminated);
         try std.testing.expectEqual(false, b_body.instructions.items[0].skip_bounds_check);
     }
@@ -487,7 +487,7 @@ test "Static BCE Benchmark Loop: Zero Bounds Check Overhead in Counted Memory Sw
     b_header.successors = .{ header, exit_blk };
 
     const t0 = zygos.telemetry.getNsTimestamp();
-    const eliminated = try bce.eliminateBoundsChecksStatic(allocator, &cfg, 65536);
+    const eliminated = try bce.eliminateBoundsChecksStatic(allocator, &cfg, &.{.{ .min_bytes = 65536 }});
     const elapsed_ns = zygos.telemetry.getNsTimestamp() -| t0;
     try std.testing.expectEqual(@as(usize, 1), eliminated);
     try std.testing.expectEqual(true, b_header.instructions.items[1].skip_bounds_check);

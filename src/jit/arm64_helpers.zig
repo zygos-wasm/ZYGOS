@@ -244,6 +244,7 @@ pub fn encodeArm64Extended(encoder: anytype, instr: MachInstr) !bool {
             try encoder.emitLoadSignedOffset(0, 29, instr.mem_offset, true);
             try emitLoadSavedOrReg(encoder, 1, instr.rn);
             try encoder.emitMovImm(2, instr.imm, false);
+            try encoder.emitMovImm(3, instr.op_size, false);
             try emitCallFnPtr(encoder, @intFromPtr(&jit.jit_v128_load));
             try emitRestoreX0To15(encoder, @intCast(instr.rd & 31));
             return true;

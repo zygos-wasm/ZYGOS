@@ -246,8 +246,9 @@ fn emitVectorConst(e: *LoongArch64MachEncoder, instr: MachInstr) !void {
 /// out-of-bounds trap, and all checks run before the vector
 /// load touches memory.
 fn emitVectorLoad(e: *LoongArch64MachEncoder, instr: MachInstr) !void {
-    const base_off: i64 = @intCast(@offsetOf(JitContext, "memory_base"));
-    const size_off: i64 = @intCast(@offsetOf(JitContext, "memory_size"));
+    const mem_offs = @import("../selector/mach.zig").memoryContextOffsets(@intCast(instr.op_size)) orelse return error.UnsupportedInstruction;
+    const base_off: i64 = mem_offs.base_off;
+    const size_off: i64 = mem_offs.size_off;
     var trap_patches: [4]usize = undefined;
     var trap_count: usize = 0;
 

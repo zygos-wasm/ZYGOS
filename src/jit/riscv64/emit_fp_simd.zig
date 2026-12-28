@@ -412,6 +412,7 @@ pub fn encodeRiscV64FpSimdControl(e: *RiscV64Encoder, instr: MachInstr) !bool {
             try e.emitLoadSignedOffset(RV_A0, RV_FP, instr.mem_offset, RV_T0, 3);
             try loadSavedRegOrDirect(e, RV_A1, rn);
             try e.emitLoadImm(RV_A2, instr.imm);
+            try e.emitLoadImm(RV_A3, instr.op_size);
             try emitCallFn(e, @intFromPtr(&jit.jit_v128_load));
             try emitRestoreCallerRegs(e, rd);
             return true;

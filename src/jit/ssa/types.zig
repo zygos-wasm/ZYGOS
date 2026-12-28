@@ -87,6 +87,7 @@ pub const SsaInstruction = struct {
     orig_invert_cond: bool = false,
     orig_arg_start: u32 = 0,
     orig_arg_len: u16 = 0,
+    orig_mem_idx: u16 = 0,
     escapes: bool = true,
 };
 

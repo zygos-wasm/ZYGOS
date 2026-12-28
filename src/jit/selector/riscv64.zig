@@ -389,11 +389,15 @@ pub fn selectInstructionsRiscV64(
                     try storeIfSpilled(&output, instr.dst, reg_map, num_locals, dst);
                 },
                 .simd_v128_load => {
-                    const dst = resolveDstRiscV64(instr.dst, reg_map, RV_T0);
-                    const base = try riscv64MaterializeOperand(&output, instr.src1, reg_map, num_locals, RV_T1, if (cfg.is_mem64) 64 else 32);
-                    const ctx_slot: i32 = -@as(i32, @intCast((num_locals + 1) * 8));
-                    try output.append(.{ .kind = .simd_v128_load_helper, .rd = dst, .rn = base, .imm = @intCast(instr.extra), .mem_offset = ctx_slot });
-                    try storeIfSpilled(&output, instr.dst, reg_map, num_locals, dst);
+                    if (instr.mem_idx >= 16) {
+                        try output.append(.{ .kind = .deopt_trap, .jump_target = instr.wasm_pc, .imm = @intCast(num_locals) });
+                    } else {
+                        const dst = resolveDstRiscV64(instr.dst, reg_map, RV_T0);
+                        const base = try riscv64MaterializeOperand(&output, instr.src1, reg_map, num_locals, RV_T1, if (cfg.is_mem64) 64 else 32);
+                        const ctx_slot: i32 = -@as(i32, @intCast((num_locals + 1) * 8));
+                        try output.append(.{ .kind = .simd_v128_load_helper, .rd = dst, .rn = base, .imm = @intCast(instr.extra), .mem_offset = ctx_slot, .op_size = @intCast(instr.mem_idx) });
+                        try storeIfSpilled(&output, instr.dst, reg_map, num_locals, dst);
+                    }
                 },
                 .simd_i8x16_add, .simd_v128_and, .simd_v128_or, .simd_v128_xor => {
                     const dst = resolveDstRiscV64(instr.dst, reg_map, RV_T0);

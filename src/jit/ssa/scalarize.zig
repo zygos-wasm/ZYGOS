@@ -102,7 +102,8 @@ fn hasPreservedMeta(ssa_ir: anytype, inst: *const SsaInstruction) bool {
             pm.orig_dst.tag == inst.orig_dst.tag and
             pm.orig_dst.val == inst.orig_dst.val and
             pm.orig_extra == inst.orig_extra and
-            pm.orig_alignment == inst.orig_alignment)
+            pm.orig_alignment == inst.orig_alignment and
+            pm.orig_mem_idx == inst.orig_mem_idx)
         {
             return true;
         }

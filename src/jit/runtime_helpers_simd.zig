@@ -10,19 +10,31 @@ pub fn jit_v128_const(ctx: *JitContext, low: u64, high: u64) callconv(.c) *const
     return &ctx.simd_pool[idx];
 }
 
-pub fn jit_v128_load(ctx: *JitContext, base_addr: u64, offset: u32) callconv(.c) *const u128 {
+pub fn jit_v128_load(ctx: *JitContext, base_addr: u64, offset: u32, mem_idx: u32) callconv(.c) *const u128 {
     const total_addr = std.math.add(u64, base_addr, offset) catch {
         traps.zygosLongJmp(&traps.active_jmp_buf, 1);
     };
     const end_addr = std.math.add(u64, total_addr, 16) catch {
         traps.zygosLongJmp(&traps.active_jmp_buf, 1);
     };
-    if (ctx.memory_base == null or end_addr > ctx.memory_size) {
+    const mem_base: ?[*]u8 = if (mem_idx == 0)
+        ctx.memory_base
+    else if (mem_idx < 16)
+        ctx.memories_bases[mem_idx]
+    else
+        null;
+    const mem_size: usize = if (mem_idx == 0)
+        ctx.memory_size
+    else if (mem_idx < 16)
+        ctx.memories_sizes[mem_idx]
+    else
+        0;
+    if (mem_base == null or end_addr > mem_size) {
         traps.zygosLongJmp(&traps.active_jmp_buf, 1);
     }
     const idx = ctx.simd_index;
     ctx.simd_index = (idx + 1) % 1024;
-    const src_ptr = ctx.memory_base.? + total_addr;
+    const src_ptr = mem_base.? + total_addr;
     @memcpy(std.mem.asBytes(&ctx.simd_pool[idx]), src_ptr[0..16]);
     return &ctx.simd_pool[idx];
 }

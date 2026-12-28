@@ -354,14 +354,16 @@ pub fn compileFunctionJitFull(
     var neuro_embedding: [64]i8 = @splat(0);
     var has_neuro_embedding = false;
     if (tier == .optimizing or tier == .tier3) {
+        const bce_mod = @import("../bce.zig");
         _ = eliminateRedundantBoundsChecks(allocator, @constCast(active_cfg)) catch {};
-        const bce_mem_limit: u64 = if (module) |mod| blk: {
-            if (mod.memories.len > 0) {
-                break :blk @as(u64, mod.memories[0].limits.min) * 65536;
-            }
-            break :blk 65536;
-        } else 65536;
-        _ = @import("../bce.zig").eliminateBoundsChecksStatic(allocator, @constCast(active_cfg), bce_mem_limit) catch {};
+        var stack_mem_limits: [16]bce_mod.MemoryLimit = undefined;
+        var heap_mem_limits: ?[]bce_mod.MemoryLimit = null;
+        defer if (heap_mem_limits) |slice| allocator.free(slice);
+        const bce_mem_limits: []const bce_mod.MemoryLimit = if (module) |mod|
+            bce_mod.collectDeclaredMemoryLimits(allocator, mod, &stack_mem_limits, &heap_mem_limits) catch &.{}
+        else
+            &.{};
+        _ = bce_mod.eliminateBoundsChecksStatic(allocator, @constCast(active_cfg), bce_mem_limits) catch {};
 
         var neuro_jit = @import("../neuro_jit.zig").NeuroSymbolicJit.init(allocator);
         neuro_jit.verify_egraph_z3 = (tier == .tier3);
