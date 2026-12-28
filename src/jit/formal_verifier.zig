@@ -48,6 +48,6 @@ pub const JitFormalVerifier = struct {
 
     pub fn verifySemanticsPreserved(self: *JitFormalVerifier, cfg1: anytype, cfg2: anytype) bool {
         const proof = self.z3_verifier.proveEquivalence(cfg1, cfg2) catch return false;
-        return proof.isProved();
+        return proof.provedByAnyParty();
     }
 };
