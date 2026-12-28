@@ -229,30 +229,33 @@ test "Darwin monotonic clock uses std.posix.CLOCK.MONOTONIC (never Linux literal
     }
 }
 
-test "Z3 native loader includes Darwin .dylib search candidates" {
+test "Z3 native loader only searches fixed library locations" {
     if (comptime !zygos.has_native_jit) return error.SkipZigTest;
     const Z3NativeApi = zygos.jit.formal_verifier_z3.Z3NativeApi;
 
     const macos_cands = Z3NativeApi.libraryCandidates(.macos);
-    var has_dylib = false;
     var has_homebrew_dylib = false;
     for (macos_cands) |cand| {
         const s = std.mem.span(cand);
         try std.testing.expect(std.mem.indexOf(u8, s, ".so") == null);
         try std.testing.expect(std.mem.indexOf(u8, s, ".dll") == null);
-        if (std.mem.eql(u8, s, "libz3.dylib")) has_dylib = true;
+        // No bare library names: every candidate is a fixed location.
+        try std.testing.expect(s.len > 0 and s[0] == '/');
         if (std.mem.eql(u8, s, "/opt/homebrew/lib/libz3.dylib")) has_homebrew_dylib = true;
     }
-    try std.testing.expect(has_dylib);
     try std.testing.expect(has_homebrew_dylib);
 
     const win_cands = Z3NativeApi.libraryCandidates(.windows);
     try std.testing.expect(win_cands.len >= 1);
-    try std.testing.expectEqualStrings("libz3.dll", std.mem.span(win_cands[0]));
+    try std.testing.expectEqualStrings("z3_win\\z3-4.13.0-x64-win\\bin\\libz3.dll", std.mem.span(win_cands[0]));
 
     const linux_cands = Z3NativeApi.libraryCandidates(.linux);
     try std.testing.expect(linux_cands.len >= 1);
-    try std.testing.expectEqualStrings("libz3.so.4", std.mem.span(linux_cands[0]));
+    try std.testing.expectEqualStrings("/usr/lib/x86_64-linux-gnu/libz3.so.4", std.mem.span(linux_cands[0]));
+    for (linux_cands) |cand| {
+        const s = std.mem.span(cand);
+        try std.testing.expect(s.len > 0 and s[0] == '/');
+    }
 }
 
 test "EpochManager OOB signal uses pthread_kill on Darwin and tracks active pthread handle" {

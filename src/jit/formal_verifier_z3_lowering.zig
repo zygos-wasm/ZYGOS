@@ -5,9 +5,10 @@ const module_pkg = @import("../module.zig");
 const emit = @import("formal_verifier_z3_emit.zig");
 const native = @import("formal_verifier_z3_native.zig");
 
-const BufferWriter = emit.BufferWriter;
+pub const SolverVerdict = native.SolverVerdict;
+pub const ProofResult = native.ProofResult;
 
-var smt_tmp_counter = std.atomic.Value(u32).init(0);
+const BufferWriter = emit.BufferWriter;
 
 pub const NativeArch = enum {
     x86_64,
@@ -207,7 +208,7 @@ pub fn verifyLoweringEquivalence(
     ir_op: ir.IrOpcode,
     native_opcode: []const u8,
     arch: NativeArch,
-) !bool {
+) !ProofResult {
     const is_64bit = switch (ir_op) {
         .i64_add, .i64_sub, .i64_mul, .i64_and, .i64_or, .i64_xor, .i64_shl, .i64_shr_u, .i64_shr_s, .i64_load => true,
         else => false,
@@ -227,14 +228,14 @@ pub fn verifyLoweringEquivalence(
         else => null,
     };
 
-    if (bv_op == null) return false;
+    if (bv_op == null) return .not_proved;
 
     const parsed = parseNativeLowering(
         native_opcode,
         arch,
         std.mem.eql(u8, bv_op.?, "load"),
         is_64bit,
-    ) orelse return false;
+    ) orelse return .not_proved;
     const native_bv_op = parsed.bv_op;
     const native_is_64bit = parsed.is_64bit;
 
@@ -279,17 +280,13 @@ pub fn verifyLoweringEquivalence(
     try writer.writeAll("(check-sat)\n");
 
     const solver_result = try solveSmtViaZ3SolverProcess(allocator, smt_query.items);
-    if (solver_result) |unsat_proof| {
-        return unsat_proof;
-    }
-
-    return false;
+    return solverOutcomeToProof(allocator, solver_result);
 }
 
 pub fn verifyTableBoundsInvariant(
     allocator: std.mem.Allocator,
     has_explicit_trap_on_oob: bool,
-) !bool {
+) !ProofResult {
     var smt_query = std.ArrayList(u8).empty;
     defer smt_query.deinit(allocator);
     var writer = BufferWriter{ .buf = &smt_query, .allocator = allocator };
@@ -318,28 +315,37 @@ pub fn verifyTableBoundsInvariant(
     try writer.writeAll("(check-sat)\n");
 
     const solver_result = try solveSmtViaZ3SolverProcess(allocator, smt_query.items);
-    if (solver_result) |unsat_proof| {
-        return unsat_proof;
-    }
-
-    return false;
+    return solverOutcomeToProof(allocator, solver_result);
 }
 
-pub fn findZ3Executable() []const u8 {
+fn pathIsExecutable(io: std.Io, path: []const u8) bool {
+    const opts: std.Io.Dir.AccessOptions = if (comptime builtin.os.tag == .windows) .{} else .{ .execute = true };
+    const res = if (std.fs.path.isAbsolute(path))
+        std.Io.Dir.accessAbsolute(io, path, opts)
+    else
+        std.Io.Dir.cwd().access(io, path, opts);
+    return if (res) |_| true else |_| false;
+}
+
+/// Resolves the Z3 CLI binary through validated locations only. The
+/// ZYGOS_Z3_BIN override is honored when it names an existing executable
+/// file; set to anything else, resolution fails instead of falling back
+/// to a looser route. Without the override, only fixed absolute install
+/// locations (and the bundled Windows tree) are probed. A bare program
+/// name is never returned, so PATH cannot substitute a solver.
+pub fn findZ3Executable() ?[]const u8 {
+    const io = std.Options.debug_io;
     if (std.c.getenv("ZYGOS_Z3_BIN")) |env_ptr| {
         const p = std.mem.span(env_ptr);
-        if (p.len > 0) return p;
+        if (p.len == 0) return null;
+        return if (pathIsExecutable(io, p)) p else null;
     }
     if (comptime builtin.os.tag == .windows) {
         const candidate_paths = [_][]const u8{
-            "z3.exe",
             "z3_win\\z3-4.13.0-x64-win\\bin\\z3.exe",
-            "z3",
         };
         for (candidate_paths) |path| {
-            if (std.Io.Dir.cwd().access(std.Options.debug_io, path, .{})) |_| {
-                return path;
-            } else |_| {}
+            if (pathIsExecutable(io, path)) return path;
         }
     } else {
         const abs_paths = [_][]const u8{
@@ -348,40 +354,123 @@ pub fn findZ3Executable() []const u8 {
             "/usr/bin/z3",
         };
         for (abs_paths) |path| {
-            if (std.Io.Dir.accessAbsolute(std.Options.debug_io, path, .{})) |_| {
-                return path;
-            } else |_| {}
+            if (pathIsExecutable(io, path)) return path;
         }
     }
-    return "z3";
+    return null;
 }
 
-/// Invokes the external Z3 SMT solver process directly without shell interpolation.
-pub fn solveSmtViaZ3SolverProcess(allocator: std.mem.Allocator, smt_script: []const u8) !?bool {
-    if (smt_script.len == 0) return null;
-    if (native.evalSmtLib2InMemory(allocator, smt_script)) |in_mem_res| {
-        return in_mem_res;
+/// Writes `script` to a fresh query file with an unpredictable name,
+/// created exclusively with owner-only permissions where the platform
+/// has them, and returns its path (caller frees and deletes). Replaces
+/// the former predictable counter-based name in the working directory.
+fn writeSolverQueryFile(allocator: std.mem.Allocator, script: []const u8) ?[]u8 {
+    const io = std.Options.debug_io;
+    const perms: std.Io.File.Permissions = if (comptime builtin.os.tag == .windows)
+        .default_file
+    else
+        std.Io.File.Permissions.fromMode(0o600);
+    var attempt: usize = 0;
+    while (attempt < 8) : (attempt += 1) {
+        var rand_bytes: [8]u8 = undefined;
+        io.randomSecure(&rand_bytes) catch io.random(&rand_bytes);
+        const rand_val = std.mem.readInt(u64, &rand_bytes, .little);
+        const path = std.fmt.allocPrint(allocator, "zygos_smt_{x}.smt2", .{rand_val}) catch return null;
+        const file = std.Io.Dir.cwd().createFile(io, path, .{ .exclusive = true, .permissions = perms }) catch |err| {
+            allocator.free(path);
+            if (err == error.PathAlreadyExists) continue;
+            return null;
+        };
+        var write_buf: [1024]u8 = undefined;
+        var fw = file.writer(io, &write_buf);
+        fw.interface.writeAll(script) catch {
+            file.close(io);
+            std.Io.Dir.cwd().deleteFile(io, path) catch {};
+            allocator.free(path);
+            return null;
+        };
+        fw.interface.flush() catch {
+            file.close(io);
+            std.Io.Dir.cwd().deleteFile(io, path) catch {};
+            allocator.free(path);
+            return null;
+        };
+        file.close(io);
+        return path;
     }
+    return null;
+}
 
-    const seq = smt_tmp_counter.fetchAdd(1, .monotonic);
-    const tid = std.Thread.getCurrentId();
-    var tmp_buf: [64]u8 = undefined;
-    const tmp_path = std.fmt.bufPrint(&tmp_buf, "zygos_smt_tmp_{d}_{d}.smt2", .{ tid, seq }) catch "zygos_smt_tmp.smt2";
-
-    std.Io.Dir.cwd().writeFile(std.Options.debug_io, .{ .sub_path = tmp_path, .data = smt_script }) catch return null;
+/// Runs an already-resolved solver binary on `script` and returns the
+/// parsed verdict, or null when the process cannot run, exits
+/// abnormally or non-zero, or its output carries no unambiguous verdict.
+fn runSolverOnScript(allocator: std.mem.Allocator, exe: []const u8, script: []const u8) ?SolverVerdict {
+    const tmp_path = writeSolverQueryFile(allocator, script) orelse return null;
+    defer allocator.free(tmp_path);
     defer std.Io.Dir.cwd().deleteFile(std.Options.debug_io, tmp_path) catch {};
 
     var threaded_io = module_pkg.initProcessIo(allocator);
     defer threaded_io.deinit();
 
-    const z3_exe = findZ3Executable();
     const run_res = std.process.run(allocator, threaded_io.io(), .{
-        .argv = &.{ z3_exe, tmp_path },
+        .argv = &.{ exe, tmp_path },
     }) catch return null;
     defer allocator.free(run_res.stdout);
     defer allocator.free(run_res.stderr);
 
-    if (std.mem.indexOf(u8, run_res.stdout, "unsat") != null) return true;
-    if (std.mem.indexOf(u8, run_res.stdout, "sat") != null) return false;
-    return null;
+    if (!run_res.term.success()) return null;
+    return native.parseSolverVerdict(run_res.stdout);
+}
+
+/// A resolved CLI candidate is trusted only after it answers two probe
+/// queries with known verdicts exactly. A program that prints a fixed
+/// string, echoes its input, or answers garbage fails the handshake and
+/// is treated as no solver at all.
+fn solverCliTrusted(allocator: std.mem.Allocator, exe: []const u8) bool {
+    const sat_probe = "(set-logic QF_BV)\n(assert true)\n(check-sat)\n";
+    const unsat_probe = "(set-logic QF_BV)\n(assert false)\n(check-sat)\n";
+    const sat_res = runSolverOnScript(allocator, exe, sat_probe) orelse return false;
+    if (sat_res != .sat) return false;
+    const unsat_res = runSolverOnScript(allocator, exe, unsat_probe) orelse return false;
+    return unsat_res == .unsat;
+}
+
+/// True when a solver can actually decide queries: the native library
+/// loads, or a validated CLI binary passes the identity handshake.
+pub fn isSolverAvailable(allocator: std.mem.Allocator) bool {
+    if (native.Z3NativeApi.load()) |loaded| {
+        var api = loaded;
+        api.deinit();
+        return true;
+    }
+    const exe = findZ3Executable() orelse return false;
+    return solverCliTrusted(allocator, exe);
+}
+
+/// CLI route on its own: resolves the binary, requires the identity
+/// handshake, then returns the verdict of `smt_script`.
+pub fn solveSmtViaZ3CliProcess(allocator: std.mem.Allocator, smt_script: []const u8) !?SolverVerdict {
+    const exe = findZ3Executable() orelse return null;
+    if (!solverCliTrusted(allocator, exe)) return null;
+    return runSolverOnScript(allocator, exe, smt_script);
+}
+
+/// Asks the SMT solver for the verdict of `smt_script`: the in-memory
+/// library route answers first, then the validated CLI route. Returns
+/// null when no trustworthy verdict exists; a verdict is never derived
+/// from substrings of solver output.
+pub fn solveSmtViaZ3SolverProcess(allocator: std.mem.Allocator, smt_script: []const u8) !?SolverVerdict {
+    if (smt_script.len == 0) return null;
+    if (native.evalSmtLib2InMemory(allocator, smt_script)) |in_mem_res| {
+        return in_mem_res;
+    }
+    return solveSmtViaZ3CliProcess(allocator, smt_script);
+}
+
+/// Maps a solver outcome onto the provenance-explicit proof result: an
+/// UNSAT verdict is a solver proof, SAT is a refutation, and no verdict
+/// is a refutation only when a solver was actually available to answer.
+fn solverOutcomeToProof(allocator: std.mem.Allocator, verdict: ?SolverVerdict) ProofResult {
+    if (verdict) |v| return if (v == .unsat) .proved_by_solver else .not_proved;
+    return if (isSolverAvailable(allocator)) .not_proved else .solver_unavailable;
 }

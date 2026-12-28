@@ -652,9 +652,12 @@ pub const SymbolicEGraph = struct {
     }
 
     /// Formal SMT equivalence check via Z3 for acyclic single/multi-block CFG transformations.
+    /// The production caller gates on solver readiness first, so a true
+    /// result there is the solver's proof; on an ungated direct call the
+    /// internal fallback prover may be the deciding party.
     pub fn verifyWithZ3(allocator: std.mem.Allocator, cfg_before: *const ControlFlowGraph, cfg_after: *const ControlFlowGraph) !bool {
         var verifier = z3_mod.FormalVerifierZ3.init(allocator);
-        return verifier.proveEquivalence(cfg_before, cfg_after);
+        return (try verifier.proveEquivalence(cfg_before, cfg_after)).isProved();
     }
 };
 

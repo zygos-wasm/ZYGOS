@@ -70,7 +70,7 @@ test "Extra 06: Formal Verifier Z3 proves equivalence of identical control flow 
 
     var verifier = formal_verifier_z3.FormalVerifierZ3.init(allocator);
     const is_equiv = try verifier.proveEquivalence(&cfg1, &cfg2);
-    try std.testing.expect(is_equiv);
+    try std.testing.expect(is_equiv.isProved());
 }
 
 test "Extra 07: Formal Verifier Z3 validates identity opcode equivalence" {
@@ -82,7 +82,7 @@ test "Extra 07: Formal Verifier Z3 validates identity opcode equivalence" {
 
     var verifier = formal_verifier_z3.FormalVerifierZ3.init(allocator);
     const is_equiv = try verifier.proveEquivalence(&cfg1, &cfg2);
-    try std.testing.expect(is_equiv);
+    try std.testing.expect(is_equiv.isProved());
 }
 
 test "Extra 08: EVEX 512-bit vector encoder emits valid 4-byte prefix" {

@@ -99,8 +99,8 @@ test "Formal Verification: GVN, LICM, and BCE Pipeline Proofs & SAT Counterexamp
         try cfg_a.blocks.items[bb_a].addInstr(.{ .op = .i32_shl, .dst = .{ .vreg = 2 }, .src1 = .{ .vreg = 1 }, .src2 = .{ .imm_i32 = 1 } });
         try cfg_bad.blocks.items[bb_bad].addInstr(.{ .op = .i32_add, .dst = .{ .vreg = 2 }, .src1 = .{ .vreg = 1 }, .src2 = .{ .imm_i32 = 2 } });
 
-        try std.testing.expect(try verifier.verifyGvnPass(&cfg_b, &cfg_a));
-        try std.testing.expect(!try verifier.verifyGvnPass(&cfg_b, &cfg_bad));
+        try std.testing.expect((try verifier.verifyGvnPass(&cfg_b, &cfg_a)).isProved());
+        try std.testing.expect((try verifier.verifyGvnPass(&cfg_b, &cfg_bad)) == .not_proved);
     }
 
     // 2. LICM Valid Invariant Hoisting vs Invalid Loop-Variant Hoisting (rejected)
@@ -122,7 +122,7 @@ test "Formal Verification: GVN, LICM, and BCE Pipeline Proofs & SAT Counterexamp
         try cfg_after.blocks.items[ph].addInstr(.{ .op = .jump, .extra = h_a });
         try cfg_after.blocks.items[h_a].addInstr(.{ .op = .i32_add, .dst = .{ .vreg = 2 }, .src1 = .{ .vreg = 1 }, .src2 = .{ .vreg = 3 } });
 
-        try std.testing.expect(try verifier.verifyLicmPass(&cfg_before, &cfg_after, h_a));
+        try std.testing.expect((try verifier.verifyLicmPass(&cfg_before, &cfg_after, h_a)).isProved());
 
         // Invalid LICM: hoisted instruction reads vreg 4 which is mutated inside the loop
         var cfg_bad_licm = CFG.init(allocator);
@@ -135,13 +135,13 @@ test "Formal Verification: GVN, LICM, and BCE Pipeline Proofs & SAT Counterexamp
         try cfg_bad_licm.blocks.items[ph_bad].addInstr(.{ .op = .jump, .extra = h_bad });
         try cfg_bad_licm.blocks.items[h_bad].addInstr(.{ .op = .i32_add, .dst = .{ .vreg = 4 }, .src1 = .{ .vreg = 4 }, .src2 = .{ .imm_i32 = 1 } });
 
-        try std.testing.expect(!try verifier.verifyLicmPass(&cfg_before, &cfg_bad_licm, h_bad));
+        try std.testing.expect(!(try verifier.verifyLicmPass(&cfg_before, &cfg_bad_licm, h_bad)).isProved());
     }
 
     // 3. BCE Static Elimination Proof (UNSAT safe vs SAT out-of-bounds counterexamples)
-    try std.testing.expect(try verifier.verifyBceElimination(0, 1020, 0, 4, 4096));
-    try std.testing.expect(!try verifier.verifyBceElimination(0, 4095, 16, 4, 4096));
-    try std.testing.expect(!try verifier.verifyBceElimination(-1, 100, 0, 4, 4096));
+    try std.testing.expect((try verifier.verifyBceElimination(0, 1020, 0, 4, 4096)).isProved());
+    try std.testing.expect(!(try verifier.verifyBceElimination(0, 4095, 16, 4, 4096)).isProved());
+    try std.testing.expect(!(try verifier.verifyBceElimination(-1, 100, 0, 4, 4096)).isProved());
 }
 
 test "Formal Verification: call_bridge CSE/GVN & LICM Z3 pipeline integration and FenceElision" {
@@ -248,4 +248,122 @@ test "Formal Verification: call_bridge CSE/GVN & LICM Z3 pipeline integration an
             zygos.jit.impl.call_bridge.ssa_passes.verifyCseCfgWithZ3(allocator, &cfg_b, &cfg_bad),
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Solver verdict integrity: a verdict is a token, never a substring of the
+// response, and the provenance of a proof is part of the result.
+// ---------------------------------------------------------------------------
+
+test "Formal Verification: solver verdict parsing accepts only a sole verdict line" {
+    const parse = zygos.jit.formal_verifier_z3.parseSolverVerdict;
+    try std.testing.expect(parse("unsat\n") == .unsat);
+    try std.testing.expect(parse("sat\n") == .sat);
+    try std.testing.expect(parse("sat") == .sat);
+    // Text that merely mentions a verdict word is not a verdict.
+    try std.testing.expect(parse("unsat is not the answer here\n") == null);
+    try std.testing.expect(parse("(echo \"unsat\")\n") == null);
+    // Two verdict lines are ambiguous and fail closed.
+    try std.testing.expect(parse("unsat\nsat\n") == null);
+    // Errors and non-verdicts fail closed.
+    try std.testing.expect(parse("(error \"line 1 column 2: invalid command\")\n") == null);
+    try std.testing.expect(parse("unknown\n") == null);
+    try std.testing.expect(parse("") == null);
+}
+
+test "Formal Verification: in-memory verdict ignores verdict words inside the response" {
+    const allocator = std.testing.allocator;
+    const fvz = zygos.jit.formal_verifier_z3;
+    if (fvz.Z3NativeApi.load()) |loaded| {
+        var api = loaded;
+        api.deinit();
+    } else return error.SkipZigTest;
+
+    // The model of this SAT query names a constant `unsat_flag`: the word
+    // "unsat" appears in the response, but the verdict is SAT.
+    const sat_script =
+        \\(declare-const unsat_flag Bool)
+        \\(assert unsat_flag)
+        \\(check-sat)
+        \\(get-model)
+        \\
+    ;
+    try std.testing.expect(fvz.FormalVerifierZ3.evalSmtLib2InMemory(allocator, sat_script) == .sat);
+
+    // A genuine UNSAT still reads as UNSAT.
+    const unsat_script =
+        \\(declare-const x Bool)
+        \\(assert x)
+        \\(assert (not x))
+        \\(check-sat)
+        \\
+    ;
+    try std.testing.expect(fvz.FormalVerifierZ3.evalSmtLib2InMemory(allocator, unsat_script) == .unsat);
+}
+
+test "Formal Verification: proof provenance separates solver proofs from internal ones" {
+    const allocator = std.testing.allocator;
+    const fvz = zygos.jit.formal_verifier_z3;
+    var verifier = fvz.FormalVerifierZ3.init(allocator);
+
+    var cfg_b = ir.ControlFlowGraph.init(allocator);
+    defer cfg_b.deinit();
+    var cfg_a = ir.ControlFlowGraph.init(allocator);
+    defer cfg_a.deinit();
+    const bb = try cfg_b.newBlock();
+    const ba = try cfg_a.newBlock();
+    try cfg_b.blocks.items[bb].addInstr(.{ .op = .i32_mul, .dst = .{ .vreg = 2 }, .src1 = .{ .vreg = 1 }, .src2 = .{ .imm_i32 = 2 } });
+    try cfg_a.blocks.items[ba].addInstr(.{ .op = .i32_shl, .dst = .{ .vreg = 2 }, .src1 = .{ .vreg = 1 }, .src2 = .{ .imm_i32 = 1 } });
+
+    const proof = try verifier.proveEquivalence(&cfg_b, &cfg_a);
+    if (fvz.FormalVerifierZ3.isZ3Available(allocator)) {
+        // With a solver present, the solver route always answers first.
+        try std.testing.expect(proof == .proved_by_solver);
+    } else {
+        try std.testing.expect(proof == .proved_by_internal);
+    }
+
+    // A refuted pair is not proved in any environment.
+    var cfg_bad = ir.ControlFlowGraph.init(allocator);
+    defer cfg_bad.deinit();
+    const bx = try cfg_bad.newBlock();
+    try cfg_bad.blocks.items[bx].addInstr(.{ .op = .i32_add, .dst = .{ .vreg = 2 }, .src1 = .{ .vreg = 1 }, .src2 = .{ .imm_i32 = 2 } });
+    try std.testing.expect((try verifier.proveEquivalence(&cfg_b, &cfg_bad)) == .not_proved);
+}
+
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+
+test "Formal Verification: a fake solver binary is never trusted" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const fvz = zygos.jit.formal_verifier_z3;
+    const io = std.Options.debug_io;
+    var verifier = fvz.FormalVerifierZ3.init(allocator);
+
+    // A "solver" that answers UNSAT to everything, including SAT queries.
+    const fake_rel = "./zygos_fake_z3_test.sh";
+    {
+        const file = try std.Io.Dir.cwd().createFile(io, fake_rel, .{ .permissions = .executable_file });
+        var write_buf: [128]u8 = undefined;
+        var fw = file.writer(io, &write_buf);
+        try fw.interface.writeAll("#!/bin/sh\necho unsat\n");
+        try fw.interface.flush();
+        file.close(io);
+    }
+    defer std.Io.Dir.cwd().deleteFile(io, fake_rel) catch {};
+
+    try std.testing.expect(setenv("ZYGOS_Z3_BIN", "./zygos_fake_z3_test.sh", 1) == 0);
+    defer _ = unsetenv("ZYGOS_Z3_BIN");
+
+    // The override resolves (the file exists and is executable)...
+    try std.testing.expect(fvz.FormalVerifierZ3.findZ3Executable() != null);
+    // ...but the identity handshake rejects it, so it decides nothing.
+    const unsat_script = "(assert false)\n(check-sat)\n";
+    try std.testing.expect((try verifier.solveSmtViaZ3CliProcess(unsat_script)) == null);
+
+    // An override naming a nonexistent file fails resolution outright
+    // instead of falling back to another route.
+    try std.testing.expect(setenv("ZYGOS_Z3_BIN", "/nonexistent/z3", 1) == 0);
+    try std.testing.expect(fvz.FormalVerifierZ3.findZ3Executable() == null);
 }
