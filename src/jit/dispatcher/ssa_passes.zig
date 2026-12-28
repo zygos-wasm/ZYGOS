@@ -55,7 +55,7 @@ fn fromSsaToCfg(allocator: std.mem.Allocator, ssa_graph: *ssa.SsaIr) !ControlFlo
     return res;
 }
 
-/// Runs formal Z3 verification of CSE/GVN equivalence when Z3 is available, aborting on SAT.
+/// Runs formal Z3 verification of CSE/GVN equivalence when Z3 is available, aborting unless the solver proves it.
 pub fn verifyCseCfgWithZ3(
     allocator: std.mem.Allocator,
     cfg_before: *const ControlFlowGraph,
@@ -65,11 +65,11 @@ pub fn verifyCseCfgWithZ3(
     if (!isSmtVerifiableAcyclicCfg(cfg_before) or !isSmtVerifiableAcyclicCfg(cfg_after)) return;
 
     var verifier = FormalVerifierZ3.init(allocator);
-    const ok = verifier.verifyGvnPass(cfg_before, cfg_after) catch return error.FormalVerificationFailed;
-    if (!ok) return error.FormalVerificationFailed;
+    const proof = verifier.verifyGvnPass(cfg_before, cfg_after) catch return error.FormalVerificationFailed;
+    if (proof != .proved_by_solver) return error.FormalVerificationFailed;
 }
 
-/// Runs formal Z3 verification of LICM hoisting for a preheader/header pair when Z3 is available, aborting on SAT.
+/// Runs formal Z3 verification of LICM hoisting for a preheader/header pair when Z3 is available, aborting unless the solver proves it.
 pub fn verifyLicmPairWithZ3(
     allocator: std.mem.Allocator,
     preheader_before: *const disp.jit.BasicBlock,
@@ -103,8 +103,8 @@ pub fn verifyLicmPairWithZ3(
     for (header_after.instructions.items) |ins| try sub_after.blocks.items[h_a].instructions.append(ins);
 
     var verifier = FormalVerifierZ3.init(allocator);
-    const ok = verifier.verifyLicmPass(&sub_before, &sub_after, h_a) catch return error.FormalVerificationFailed;
-    if (!ok) return error.FormalVerificationFailed;
+    const proof = verifier.verifyLicmPass(&sub_before, &sub_after, h_a) catch return error.FormalVerificationFailed;
+    if (proof != .proved_by_solver) return error.FormalVerificationFailed;
 }
 
 /// Runs the SSA optimization pipeline (constant folding, dominance-based fence elision,

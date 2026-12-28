@@ -80,9 +80,10 @@ pub const LoweringRule = struct {
             .arm64 => .arm64,
             .riscv64 => .riscv64,
         };
-        const lowering_ok = verifier.verifyLoweringEquivalence(self.ir_op, self.native_opcode, z3_arch) catch return false;
-        if (!lowering_ok) return false;
-        return verifier.proveEquivalence(&cfg_wasm, &cfg_lowered) catch false;
+        const lowering_proof = verifier.verifyLoweringEquivalence(self.ir_op, self.native_opcode, z3_arch) catch return false;
+        if (lowering_proof != .proved_by_solver) return false;
+        const equiv_proof = verifier.proveEquivalence(&cfg_wasm, &cfg_lowered) catch return false;
+        return equiv_proof == .proved_by_solver;
     }
 };
 
