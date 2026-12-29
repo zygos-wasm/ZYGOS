@@ -32,21 +32,7 @@ fn popTableOffset(val: Value) WasmError!usize {
 }
 
 fn popTableValue(self: *Interpreter, table: *const TableInstance, val: Value) WasmError!?u32 {
-    // Check against the table's DECLARED element type, not just its class.
-    if (!helpers.valueFitsDeclaredType(&self.store.gc_heap, val, table.ref_type.toValType(), table.ref_meta, table.owner_types)) {
-        return error.TypeMismatch;
-    }
-    return switch (val) {
-        .funcref => |f| f,
-        .externref => |e| e,
-        .i31ref => |v| @as(u32, v),
-        .anyref => |r| if (r) |p| std.math.cast(u32, @intFromPtr(p)) orelse return error.TypeMismatch else null,
-        .eqref => |r| if (r) |p| std.math.cast(u32, @intFromPtr(p)) orelse return error.TypeMismatch else null,
-        .structref => |r| if (r) |p| std.math.cast(u32, @intFromPtr(p)) orelse return error.TypeMismatch else null,
-        .arrayref => |r| if (r) |p| std.math.cast(u32, @intFromPtr(p)) orelse return error.TypeMismatch else null,
-        .contref => |r| if (r) |p| std.math.cast(u32, @intFromPtr(p)) orelse return error.TypeMismatch else null,
-        else => error.TypeMismatch,
-    };
+    return helpers.encodeTableValue(&self.store.gc_heap, table, val);
 }
 
 fn tableElemPtr(elem: ?u32) ?*anyopaque {
@@ -352,25 +338,24 @@ pub fn executeMisc(
                         if (s_end > 0 or d_end > table.elements.len) return error.TableOutOfBounds;
                     } else {
                         const element = current_frame.module_instance.module_elems[element_index];
-                        if (s_end > element.func_indices.len or d_end > table.elements.len) return error.TableOutOfBounds;
+                        const elem_len = @max(element.func_indices.len, element.init_exprs.len);
+                        if (s_end > elem_len or d_end > table.elements.len) return error.TableOutOfBounds;
                         if (n > 0) {
+                            const staged = try self.allocator.alloc(?u32, n);
+                            defer self.allocator.free(staged);
                             for (0..n) |i| {
-                                const elem_val: ?u32 = if (element.init_exprs.len > s + i and element.init_exprs[s + i].len > 0) blk: {
-                                    const evaluated = try helpers.evaluateConstExpr(self.allocator, self.store, current_frame.module_instance, element.init_exprs[s + i]);
-                                    break :blk switch (evaluated) {
-                                        .funcref => |f| f,
-                                        .externref => |e| e,
-                                        else => null,
-                                    };
-                                } else if (element.is_null.len > s + i and element.is_null[s + i])
-                                    null
+                                const raw_val: Value = if (element.init_exprs.len > s + i and element.init_exprs[s + i].len > 0)
+                                    try helpers.evaluateConstExpr(self.allocator, self.store, current_frame.module_instance, element.init_exprs[s + i])
+                                else if (element.is_null.len > s + i and element.is_null[s + i])
+                                    helpers.nullValueForRefType(element.ref_type)
                                 else blk: {
                                     const f_idx = element.func_indices[s + i];
                                     if (f_idx >= current_frame.module_instance.func_addrs.len) return error.ValidationError;
-                                    break :blk current_frame.module_instance.func_addrs[f_idx];
+                                    break :blk .{ .funcref = current_frame.module_instance.func_addrs[f_idx] };
                                 };
-                                table.elements[d + i] = elem_val;
+                                staged[i] = try helpers.encodeTableValue(&self.store.gc_heap, table, raw_val);
                             }
+                            @memcpy(table.elements[d..d_end], staged);
                             self.store.invalidateInlineCaches();
                         }
                     }

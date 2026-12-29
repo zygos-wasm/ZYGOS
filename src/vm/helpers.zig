@@ -2,6 +2,7 @@ const std = @import("std");
 const types = @import("../types.zig");
 const errors = @import("../errors.zig");
 const decoder = @import("../decoder.zig");
+const module = @import("../module.zig");
 const vm_module = @import("../vm.zig");
 
 const Value = types.Value;
@@ -679,4 +680,64 @@ pub fn valueFitsDeclaredType(
         return owner_types[value_type_idx].isSubtypeOf(owner_types[dm.type_idx], owner_types);
     }
     return vt.isSubtypeOf(decl_vt);
+}
+
+/// Returns the canonical null value matching a declared reference type.
+pub fn nullValueForRefType(rt: RefType) Value {
+    return switch (rt) {
+        .funcref => .{ .funcref = null },
+        .externref => .{ .externref = null },
+        .anyref => .{ .anyref = null },
+        .eqref => .{ .eqref = null },
+        .i31ref => .{ .i31ref = 0 },
+        .structref => .{ .structref = null },
+        .arrayref => .{ .arrayref = null },
+        .contref => .{ .contref = null },
+    };
+}
+
+/// Validates a runtime value against a table's declared element type and encodes
+/// it into the table's compact `?u32` slot representation.
+pub fn encodeTableValue(
+    heap: *const @import("../gc.zig").GcHeap,
+    table: *const vm_module.TableInstance,
+    val: Value,
+) WasmError!?u32 {
+    if (!valueFitsDeclaredType(heap, val, table.ref_type.toValType(), table.ref_meta, table.owner_types)) {
+        return error.TypeMismatch;
+    }
+    return switch (val) {
+        .funcref => |f| f,
+        .externref => |e| e,
+        .i31ref => |v| @as(u32, v),
+        .anyref => |r| if (r) |p| std.math.cast(u32, @intFromPtr(p)) orelse return error.TypeMismatch else null,
+        .eqref => |r| if (r) |p| std.math.cast(u32, @intFromPtr(p)) orelse return error.TypeMismatch else null,
+        .structref => |r| if (r) |p| std.math.cast(u32, @intFromPtr(p)) orelse return error.TypeMismatch else null,
+        .arrayref => |r| if (r) |p| std.math.cast(u32, @intFromPtr(p)) orelse return error.TypeMismatch else null,
+        .contref => |r| if (r) |p| std.math.cast(u32, @intFromPtr(p)) orelse return error.TypeMismatch else null,
+        else => error.TypeMismatch,
+    };
+}
+
+/// Evaluates `dst.len` items from `elem` starting at `s` into `dst` without
+/// mutating any destination table or GC array.
+pub fn evalElemRangeToValues(
+    allocator: std.mem.Allocator,
+    store: *Store,
+    instance: *Instance,
+    elem: module.Element,
+    s: usize,
+    dst: []Value,
+) WasmError!void {
+    for (dst, 0..) |*slot, i| {
+        if (elem.init_exprs.len > s + i and elem.init_exprs[s + i].len > 0) {
+            slot.* = try evaluateConstExpr(allocator, store, instance, elem.init_exprs[s + i]);
+        } else if (elem.is_null.len > s + i and elem.is_null[s + i]) {
+            slot.* = nullValueForRefType(elem.ref_type);
+        } else {
+            const f_idx = elem.func_indices[s + i];
+            if (f_idx >= instance.func_addrs.len) return error.ValidationError;
+            slot.* = .{ .funcref = instance.func_addrs[f_idx] };
+        }
+    }
 }

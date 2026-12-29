@@ -352,18 +352,9 @@ pub fn executeGc(
             const obj_id = try allocArrayComOom(self, type_idx, n, .{ .funcref = null });
             if (n > 0) {
                 const dst_elements = self.store.gc_heap.getArray(obj_id) catch return error.NullPointerDereference;
-                var i: usize = 0;
-                while (i < n) : (i += 1) {
-                    if (elem.init_exprs.len > s + i and elem.init_exprs[s + i].len > 0) {
-                        dst_elements[i] = try helpers.evaluateConstExpr(self.allocator, self.store, current_frame.module_instance, elem.init_exprs[s + i]);
-                    } else if (elem.is_null.len > s + i and elem.is_null[s + i]) {
-                        dst_elements[i] = .{ .funcref = null };
-                    } else {
-                        const f_idx = elem.func_indices[s + i];
-                        if (f_idx >= current_frame.module_instance.func_addrs.len) return error.ValidationError;
-                        dst_elements[i] = .{ .funcref = current_frame.module_instance.func_addrs[f_idx] };
-                    }
-                    if (self.store.gc_heap.getRefId(dst_elements[i])) |target_id| {
+                try helpers.evalElemRangeToValues(self.allocator, self.store, current_frame.module_instance, elem, s, dst_elements);
+                for (dst_elements) |el| {
+                    if (self.store.gc_heap.getRefId(el)) |target_id| {
                         self.store.gc_heap.writeBarrier(obj_id, target_id);
                     }
                 }
@@ -558,19 +549,15 @@ pub fn executeGc(
                 const elem = current_frame.module_instance.module_elems[elem_idx];
                 const elem_len = @max(elem.func_indices.len, elem.init_exprs.len);
                 if (s_end > elem_len or d_end > dst_elements.len) return error.MemoryOutOfBounds;
-                var i: usize = 0;
-                while (i < n) : (i += 1) {
-                    if (elem.init_exprs.len > s + i and elem.init_exprs[s + i].len > 0) {
-                        dst_elements[d + i] = try helpers.evaluateConstExpr(self.allocator, self.store, current_frame.module_instance, elem.init_exprs[s + i]);
-                    } else if (elem.is_null.len > s + i and elem.is_null[s + i]) {
-                        dst_elements[d + i] = .{ .funcref = null };
-                    } else {
-                        const f_idx = elem.func_indices[s + i];
-                        if (f_idx >= current_frame.module_instance.func_addrs.len) return error.ValidationError;
-                        dst_elements[d + i] = .{ .funcref = current_frame.module_instance.func_addrs[f_idx] };
-                    }
-                    if (self.store.gc_heap.getRefId(dst_elements[d + i])) |target_id| {
-                        self.store.gc_heap.writeBarrier(dst_id, target_id);
+                if (n > 0) {
+                    const staged = try self.allocator.alloc(Value, n);
+                    defer self.allocator.free(staged);
+                    try helpers.evalElemRangeToValues(self.allocator, self.store, current_frame.module_instance, elem, s, staged);
+                    @memcpy(dst_elements[d..d_end], staged);
+                    for (staged) |el| {
+                        if (self.store.gc_heap.getRefId(el)) |target_id| {
+                            self.store.gc_heap.writeBarrier(dst_id, target_id);
+                        }
                     }
                 }
             }

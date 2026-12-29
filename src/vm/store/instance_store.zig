@@ -270,7 +270,8 @@ pub fn initActiveSegments(
     instance: *Instance,
     module_val: *const Module,
 ) !void {
-    const evaluateConstExpr = @import("../helpers.zig").evaluateConstExpr;
+    const helpers = @import("../helpers.zig");
+    const evaluateConstExpr = helpers.evaluateConstExpr;
 
     for (module_val.elements, 0..) |el, el_idx| {
         if (el.declarative) {
@@ -286,22 +287,27 @@ pub fn initActiveSegments(
         if (offset_val != .i32) return error.InstantiationError;
         const offset = @as(usize, @as(u32, @bitCast(offset_val.i32)));
 
-        if (offset > table.elements.len or el.func_indices.len > table.elements.len - offset) {
+        const elem_len = @max(el.func_indices.len, el.init_exprs.len);
+        if (offset > table.elements.len or elem_len > table.elements.len - offset) {
             return error.TableOutOfBounds;
         }
-        for (el.func_indices, 0..) |f_idx, i| {
-            if (i < el.init_exprs.len and el.init_exprs[i].len > 0) {
-                const evaluated = try evaluateConstExpr(allocator, store, instance, el.init_exprs[i]);
-                table.elements[offset + i] = switch (evaluated) {
-                    .funcref => |f| f,
-                    .externref => |e| e,
-                    else => null,
+        if (elem_len > 0) {
+            const staged = try allocator.alloc(?u32, elem_len);
+            defer allocator.free(staged);
+            for (0..elem_len) |i| {
+                const raw_val: Value = if (i < el.init_exprs.len and el.init_exprs[i].len > 0)
+                    try evaluateConstExpr(allocator, store, instance, el.init_exprs[i])
+                else if (i < el.is_null.len and el.is_null[i])
+                    helpers.nullValueForRefType(el.ref_type)
+                else blk: {
+                    const f_idx = el.func_indices[i];
+                    if (f_idx >= instance.func_addrs.len) return error.InstantiationError;
+                    break :blk .{ .funcref = instance.func_addrs[f_idx] };
                 };
-            } else {
-                const is_n = i < el.is_null.len and el.is_null[i];
-                if (!is_n and f_idx >= instance.func_addrs.len) return error.InstantiationError;
-                table.elements[offset + i] = if (is_n) null else instance.func_addrs[f_idx];
+                staged[i] = try helpers.encodeTableValue(&store.gc_heap, table, raw_val);
             }
+            @memcpy(table.elements[offset .. offset + elem_len], staged);
+            store.invalidateInlineCaches();
         }
         if (el_idx < instance.dropped_elems.len) instance.dropped_elems[el_idx] = true;
     }
