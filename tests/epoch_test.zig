@@ -235,6 +235,7 @@ test "Z3 native loader only searches fixed library locations" {
 
     const macos_cands = Z3NativeApi.libraryCandidates(.macos);
     var has_homebrew_dylib = false;
+    var has_macports_dylib = false;
     for (macos_cands) |cand| {
         const s = std.mem.span(cand);
         try std.testing.expect(std.mem.indexOf(u8, s, ".so") == null);
@@ -242,8 +243,10 @@ test "Z3 native loader only searches fixed library locations" {
         // No bare library names: every candidate is a fixed location.
         try std.testing.expect(s.len > 0 and s[0] == '/');
         if (std.mem.eql(u8, s, "/opt/homebrew/lib/libz3.dylib")) has_homebrew_dylib = true;
+        if (std.mem.eql(u8, s, "/opt/local/lib/libz3.dylib")) has_macports_dylib = true;
     }
     try std.testing.expect(has_homebrew_dylib);
+    try std.testing.expect(has_macports_dylib);
 
     const win_cands = Z3NativeApi.libraryCandidates(.windows);
     try std.testing.expect(win_cands.len >= 1);
@@ -252,10 +255,13 @@ test "Z3 native loader only searches fixed library locations" {
     const linux_cands = Z3NativeApi.libraryCandidates(.linux);
     try std.testing.expect(linux_cands.len >= 1);
     try std.testing.expectEqualStrings("/usr/lib/x86_64-linux-gnu/libz3.so.4", std.mem.span(linux_cands[0]));
+    var has_fedora_lib = false;
     for (linux_cands) |cand| {
         const s = std.mem.span(cand);
         try std.testing.expect(s.len > 0 and s[0] == '/');
+        if (std.mem.eql(u8, s, "/usr/lib64/libz3.so.4")) has_fedora_lib = true;
     }
+    try std.testing.expect(has_fedora_lib);
 }
 
 test "EpochManager OOB signal uses pthread_kill on Darwin and tracks active pthread handle" {

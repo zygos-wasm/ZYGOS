@@ -55,18 +55,38 @@ fn fromSsaToCfg(allocator: std.mem.Allocator, ssa_graph: *ssa.SsaIr) !ControlFlo
     return res;
 }
 
+/// Outcome of one opt-in verification gate: the proof ran and the
+/// solver proved the rewrite, or the gate was skipped with the reason
+/// kept explicit instead of collapsing into silence.
+pub const GateCheck = enum {
+    verified,
+    skipped_unsupported,
+    skipped_unavailable,
+};
+
+fn mergeGateCheck(state: *z3_mod.VerificationState, check: GateCheck) void {
+    switch (check) {
+        .verified => {},
+        .skipped_unavailable => if (state.* == .verified) {
+            state.* = .unverified_unavailable;
+        },
+        .skipped_unsupported => state.* = .unverified_unsupported,
+    }
+}
+
 /// Runs formal Z3 verification of CSE/GVN equivalence when Z3 is available, aborting unless the solver proves it.
 pub fn verifyCseCfgWithZ3(
     allocator: std.mem.Allocator,
     cfg_before: *const ControlFlowGraph,
     cfg_after: *const ControlFlowGraph,
-) !void {
-    if (!FormalVerifierZ3.isZ3Available(allocator)) return;
-    if (!isSmtVerifiableAcyclicCfg(cfg_before) or !isSmtVerifiableAcyclicCfg(cfg_after)) return;
+) !GateCheck {
+    if (!FormalVerifierZ3.isZ3Available(allocator)) return .skipped_unavailable;
+    if (!isSmtVerifiableAcyclicCfg(cfg_before) or !isSmtVerifiableAcyclicCfg(cfg_after)) return .skipped_unsupported;
 
     var verifier = FormalVerifierZ3.init(allocator);
     const proof = verifier.verifyGvnPass(cfg_before, cfg_after) catch return error.FormalVerificationFailed;
     if (proof != .proved_by_solver) return error.FormalVerificationFailed;
+    return .verified;
 }
 
 /// Runs formal Z3 verification of LICM hoisting for a preheader/header pair when Z3 is available, aborting unless the solver proves it.
@@ -76,12 +96,12 @@ pub fn verifyLicmPairWithZ3(
     header_before: *const disp.jit.BasicBlock,
     preheader_after: *const disp.jit.BasicBlock,
     header_after: *const disp.jit.BasicBlock,
-) !void {
-    if (!FormalVerifierZ3.isZ3Available(allocator)) return;
+) !GateCheck {
+    if (!FormalVerifierZ3.isZ3Available(allocator)) return .skipped_unavailable;
     if (!isSmtVerifiableBlockOps(preheader_before) or !isSmtVerifiableBlockOps(header_before) or
         !isSmtVerifiableBlockOps(preheader_after) or !isSmtVerifiableBlockOps(header_after))
     {
-        return;
+        return .skipped_unsupported;
     }
 
     var sub_before = ControlFlowGraph.init(allocator);
@@ -105,7 +125,16 @@ pub fn verifyLicmPairWithZ3(
     var verifier = FormalVerifierZ3.init(allocator);
     const proof = verifier.verifyLicmPass(&sub_before, &sub_after, h_a) catch return error.FormalVerificationFailed;
     if (proof != .proved_by_solver) return error.FormalVerificationFailed;
+    return .verified;
 }
+
+/// Result of the SSA pipeline plus the state of its opt-in Z3
+/// verification, so a caller can tell a verified run from one whose
+/// verification was requested but skipped, and why.
+pub const OptimizeReport = struct {
+    cfg: ControlFlowGraph,
+    verification: z3_mod.VerificationState,
+};
 
 /// Runs the SSA optimization pipeline (constant folding, dominance-based fence elision,
 /// CSE/GVN, LICM, DCE, escape analysis) and optional Z3 verification of GVN/LICM passes.
@@ -115,6 +144,17 @@ pub fn optimizeSsaAndLower(
     num_locals: u32,
     verify_z3_passes: bool,
 ) !ControlFlowGraph {
+    const report = try optimizeSsaAndLowerWithReport(allocator, cfg, num_locals, verify_z3_passes);
+    return report.cfg;
+}
+
+/// `optimizeSsaAndLower` with the verification state reported.
+pub fn optimizeSsaAndLowerWithReport(
+    allocator: std.mem.Allocator,
+    cfg: *const ControlFlowGraph,
+    num_locals: u32,
+    verify_z3_passes: bool,
+) !OptimizeReport {
     var ssa_graph = try ssa.toSsa(allocator, cfg, num_locals);
     defer ssa_graph.deinit();
 
@@ -122,6 +162,12 @@ pub fn optimizeSsaAndLower(
     _ = try ssa_graph.elideRedundantFences(allocator);
 
     const z3_active = verify_z3_passes and FormalVerifierZ3.isZ3Available(allocator);
+    var verification: z3_mod.VerificationState = if (!verify_z3_passes)
+        .not_requested
+    else if (z3_active)
+        .verified
+    else
+        .unverified_unavailable;
 
     var pre_cse_cfg: ?ControlFlowGraph = if (z3_active) try fromSsaToCfg(allocator, &ssa_graph) else null;
     defer if (pre_cse_cfg) |*c| c.deinit();
@@ -133,7 +179,8 @@ pub fn optimizeSsaAndLower(
         var post_cse_cfg = try fromSsaToCfg(allocator, &ssa_graph);
         defer post_cse_cfg.deinit();
         post_cse_cfg.entry_block = cfg.entry_block;
-        try verifyCseCfgWithZ3(allocator, before_cse, &post_cse_cfg);
+        const cse_check = try verifyCseCfgWithZ3(allocator, before_cse, &post_cse_cfg);
+        mergeGateCheck(&verification, cse_check);
     }
 
     var pre_licm_cfg: ?ControlFlowGraph = if (z3_active) try fromSsaToCfg(allocator, &ssa_graph) else null;
@@ -155,7 +202,8 @@ pub fn optimizeSsaAndLower(
                 const ph_after = &opt_cfg.blocks.items[pred_id];
                 const ph_before = &before_licm.blocks.items[pred_id];
                 if (ph_after.instructions.items.len > ph_before.instructions.items.len) {
-                    try verifyLicmPairWithZ3(allocator, ph_before, h_before, ph_after, h_after);
+                    const licm_check = try verifyLicmPairWithZ3(allocator, ph_before, h_before, ph_after, h_after);
+                    mergeGateCheck(&verification, licm_check);
                     break;
                 }
             }
@@ -173,5 +221,5 @@ pub fn optimizeSsaAndLower(
     try copyCfgMetadata(&opt_cfg, cfg);
     _ = simd_opt.autoSuperVectorize(&opt_cfg, null);
     _ = simd_opt.optimizeSimdCfg(&opt_cfg);
-    return opt_cfg;
+    return .{ .cfg = opt_cfg, .verification = verification };
 }

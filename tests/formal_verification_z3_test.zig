@@ -99,8 +99,11 @@ test "Formal Verification: GVN, LICM, and BCE Pipeline Proofs & SAT Counterexamp
         try cfg_a.blocks.items[bb_a].addInstr(.{ .op = .i32_shl, .dst = .{ .vreg = 2 }, .src1 = .{ .vreg = 1 }, .src2 = .{ .imm_i32 = 1 } });
         try cfg_bad.blocks.items[bb_bad].addInstr(.{ .op = .i32_add, .dst = .{ .vreg = 2 }, .src1 = .{ .vreg = 1 }, .src2 = .{ .imm_i32 = 2 } });
 
-        try std.testing.expect((try verifier.verifyGvnPass(&cfg_b, &cfg_a)).isProved());
-        try std.testing.expect((try verifier.verifyGvnPass(&cfg_b, &cfg_bad)) == .not_proved);
+        try std.testing.expect((try verifier.verifyGvnPass(&cfg_b, &cfg_a)).provedByAnyParty());
+        // A refuted pair names its refuter: the solver when one answers,
+        // the internal fallback when none does.
+        const bad_proof = try verifier.verifyGvnPass(&cfg_b, &cfg_bad);
+        try std.testing.expect(bad_proof == .refuted_by_solver or bad_proof == .refuted_by_internal);
     }
 
     // 2. LICM Valid Invariant Hoisting vs Invalid Loop-Variant Hoisting (rejected)
@@ -122,7 +125,7 @@ test "Formal Verification: GVN, LICM, and BCE Pipeline Proofs & SAT Counterexamp
         try cfg_after.blocks.items[ph].addInstr(.{ .op = .jump, .extra = h_a });
         try cfg_after.blocks.items[h_a].addInstr(.{ .op = .i32_add, .dst = .{ .vreg = 2 }, .src1 = .{ .vreg = 1 }, .src2 = .{ .vreg = 3 } });
 
-        try std.testing.expect((try verifier.verifyLicmPass(&cfg_before, &cfg_after, h_a)).isProved());
+        try std.testing.expect((try verifier.verifyLicmPass(&cfg_before, &cfg_after, h_a)).provedByAnyParty());
 
         // Invalid LICM: hoisted instruction reads vreg 4 which is mutated inside the loop
         var cfg_bad_licm = CFG.init(allocator);
@@ -135,13 +138,13 @@ test "Formal Verification: GVN, LICM, and BCE Pipeline Proofs & SAT Counterexamp
         try cfg_bad_licm.blocks.items[ph_bad].addInstr(.{ .op = .jump, .extra = h_bad });
         try cfg_bad_licm.blocks.items[h_bad].addInstr(.{ .op = .i32_add, .dst = .{ .vreg = 4 }, .src1 = .{ .vreg = 4 }, .src2 = .{ .imm_i32 = 1 } });
 
-        try std.testing.expect(!(try verifier.verifyLicmPass(&cfg_before, &cfg_bad_licm, h_bad)).isProved());
+        try std.testing.expect(!(try verifier.verifyLicmPass(&cfg_before, &cfg_bad_licm, h_bad)).provedByAnyParty());
     }
 
     // 3. BCE Static Elimination Proof (UNSAT safe vs SAT out-of-bounds counterexamples)
-    try std.testing.expect((try verifier.verifyBceElimination(0, 1020, 0, 4, 4096)).isProved());
-    try std.testing.expect(!(try verifier.verifyBceElimination(0, 4095, 16, 4, 4096)).isProved());
-    try std.testing.expect(!(try verifier.verifyBceElimination(-1, 100, 0, 4, 4096)).isProved());
+    try std.testing.expect((try verifier.verifyBceElimination(0, 1020, 0, 4, 4096)).provedByAnyParty());
+    try std.testing.expect(!(try verifier.verifyBceElimination(0, 4095, 16, 4, 4096)).provedByAnyParty());
+    try std.testing.expect(!(try verifier.verifyBceElimination(-1, 100, 0, 4, 4096)).provedByAnyParty());
 }
 
 test "Formal Verification: call_bridge CSE/GVN & LICM Z3 pipeline integration and FenceElision" {
@@ -328,7 +331,12 @@ test "Formal Verification: proof provenance separates solver proofs from interna
     defer cfg_bad.deinit();
     const bx = try cfg_bad.newBlock();
     try cfg_bad.blocks.items[bx].addInstr(.{ .op = .i32_add, .dst = .{ .vreg = 2 }, .src1 = .{ .vreg = 1 }, .src2 = .{ .imm_i32 = 2 } });
-    try std.testing.expect((try verifier.proveEquivalence(&cfg_b, &cfg_bad)) == .not_proved);
+    const bad_proof = try verifier.proveEquivalence(&cfg_b, &cfg_bad);
+    if (fvz.FormalVerifierZ3.isZ3Available(allocator)) {
+        try std.testing.expect(bad_proof == .refuted_by_solver);
+    } else {
+        try std.testing.expect(bad_proof == .refuted_by_internal);
+    }
 }
 
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
@@ -366,4 +374,209 @@ test "Formal Verification: a fake solver binary is never trusted" {
     // instead of falling back to another route.
     try std.testing.expect(setenv("ZYGOS_Z3_BIN", "/nonexistent/z3", 1) == 0);
     try std.testing.expect(fvz.FormalVerifierZ3.findZ3Executable() == null);
+}
+
+test "Formal Verification: solver response classification keeps failure shapes apart" {
+    const native = zygos.jit.formal_verifier_z3;
+    // A lone verdict line is a verdict; blank lines and CRLF are fine.
+    try std.testing.expect(native.classifySolverResponse("unsat\n") == .verdict);
+    try std.testing.expect(native.classifySolverResponse("\nsat\r\n").verdict == .sat);
+    // "unknown" is an explicit non-verdict answer.
+    try std.testing.expect(native.classifySolverResponse("unknown\n") == .unknown_answer);
+    // Error output is its own shape, wherever it appears.
+    try std.testing.expect(native.classifySolverResponse("(error \"line 1: bad\")\n") == .error_output);
+    try std.testing.expect(native.classifySolverResponse("sat\n(error \"late\")\n") == .error_output);
+    // Anything else carries no verdict: extra content, a model after the
+    // verdict, two verdicts, or nothing at all. The route machinery is
+    // strict even though the script-evaluation primitive is lenient.
+    try std.testing.expect(native.classifySolverResponse("sat\n((x #x00000001))\n") == .no_verdict);
+    try std.testing.expect(native.classifySolverResponse("sat\nunsat\n") == .no_verdict);
+    try std.testing.expect(native.classifySolverResponse("sat\nunknown\n") == .no_verdict);
+    try std.testing.expect(native.classifySolverResponse("garbage\n") == .no_verdict);
+    try std.testing.expect(native.classifySolverResponse("") == .no_verdict);
+
+    // The outcome-to-proof mapping keeps refutation, indecision, error,
+    // and absence apart.
+    try std.testing.expect(native.proofResultForSolverOutcome(.{ .verdict = .unsat }) == .proved_by_solver);
+    try std.testing.expect(native.proofResultForSolverOutcome(.{ .verdict = .sat }) == .refuted_by_solver);
+    try std.testing.expect(native.proofResultForSolverOutcome(.unknown_answer) == .inconclusive);
+    try std.testing.expect(native.proofResultForSolverOutcome(.no_verdict) == .inconclusive);
+    try std.testing.expect(native.proofResultForSolverOutcome(.error_output) == .solver_error);
+    try std.testing.expect(native.proofResultForSolverOutcome(.exec_failure) == .solver_error);
+    try std.testing.expect(native.proofResultForSolverOutcome(.unavailable) == .solver_unavailable);
+}
+
+test "Formal Verification: identity probe witness is checked exactly" {
+    const native = zygos.jit.formal_verifier_z3;
+    const nonce: u64 = 0xDEADBEEF_0000002A;
+    const probes = native.buildIdentityProbes(nonce) orelse return error.TestUnexpectedResult;
+    // a = low half of the nonce, b = high half; witness must be a.
+    try std.testing.expect(probes.expected_witness == 0x2A);
+    // Hex and decimal witness forms are both accepted, exactly.
+    try std.testing.expect(native.verifySatProbeResponse("sat\n((probe_x #x0000002a))\n", 0x2A));
+    try std.testing.expect(native.verifySatProbeResponse("sat\n((probe_x (_ bv42 32)))\n", 0x2A));
+    // A wrong witness, a missing verdict, extra content, or an error
+    // line all fail: the route must have solved this exact probe.
+    try std.testing.expect(!native.verifySatProbeResponse("sat\n((probe_x #x0000002b))\n", 0x2A));
+    try std.testing.expect(!native.verifySatProbeResponse("((probe_x #x0000002a))\n", 0x2A));
+    try std.testing.expect(!native.verifySatProbeResponse("sat\nunsat\n((probe_x #x0000002a))\n", 0x2A));
+    try std.testing.expect(!native.verifySatProbeResponse("sat\n(error \"no\")\n((probe_x #x0000002a))\n", 0x2A));
+    // A different nonce yields different probe scripts.
+    const other = native.buildIdentityProbes(0x11111111_22222222) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(!std.mem.eql(u8, probes.satScript(), other.satScript()));
+    try std.testing.expect(!std.mem.eql(u8, probes.unsatScript(), other.unsatScript()));
+}
+
+// A stub solver that genuinely solves the nonce identity probes in
+// shell arithmetic, then answers real queries per ZYGOS_STUB_MODE:
+// unsat | unknown | fail (exit 3) | error (an SMT error line).
+const probe_stub_script =
+    \\#!/bin/sh
+    \\f="$1"
+    \\if grep -q "get-value" "$f"; then
+    \\  nums=$(grep -o "bv[0-9][0-9]*" "$f" | grep -o "[0-9][0-9]*")
+    \\  b=$(echo "$nums" | sed -n 1p)
+    \\  s=$(echo "$nums" | sed -n 2p)
+    \\  w=$(( (s - b) & 4294967295 ))
+    \\  echo sat
+    \\  printf '((probe_x #x%08x))\n' "$w"
+    \\  exit 0
+    \\fi
+    \\if grep -q "probe_y" "$f"; then
+    \\  echo unsat
+    \\  exit 0
+    \\fi
+    \\case "$ZYGOS_STUB_MODE" in
+    \\  unknown) echo unknown ;;
+    \\  fail) exit 3 ;;
+    \\  error) echo '(error "stub failure")' ;;
+    \\  *) echo unsat ;;
+    \\esac
+    \\
+;
+
+fn writeStubSolver(io: std.Io, rel_path: []const u8, body: []const u8) !void {
+    const file = try std.Io.Dir.cwd().createFile(io, rel_path, .{ .permissions = .executable_file });
+    var write_buf: [2048]u8 = undefined;
+    var fw = file.writer(io, &write_buf);
+    try fw.interface.writeAll(body);
+    try fw.interface.flush();
+    file.close(io);
+}
+
+test "Formal Verification: CLI route reports unknown, failure, and error outcomes" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const fvz = zygos.jit.formal_verifier_z3;
+    const io = std.Options.debug_io;
+    var verifier = fvz.FormalVerifierZ3.init(allocator);
+
+    const stub_rel = "./zygos_probe_stub_test.sh";
+    try writeStubSolver(io, stub_rel, probe_stub_script);
+    defer std.Io.Dir.cwd().deleteFile(io, stub_rel) catch {};
+    try std.testing.expect(setenv("ZYGOS_Z3_BIN", "./zygos_probe_stub_test.sh", 1) == 0);
+    defer _ = unsetenv("ZYGOS_Z3_BIN");
+    defer _ = unsetenv("ZYGOS_STUB_MODE");
+
+    const query = "(assert false)\n(check-sat)\n";
+
+    // The stub passes the nonce probes, so its verdicts are trusted.
+    try std.testing.expect(setenv("ZYGOS_STUB_MODE", "unsat", 1) == 0);
+    try std.testing.expect((try verifier.solveSmtViaZ3CliProcess(query)) == .unsat);
+    const ok_report = fvz.FormalVerifierZ3.solveSmtCliDetailed(allocator, query);
+    try std.testing.expect(ok_report.route == .cli_process);
+    try std.testing.expect(ok_report.outcome == .verdict and ok_report.outcome.verdict == .unsat);
+
+    // An explicit non-verdict answer is reported, not hidden.
+    try std.testing.expect(setenv("ZYGOS_STUB_MODE", "unknown", 1) == 0);
+    const unknown_report = fvz.FormalVerifierZ3.solveSmtCliDetailed(allocator, query);
+    try std.testing.expect(unknown_report.outcome == .unknown_answer);
+    try std.testing.expect((try verifier.solveSmtViaZ3CliProcess(query)) == null);
+
+    // A non-zero exit is an execution failure.
+    try std.testing.expect(setenv("ZYGOS_STUB_MODE", "fail", 1) == 0);
+    const fail_report = fvz.FormalVerifierZ3.solveSmtCliDetailed(allocator, query);
+    try std.testing.expect(fail_report.outcome == .exec_failure);
+
+    // An SMT error line is error output.
+    try std.testing.expect(setenv("ZYGOS_STUB_MODE", "error", 1) == 0);
+    const error_report = fvz.FormalVerifierZ3.solveSmtCliDetailed(allocator, query);
+    try std.testing.expect(error_report.outcome == .error_output);
+}
+
+test "Formal Verification: a stub recognizing the old fixed probes is rejected" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const fvz = zygos.jit.formal_verifier_z3;
+    const io = std.Options.debug_io;
+    var verifier = fvz.FormalVerifierZ3.init(allocator);
+
+    // This stub answers the former fixed probes correctly and claims
+    // UNSAT for everything else. The nonce probes expose it: it never
+    // solves anything, so the CLI route reports it unavailable and no
+    // claim can be proved through it.
+    const stub_rel = "./zygos_adaptive_stub_test.sh";
+    const body =
+        \\#!/bin/sh
+        \\if grep -q "(assert true)" "$1"; then echo sat; exit 0; fi
+        \\echo unsat
+        \\
+    ;
+    try writeStubSolver(io, stub_rel, body);
+    defer std.Io.Dir.cwd().deleteFile(io, stub_rel) catch {};
+    try std.testing.expect(setenv("ZYGOS_Z3_BIN", "./zygos_adaptive_stub_test.sh", 1) == 0);
+    defer _ = unsetenv("ZYGOS_Z3_BIN");
+
+    const unsat_script = "(assert false)\n(check-sat)\n";
+    try std.testing.expect((try verifier.solveSmtViaZ3CliProcess(unsat_script)) == null);
+    const report = fvz.FormalVerifierZ3.solveSmtCliDetailed(allocator, unsat_script);
+    try std.testing.expect(report.outcome == .unavailable);
+    try std.testing.expect(report.route == .cli_process);
+}
+
+test "Formal Verification: opt-in verification state is reported, never silent" {
+    if (@import("builtin").cpu.arch.isWasm() or @import("builtin").os.tag == .freestanding) return;
+    const allocator = std.testing.allocator;
+    const fvz = zygos.jit.formal_verifier_z3;
+    const ssa_passes = zygos.jit.impl.call_bridge.ssa_passes;
+
+    var cfg = zygos.jit.impl.ControlFlowGraph.init(allocator);
+    defer cfg.deinit();
+    const b0 = try cfg.newBlock();
+    try cfg.blocks.items[b0].addInstr(.{ .op = .const_i32, .dst = .{ .vreg = 1 }, .src1 = .{ .imm_i32 = 7 } });
+    try cfg.blocks.items[b0].addInstr(.{ .op = .i32_add, .dst = .{ .vreg = 2 }, .src1 = .{ .vreg = 1 }, .src2 = .{ .imm_i32 = 1 } });
+
+    // Not requested: the state says so, explicitly.
+    var off = try ssa_passes.optimizeSsaAndLowerWithReport(allocator, &cfg, 0, false);
+    defer off.cfg.deinit();
+    try std.testing.expect(off.verification == .not_requested);
+
+    // Requested: verified when a solver answers, unavailable when none
+    // does — never confused with not requested.
+    var on = try ssa_passes.optimizeSsaAndLowerWithReport(allocator, &cfg, 0, true);
+    defer on.cfg.deinit();
+    if (fvz.FormalVerifierZ3.isZ3Available(allocator)) {
+        try std.testing.expect(on.verification == .verified);
+    } else {
+        try std.testing.expect(on.verification == .unverified_unavailable);
+    }
+
+    // The neuro e-graph route reports the same distinction.
+    if (zygos.jit.has_native_jit) {
+        const egraph = zygos.jit.neuro_egraph;
+        var eg = egraph.SymbolicEGraph.init(allocator);
+        defer eg.deinit();
+        var cfg2 = zygos.jit.impl.ControlFlowGraph.init(allocator);
+        defer cfg2.deinit();
+        const e0 = try cfg2.newBlock();
+        try cfg2.blocks.items[e0].addInstr(.{ .op = .i32_mul, .dst = .{ .vreg = 2 }, .src1 = .{ .vreg = 1 }, .src2 = .{ .imm_i32 = 2 } });
+        const stats_off = try eg.optimizeCfgVerified(&cfg2, 4, false);
+        try std.testing.expect(stats_off.verification == .not_requested);
+        const stats_on = try eg.optimizeCfgVerified(&cfg2, 4, true);
+        if (fvz.FormalVerifierZ3.isZ3Available(allocator)) {
+            try std.testing.expect(stats_on.verification == .verified);
+        } else {
+            try std.testing.expect(stats_on.verification == .unverified_unavailable);
+        }
+    }
 }

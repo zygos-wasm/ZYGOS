@@ -234,6 +234,10 @@ pub const NeuroCompileCtx = struct {
     policy: ?*@import("../neuro_policy.zig").QuantizedGnnPolicy = null,
     policy_mutex: ?*module_pkg.BlockingMutex = null,
     verify_z3_passes: bool = false,
+    /// Optional out-pointer receiving the SSA pipeline's verification
+    /// state for this compile, so a requested-but-skipped verification
+    /// is visible to the caller instead of silent.
+    z3_verification_out: ?*@import("../formal_verifier_z3.zig").VerificationState = null,
 };
 
 pub fn compileFunctionJitWithIcOffsetExt(
@@ -337,7 +341,9 @@ pub fn compileFunctionJitFull(
     defer if (opt_cfg_holder) |*c| c.deinit();
 
     if (tier == .optimizing or tier == .tier3) {
-        opt_cfg_holder = try ssa_passes.optimizeSsaAndLower(allocator, &cfg, num_locals, neuro_ctx.verify_z3_passes);
+        const ssa_report = try ssa_passes.optimizeSsaAndLowerWithReport(allocator, &cfg, num_locals, neuro_ctx.verify_z3_passes);
+        if (neuro_ctx.z3_verification_out) |out| out.* = ssa_report.verification;
+        opt_cfg_holder = ssa_report.cfg;
     }
 
     const active_cfg = if (opt_cfg_holder) |*c| c else &cfg;

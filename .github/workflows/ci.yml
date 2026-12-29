@@ -255,6 +255,9 @@ jobs:
           Invoke-WebRequest -Uri "https://github.com/Z3Prover/z3/releases/download/z3-4.13.0/z3-4.13.0-x64-win.zip" -OutFile "z3-win.zip"
           Expand-Archive -Path "z3-win.zip" -DestinationPath "z3_win"
           Remove-Item "z3-win.zip"
+          $z3Exe = Join-Path $PWD "z3_win\z3-4.13.0-x64-win\bin\z3.exe"
+          echo "ZYGOS_Z3_BIN=$z3Exe" >> $env:GITHUB_ENV
+          & $z3Exe --version
 
       - name: Setup Lean 4 Prover (Windows)
         shell: bash

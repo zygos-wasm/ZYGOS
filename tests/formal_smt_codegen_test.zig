@@ -45,7 +45,7 @@ test "Formal Verification - Z3 SMT Equivalence Proofs" {
 
     var verifier = zygos.jit.formal_verifier_z3.FormalVerifierZ3.init(allocator);
     const result = try verifier.proveEquivalence(&cfg1, &cfg2);
-    try std.testing.expect(result.isProved());
+    try std.testing.expect(result.provedByAnyParty());
 }
 
 test "Formal Verification - Z3 SMT Counterexample on Semantic Divergence" {
@@ -79,7 +79,7 @@ test "Formal Verification - Z3 SMT Counterexample on Semantic Divergence" {
     var verifier = zygos.jit.formal_verifier_z3.FormalVerifierZ3.init(allocator);
     const is_equivalent = try verifier.proveEquivalence(&cfg1, &cfg2);
     // Solver must detect counterexample and reject equivalence
-    try std.testing.expect(!is_equivalent.isProved());
+    try std.testing.expect(!is_equivalent.provedByAnyParty());
 }
 
 test "Formal Verification - Multi-Instruction Chain Semantic Verification" {
@@ -124,7 +124,7 @@ test "Formal Verification - Multi-Instruction Chain Semantic Verification" {
 
     var verifier = zygos.jit.formal_verifier_z3.FormalVerifierZ3.init(allocator);
     const is_equivalent = try verifier.proveEquivalence(&cfg1, &cfg2);
-    try std.testing.expect(!is_equivalent.isProved());
+    try std.testing.expect(!is_equivalent.provedByAnyParty());
 }
 
 test "Formal Verification - Native Lowering Rule Equivalence (x86_64 and ARM64)" {
@@ -133,23 +133,23 @@ test "Formal Verification - Native Lowering Rule Equivalence (x86_64 and ARM64)"
 
     // x86_64 32-bit addition (zero-extended to 64-bit rax)
     const x86_i32 = try verifier.verifyLoweringEquivalence(.i32_add, "add eax, ebx", .x86_64);
-    try std.testing.expect(x86_i32.isProved());
+    try std.testing.expect(x86_i32.provedByAnyParty());
 
     // ARM64 32-bit addition (zero-extended to 64-bit x0)
     const arm_i32 = try verifier.verifyLoweringEquivalence(.i32_add, "add w0, w1, w2", .arm64);
-    try std.testing.expect(arm_i32.isProved());
+    try std.testing.expect(arm_i32.provedByAnyParty());
 
     // x86_64 64-bit addition
     const x86_i64 = try verifier.verifyLoweringEquivalence(.i64_add, "add rax, rbx", .x86_64);
-    try std.testing.expect(x86_i64.isProved());
+    try std.testing.expect(x86_i64.provedByAnyParty());
 
     // ARM64 64-bit addition
     const arm_i64 = try verifier.verifyLoweringEquivalence(.i64_add, "add x0, x1, x2", .arm64);
-    try std.testing.expect(arm_i64.isProved());
+    try std.testing.expect(arm_i64.provedByAnyParty());
 
     // Guarded memory load lowering
     const load_valid = try verifier.verifyLoweringEquivalence(.i32_load, "mov eax, dword ptr [r14 + rbx]", .x86_64);
-    try std.testing.expect(load_valid.isProved());
+    try std.testing.expect(load_valid.provedByAnyParty());
 }
 
 test "Formal Verification - Native Lowering Mutation Counterexample Rejection" {
@@ -158,15 +158,15 @@ test "Formal Verification - Native Lowering Mutation Counterexample Rejection" {
 
     // Mutation 1: Opcode mismatch (IR expects add, native rule performs sub)
     const bad_op = try verifier.verifyLoweringEquivalence(.i32_add, "sub eax, ebx", .x86_64);
-    try std.testing.expect(!bad_op.isProved());
+    try std.testing.expect(!bad_op.provedByAnyParty());
 
     // Mutation 2: Width truncation (IR expects 64-bit add, native rule truncates to 32-bit eax)
     const bad_width_x86 = try verifier.verifyLoweringEquivalence(.i64_add, "add eax, ebx", .x86_64);
-    try std.testing.expect(!bad_width_x86.isProved());
+    try std.testing.expect(!bad_width_x86.provedByAnyParty());
 
     // Mutation 3: ARM64 width truncation (IR expects 64-bit add, native rule uses 32-bit w0)
     const bad_width_arm = try verifier.verifyLoweringEquivalence(.i64_add, "add w0, w1, w2", .arm64);
-    try std.testing.expect(!bad_width_arm.isProved());
+    try std.testing.expect(!bad_width_arm.provedByAnyParty());
 }
 
 test "Formal Verification - Table Bounds & Call Indirect Trapping Invariant" {
@@ -175,11 +175,11 @@ test "Formal Verification - Table Bounds & Call Indirect Trapping Invariant" {
 
     // When trapping on out-of-bounds access is ACTIVE: Z3 proves UNSAT (safe)
     const safe_with_trap = try verifier.verifyTableBoundsInvariant(true);
-    try std.testing.expect(safe_with_trap.isProved());
+    try std.testing.expect(safe_with_trap.provedByAnyParty());
 
     // When trapping is BYPASSED / OMITTED: Z3 generates counterexample SAT (vulnerable)
     const unsafe_without_trap = try verifier.verifyTableBoundsInvariant(false);
-    try std.testing.expect(!unsafe_without_trap.isProved());
+    try std.testing.expect(!unsafe_without_trap.provedByAnyParty());
 }
 
 test "Formal Verification - Spectre v2 & BHI Speculation Fence Hardening" {
@@ -230,7 +230,7 @@ test "Formal Verification - Multi-Output Divergence, Memory Store-Load, Acyclic 
         try cfg_a.blocks.items[a0].addInstr(.{ .op = .i32_sub, .dst = .{ .vreg = 3 }, .src1 = .{ .vreg = 1 }, .src2 = .{ .vreg = 2 } });
         try cfg_a.blocks.items[a0].addInstr(.{ .op = .mov, .dst = .{ .vreg = 4 }, .src1 = .{ .vreg = 1 } });
 
-        try std.testing.expect(!(try verifier.proveEquivalence(&cfg_b, &cfg_a)).isProved());
+        try std.testing.expect(!(try verifier.proveEquivalence(&cfg_b, &cfg_a)).provedByAnyParty());
     }
 
     // 2. Memory store-to-load forwarding equivalence
@@ -248,7 +248,7 @@ test "Formal Verification - Multi-Output Divergence, Memory Store-Load, Acyclic 
         try cfg_a.blocks.items[a0].addInstr(.{ .op = .i32_store, .src1 = .{ .vreg = 1 }, .src2 = .{ .vreg = 2 } });
         try cfg_a.blocks.items[a0].addInstr(.{ .op = .mov, .dst = .{ .vreg = 3 }, .src1 = .{ .vreg = 2 } });
 
-        try std.testing.expect((try verifier.proveEquivalence(&cfg_b, &cfg_a)).isProved());
+        try std.testing.expect((try verifier.proveEquivalence(&cfg_b, &cfg_a)).provedByAnyParty());
     }
 
     // 3. Acyclic diamond CFG equivalence vs shift
@@ -279,12 +279,12 @@ test "Formal Verification - Multi-Output Divergence, Memory Store-Load, Acyclic 
         const a0 = try cfg_a.newBlock();
         try cfg_a.blocks.items[a0].addInstr(.{ .op = .i32_shl, .dst = .{ .vreg = 3 }, .src1 = .{ .vreg = 2 }, .src2 = .{ .imm_i32 = 1 } });
 
-        try std.testing.expect((try verifier.proveEquivalence(&cfg_b, &cfg_a)).isProved());
+        try std.testing.expect((try verifier.proveEquivalence(&cfg_b, &cfg_a)).provedByAnyParty());
     }
 
     // 4. Strict architectural register & memory operand validation in verifyLoweringEquivalence
-    try std.testing.expect(!(try verifier.verifyLoweringEquivalence(.i32_add, "add eax, invalid_reg", .x86_64)).isProved());
-    try std.testing.expect(!(try verifier.verifyLoweringEquivalence(.i64_add, "add rax, ebx", .x86_64)).isProved());
-    try std.testing.expect(!(try verifier.verifyLoweringEquivalence(.i32_load, "mov eax, ebx", .x86_64)).isProved());
-    try std.testing.expect((try verifier.verifyLoweringEquivalence(.i32_add, "addw a0, a1, a2", .riscv64)).isProved());
+    try std.testing.expect(!(try verifier.verifyLoweringEquivalence(.i32_add, "add eax, invalid_reg", .x86_64)).provedByAnyParty());
+    try std.testing.expect(!(try verifier.verifyLoweringEquivalence(.i64_add, "add rax, ebx", .x86_64)).provedByAnyParty());
+    try std.testing.expect(!(try verifier.verifyLoweringEquivalence(.i32_load, "mov eax, ebx", .x86_64)).provedByAnyParty());
+    try std.testing.expect((try verifier.verifyLoweringEquivalence(.i32_add, "addw a0, a1, a2", .riscv64)).provedByAnyParty());
 }
