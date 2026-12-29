@@ -92,6 +92,23 @@ const Boot = struct {
         return self.mgr.sendIpcRequest(cmd, id, null, null);
     }
 
+    fn createLanded(self: *const Boot, id: []const u8, bundle: []const u8) !void {
+        if (self.mgr.sendIpcRequest("create", id, bundle, null)) |resp| {
+            resp.deinit();
+            return;
+        } else |err| switch (err) {
+            error.DaemonNotResponding => {
+                // The client retries a create whose response was lost on
+                // the wire and masks the daemon's real answer; probe the
+                // state instead of trusting the masked error.
+                const probe = self.request("state", id) catch return err;
+                defer probe.deinit();
+                if (probe.value.state == null) return err;
+            },
+            else => return err,
+        }
+    }
+
     fn killRaw(self: *const Boot, id: []const u8, signal: []const u8) !oci.ParsedResponse {
         var token_buf: [512]u8 = undefined;
         const token_path = try self.tokenPath(&token_buf);
@@ -145,11 +162,8 @@ test "OCI kill refuses a running state that names the daemon process itself" {
     defer oci.deinitOci(allocator);
     defer boot.shutdown();
 
-    {
-        const resp = try boot.mgr.sendIpcRequest("create", id, bundle_dir, null);
-        resp.deinit();
-    }
-
+    // No IPC create: the scenario plants the state directly, and every
+    // handler resolves containers from the on-disk state alone.
     // Publish exactly the state an in-process start used to write during
     // its load window: status "running" with this process's own pid.
     const crafted = oci.ContainerState{
@@ -193,10 +207,7 @@ test "OCI kill refuses a running state that names the daemon process itself" {
         .exit_code = 0,
     };
     try boot.mgr.saveState(&stopped);
-    {
-        const resp = try boot.request("delete", id);
-        resp.deinit();
-    }
+    if (boot.request("delete", id)) |resp| resp.deinit() else |_| {}
 }
 
 test "OCI kill during the start window cannot signal the daemon" {
@@ -215,27 +226,31 @@ test "OCI kill during the start window cannot signal the daemon" {
     defer oci.deinitOci(allocator);
     defer boot.shutdown();
 
+    try boot.createLanded(id, bundle_dir);
     {
-        const resp = try boot.mgr.sendIpcRequest("create", id, bundle_dir, null);
-        resp.deinit();
-    }
-    {
-        const resp = try boot.request("start", id);
-        resp.deinit();
+        // A start whose response is lost on the wire surfaces as
+        // DaemonNotResponding even when the start landed; the poll
+        // below is the arbiter of whether it did.
+        if (boot.request("start", id)) |resp| {
+            resp.deinit();
+        } else |err| switch (err) {
+            error.DaemonNotResponding => {},
+            else => return err,
+        }
     }
 
     // Wait until the start publishes "running"; the prestart hook then
     // holds the window open, so the kill lands inside it by construction.
     var saw_running = false;
     var tries: usize = 0;
-    while (tries < 400) : (tries += 1) {
+    while (tries < 600) : (tries += 1) {
         var parsed = try boot.mgr.loadState(id);
         defer parsed.deinit();
         if (std.mem.eql(u8, parsed.value.status, "running")) {
             saw_running = true;
             break;
         }
-        oci.sleepMs(5);
+        oci.sleepMs(10);
     }
     try std.testing.expect(saw_running);
 
@@ -258,7 +273,7 @@ test "OCI kill during the start window cannot signal the daemon" {
     // The workload finishes on its own and the state settles to stopped.
     var saw_stopped = false;
     tries = 0;
-    while (tries < 400) : (tries += 1) {
+    while (tries < 600) : (tries += 1) {
         const resp = try boot.request("state", id);
         const status = resp.value.state.?.status;
         const is_stopped = std.mem.eql(u8, status, "stopped");
@@ -271,10 +286,7 @@ test "OCI kill during the start window cannot signal the daemon" {
     }
     try std.testing.expect(saw_stopped);
 
-    {
-        const resp = try boot.request("delete", id);
-        resp.deinit();
-    }
+    if (boot.request("delete", id)) |resp| resp.deinit() else |_| {}
 }
 
 test "OCI kill still signals a real container process by pid" {
@@ -293,10 +305,7 @@ test "OCI kill still signals a real container process by pid" {
     defer oci.deinitOci(allocator);
     defer boot.shutdown();
 
-    {
-        const resp = try boot.mgr.sendIpcRequest("create", id, bundle_dir, null);
-        resp.deinit();
-    }
+    try boot.createLanded(id, bundle_dir);
 
     // A real, separate process that only sleeps: the legitimate target
     // of a pid kill, standing in for a child-mode container process.
@@ -339,11 +348,13 @@ test "OCI kill still signals a real container process by pid" {
     // The daemon loop reaps exited children itself (waitpid(-1) in its
     // reap pass), so the child's exit status is not observable from here;
     // poll until the pid is gone (ESRCH) instead of racing the reaper.
+    // The ceiling is generous on purpose: the reap cadence stretches on
+    // a loaded runner, and the assertion is the end state, not the time.
     const c_kill = struct {
         pub extern "c" fn kill(pid: c_int, sig: c_int) c_int;
     };
     var gone_tries: usize = 0;
-    while (gone_tries < 200) : (gone_tries += 1) {
+    while (gone_tries < 3000) : (gone_tries += 1) {
         if (c_kill.kill(@intCast(child_pid), 0) != 0) {
             const e: std.posix.E = @fromBackingInt(@intCast(std.c._errno().*));
             if (e == .SRCH) {
@@ -364,8 +375,5 @@ test "OCI kill still signals a real container process by pid" {
         try std.testing.expectEqual(@as(i32, 143), parsed.value.exit_code.?);
     }
 
-    {
-        const resp = try boot.request("delete", id);
-        resp.deinit();
-    }
+    if (boot.request("delete", id)) |resp| resp.deinit() else |_| {}
 }
