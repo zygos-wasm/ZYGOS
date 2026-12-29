@@ -40,6 +40,10 @@ const hooked_config_json =
     \\}
 ;
 
+fn nowMs() i64 {
+    return std.Io.Clock.awake.now(std.Options.debug_io).toMilliseconds();
+}
+
 fn ownPidU32() u32 {
     if (comptime builtin.os.tag == .windows) {
         return @as(u32, @intCast(std.os.windows.GetCurrentProcessId()));
@@ -259,8 +263,8 @@ test "OCI kill during the start window cannot signal the daemon" {
     // Wait until the start publishes "running"; the prestart hook then
     // holds the window open, so the kill lands inside it by construction.
     var saw_running = false;
-    var tries: usize = 0;
-    while (tries < 600) : (tries += 1) {
+    const running_deadline = nowMs() + 30_000;
+    while (nowMs() < running_deadline) {
         var parsed = try boot.mgr.loadState(id);
         defer parsed.deinit();
         if (std.mem.eql(u8, parsed.value.status, "running")) {
@@ -287,14 +291,17 @@ test "OCI kill during the start window cannot signal the daemon" {
         try std.testing.expect(resp.value.error_msg == null);
     }
 
-    // The workload finishes on its own and the state settles to stopped.
+    // The workload finishes on its own and the state settles to
+    // stopped. Read the state from disk: the daemon writes it there,
+    // and a poll through IPC would outlive the daemon itself (it
+    // exits after 10s without an active workload, and IPC traffic
+    // does not reset that clock).
     var saw_stopped = false;
-    tries = 0;
-    while (tries < 600) : (tries += 1) {
-        const resp = try boot.request("state", id);
-        const status = resp.value.state.?.status;
-        const is_stopped = std.mem.eql(u8, status, "stopped");
-        resp.deinit();
+    const stopped_deadline = nowMs() + 60_000;
+    while (nowMs() < stopped_deadline) {
+        var parsed = try boot.mgr.loadState(id);
+        const is_stopped = std.mem.eql(u8, parsed.value.status, "stopped");
+        parsed.deinit();
         if (is_stopped) {
             saw_stopped = true;
             break;
@@ -317,18 +324,25 @@ test "OCI kill still signals a real container process by pid" {
     defer removeDirs(state_dir, bundle_dir);
     try writeBundle(bundle_dir, plain_config_json);
 
-    var boot: Boot = undefined;
-    try boot.init(allocator, state_dir);
-    defer oci.deinitOci(allocator);
-    defer boot.shutdown();
-
-    try boot.createLanded(id, bundle_dir);
-
     // A real, separate process that only sleeps: the legitimate target
     // of a pid kill, standing in for a child-mode container process.
+    // Forked before the daemon boots so the kill below is the daemon's
+    // first request (it exits after 10s without an active workload).
     const raw_pid = std.c.fork();
     try std.testing.expect(raw_pid >= 0);
     if (raw_pid == 0) {
+        // Start from default signal state, as a freshly spawned
+        // container process would: undo any disposition or mask the
+        // test process happens to carry for SIGTERM.
+        const sig = struct {
+            pub extern "c" fn signal(signum: c_int, handler: ?*const anyopaque) ?*const anyopaque;
+            pub extern "c" fn sigemptyset(set: *anyopaque) c_int;
+            pub extern "c" fn sigprocmask(how: c_int, set: *const anyopaque, oldset: ?*anyopaque) c_int;
+        };
+        _ = sig.signal(15, null); // SIGTERM -> SIG_DFL
+        var empty_set: [128]u8 align(8) = undefined;
+        _ = sig.sigemptyset(&empty_set);
+        _ = sig.sigprocmask(2, &empty_set, null); // SIG_SETMASK
         const c = struct {
             pub extern "c" fn nanosleep(req: *const std.posix.timespec, rem: ?*std.posix.timespec) c_int;
         };
@@ -345,6 +359,11 @@ test "OCI kill still signals a real container process by pid" {
         _ = std.c.waitpid(child_pid, &st, 0);
     };
 
+    var boot: Boot = undefined;
+    try boot.init(allocator, state_dir);
+    defer oci.deinitOci(allocator);
+    defer boot.shutdown();
+
     const running = oci.ContainerState{
         .id = id,
         .status = "running",
@@ -358,7 +377,7 @@ test "OCI kill still signals a real container process by pid" {
 
     // The kill is accepted and delivered to the child. A success
     // response destroyed on the wire surfaces as ReadFailed; the
-    // assertions below (pid gone, state recorded) are the proof then.
+    // assertions below (state recorded, pid gone) are the proof then.
     if (boot.killRaw(id, "SIGTERM")) |resp| {
         resp.deinit();
     } else |err| switch (err) {
@@ -366,32 +385,8 @@ test "OCI kill still signals a real container process by pid" {
         else => return err,
     }
 
-    // The daemon loop reaps exited children itself (waitpid(-1) in its
-    // reap pass), so the child's exit status is not observable from here;
-    // poll until the pid is gone (ESRCH) instead of racing the reaper.
-    // The ceiling is generous on purpose: the reap cadence stretches on
-    // a loaded runner, and the assertion is the end state, not the time.
-    // Each round also cycles the daemon loop with a harmless request:
-    // the reap pass runs per loop iteration, and the loop can otherwise
-    // stay parked in accept with no traffic to wake it.
-    const c_kill = struct {
-        pub extern "c" fn kill(pid: c_int, sig: c_int) c_int;
-    };
-    var gone_tries: usize = 0;
-    while (gone_tries < 3000) : (gone_tries += 1) {
-        if (boot.request("metrics", "")) |resp| resp.deinit() else |_| {}
-        if (c_kill.kill(@intCast(child_pid), 0) != 0) {
-            const e: std.posix.E = @fromBackingInt(@intCast(std.c._errno().*));
-            if (e == .SRCH) {
-                child_gone = true;
-                break;
-            }
-        }
-        oci.sleepMs(10);
-    }
-    try std.testing.expect(child_gone);
-
-    // The handler recorded the kill in the state file.
+    // The handler recorded the kill in the state file (read from disk;
+    // no daemon round trip involved).
     {
         var parsed = try boot.mgr.loadState(id);
         defer parsed.deinit();
@@ -399,6 +394,36 @@ test "OCI kill still signals a real container process by pid" {
         try std.testing.expectEqual(@as(u32, 0), parsed.value.pid);
         try std.testing.expectEqual(@as(i32, 143), parsed.value.exit_code.?);
     }
+
+    // The child process disappears. The daemon loop reaps exited
+    // children itself (waitpid(-1) in its reap pass), so the reap may
+    // be ours (ECHILD for us) or already done; accept ESRCH, our own
+    // reap (which must show signal 15), or ECHILD. The poll is bounded
+    // by wall clock and makes no IPC calls: the daemon exits after
+    // 10s without an active workload, and each request to a dead
+    // daemon costs seconds in the client's retry loop.
+    const c_kill = struct {
+        pub extern "c" fn kill(pid: c_int, sig: c_int) c_int;
+    };
+    const gone_deadline = nowMs() + 30_000;
+    while (!child_gone and nowMs() < gone_deadline) {
+        if (c_kill.kill(@intCast(child_pid), 0) != 0) {
+            const e: std.posix.E = @fromBackingInt(@intCast(std.c._errno().*));
+            if (e == .SRCH) child_gone = true;
+        }
+        if (!child_gone) {
+            var st: i32 = 0;
+            const w = std.c.waitpid(child_pid, &st, 1); // WNOHANG
+            if (w == child_pid) {
+                try std.testing.expectEqual(@as(i32, 15), st & 0x7f);
+                child_gone = true;
+            } else if (w < 0) {
+                child_gone = true; // ECHILD: the daemon reaped it
+            }
+        }
+        if (!child_gone) oci.sleepMs(25);
+    }
+    try std.testing.expect(child_gone);
 
     if (boot.request("delete", id)) |resp| resp.deinit() else |_| {}
 }
