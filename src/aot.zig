@@ -154,7 +154,6 @@ pub fn aotMemoryGrowRuntimeHelper(vmctx: *VmContext, delta_pages: u32) callconv(
     if (old_base_opt != null and vmctx.owns_current_memory != 0) {
         retire_node = std.heap.page_allocator.create(RetiredMemoryNode) catch return -1;
     }
-    errdefer if (retire_node) |n| std.heap.page_allocator.destroy(n);
 
     var new_base: [*]u8 = undefined;
     if (comptime builtin.os.tag == .windows) {
@@ -162,7 +161,10 @@ pub fn aotMemoryGrowRuntimeHelper(vmctx: *VmContext, delta_pages: u32) callconv(
         const MEM_RESERVE = 0x2000;
         const PAGE_READWRITE = 0x04;
         const ptr = windows_VirtualAlloc(null, target_bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        if (ptr == null) return -1;
+        if (ptr == null) {
+            if (retire_node) |n| std.heap.page_allocator.destroy(n);
+            return -1;
+        }
         new_base = @ptrCast(ptr.?);
     } else {
         const ptr = std.posix.mmap(
@@ -172,7 +174,10 @@ pub fn aotMemoryGrowRuntimeHelper(vmctx: *VmContext, delta_pages: u32) callconv(
             .{ .TYPE = .PRIVATE, .ANONYMOUS = true },
             -1,
             0,
-        ) catch return -1;
+        ) catch {
+            if (retire_node) |n| std.heap.page_allocator.destroy(n);
+            return -1;
+        };
         new_base = ptr.ptr;
     }
 
