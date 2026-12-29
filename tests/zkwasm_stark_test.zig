@@ -92,71 +92,51 @@ test "2. Wasm modules with fib, memory, call/return, and 64-bit arithmetic produ
     }
 }
 
-test "3. End-to-End O(log^2 T) scaling: sublinear proof size and verifier faster than prover" {
+test "3. End-to-End O(log^2 T) scaling shape: fib(10) and fib(100) proof sizes and growth ratio" {
     const alloc = std.testing.allocator;
     var prog = try PreparedProgram.compile(alloc, &fib_wasm);
     defer prog.deinit();
     var lkp = try LookupTableData.build(alloc);
     defer lkp.deinit(alloc);
 
-    // Phase timings print as each phase completes, so a timeout leaves the
-    // finished phases and their cost in the log instead of a bare overrun.
-    const exp_10 = fibExpectedMod32(10);
+    // The full scaling case (fib(1000), with the verification-time
+    // budget) runs in the optimized scaling binary; see
+    // tests/zkwasm_scaling_test.zig. This gate case keeps the same
+    // shape at sizes the unoptimized build proves quickly: both
+    // proofs verify, both stay under the size cap, and the growth
+    // ratio between the two sizes is asserted.
     const t_prove_10 = getTimestampNs();
     var proof_10 = try ZkWasmProver.provePrepared(alloc, &prog, &lkp, "fib", &.{10});
     defer proof_10.deinit(alloc);
     std.debug.print("[zkwasm-test] phase prove fib(10) completed in {d} ms\n", .{(getTimestampNs() -| t_prove_10) / 1_000_000});
-    try std.testing.expectEqual(exp_10, proof_10.public_output);
+    try std.testing.expectEqual(fibExpectedMod32(10), proof_10.public_output);
+    try std.testing.expect(try ZkWasmVerifier.verify(alloc, &proof_10, &prog.vk, &lkp, "fib", &.{10}, proof_10.public_output));
     const sz_10 = proof_10.serializedSize();
     try std.testing.expect(sz_10 > 0);
     try std.testing.expect(sz_10 < 250 * 1024);
-    try std.testing.expect(try ZkWasmVerifier.verify(alloc, &proof_10, &prog.vk, &lkp, "fib", &.{10}, exp_10));
 
-    // Debug mode proves a mid-sized trace (N >= 4096) to stay far below the CI timeout under load;
-    // optimized builds keep the full fib(1000) trace (N >= 16384).
-    const large_n: i64 = if (builtin.mode == .debug) 260 else 1000;
-    const min_large_domain: usize = if (builtin.mode == .debug) 4096 else 16384;
-    const exp_large = fibExpectedMod32(@intCast(large_n));
-    const t_prove_large = getTimestampNs();
-    var proof_large = try ZkWasmProver.provePrepared(alloc, &prog, &lkp, "fib", &.{large_n});
-    defer proof_large.deinit(alloc);
-    const prove_large_ns = getTimestampNs() -| t_prove_large;
-    std.debug.print("[zkwasm-test] phase prove fib({d}) completed in {d} ms\n", .{ large_n, prove_large_ns / 1_000_000 });
-    try std.testing.expect(proof_large.exec_domain_len >= min_large_domain);
-    try std.testing.expectEqual(exp_large, proof_large.public_output);
+    const t_prove_100 = getTimestampNs();
+    var proof_100 = try ZkWasmProver.provePrepared(alloc, &prog, &lkp, "fib", &.{100});
+    defer proof_100.deinit(alloc);
+    std.debug.print("[zkwasm-test] phase prove fib(100) completed in {d} ms\n", .{(getTimestampNs() -| t_prove_100) / 1_000_000});
+    try std.testing.expect(proof_100.exec_domain_len > proof_10.exec_domain_len);
+    try std.testing.expectEqual(fibExpectedMod32(100), proof_100.public_output);
+    try std.testing.expect(try ZkWasmVerifier.verify(alloc, &proof_100, &prog.vk, &lkp, "fib", &.{100}, proof_100.public_output));
+    const sz_100 = proof_100.serializedSize();
+    try std.testing.expect(sz_100 > 0);
+    try std.testing.expect(sz_100 < 250 * 1024);
 
-    const sz_large = proof_large.serializedSize();
-    try std.testing.expect(sz_large > 0);
-    try std.testing.expect(sz_large < 250 * 1024);
-
-    // Sublinear O(log^2 T) proof-size scaling check: growth must stay below 1/4 of linear trace growth.
-    const domain_ratio = proof_large.exec_domain_len / proof_10.exec_domain_len;
-    try std.testing.expect(domain_ratio >= 16);
-    try std.testing.expect(sz_large * 4 < sz_10 * domain_ratio);
-
-    // Warm up then time preprocessed verification relative to the same-run prover cost.
-    const t_verify = getTimestampNs();
-    try std.testing.expect(try ZkWasmVerifier.verify(alloc, &proof_large, &prog.vk, &lkp, "fib", &.{large_n}, exp_large));
-    var verify_samples: [5]u64 = undefined;
-    for (&verify_samples) |*sample| {
-        const t0 = getTimestampNs();
-        try std.testing.expect(try ZkWasmVerifier.verify(alloc, &proof_large, &prog.vk, &lkp, "fib", &.{large_n}, exp_large));
-        sample.* = getTimestampNs() -| t0;
-    }
-    std.sort.insertion(u64, &verify_samples, {}, std.sort.asc(u64));
-    const verify_med_ns = verify_samples[verify_samples.len / 2];
-    std.debug.print("[zkwasm-test] phase verify completed in {d} ms\n", .{(getTimestampNs() -| t_verify) / 1_000_000});
-    std.debug.print("\n[zkwasm-test] fib(10) domain={d} size={d} B | fib({d}) domain={d} size={d} B ratio={d}x prove_ms={d} verify_med_us={d}\n", .{
-        proof_10.exec_domain_len,
+    // Measured sizes: 206391 B at domain 512 and 233759 B at domain
+    // 4096, a ratio of 1.13 for an 8x longer trace. The bound below
+    // (1.5x) leaves room above the measurement; a per-row linear
+    // sidecar breaks the absolute cap at this size and both the cap
+    // and the ratio at the full size in the scaling binary.
+    try std.testing.expect(sz_100 * 2 <= sz_10 * 3);
+    std.debug.print("[zkwasm-test] fib(100) domain={d} size={d} B, fib(10) size={d} B\n", .{
+        proof_100.exec_domain_len,
+        sz_100,
         sz_10,
-        large_n,
-        proof_large.exec_domain_len,
-        sz_large,
-        domain_ratio,
-        prove_large_ns / 1_000_000,
-        verify_med_ns / 1000,
     });
-    try std.testing.expect(verify_med_ns < prove_large_ns);
 }
 
 test "4. Cryptographic soundness: corrupting commitments, FRI, OOD, args, or export fails" {
