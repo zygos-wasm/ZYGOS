@@ -394,3 +394,87 @@ test "syncVmContextToJitContext: empty Store owned grow, non-owned pass-through,
         try std.testing.expectEqual(@as(usize, 0), jit_ctx.memory_size);
     }
 }
+
+test "syncVmContextToJitContext: destination MemoryInstance grow failure publishes null instead of truncated size" {
+    const a = std.testing.allocator;
+
+    const wasm = try buildGrowBridgeModule(a);
+    defer a.free(wasm);
+    var dec = zygos.Decoder.init(wasm);
+    var mod = try dec.decode(a);
+    defer mod.deinit();
+
+    // 1. Existing Store MemoryInstance capped at max=1 refuses grow from 1 to 2 pages (-1).
+    {
+        var store = zygos.Store.init(a);
+        defer store.deinit();
+        var linker = zygos.Linker.init(a);
+        defer linker.deinit();
+        const vm_inst = try zygos.instantiate(a, &store, &mod, &linker);
+        defer vm_inst.deinit();
+        store.active_instance = vm_inst;
+
+        const mem0 = &store.mems.items[vm_inst.mem_addrs[0]];
+        mem0.limits.max = 1;
+        std.mem.writeInt(u32, mem0.data[0..4], 0x1122_3344, .little);
+
+        var jit_ctx = zygos.jit.impl.JitContext{
+            .store = &store,
+            .memory_base = mem0.data.ptr,
+            .memory_size = mem0.data.len,
+            .num_memories = 1,
+        };
+        jit_ctx.memories_bases[0] = mem0.data.ptr;
+        jit_ctx.memories_sizes[0] = mem0.data.len;
+
+        var vmctx: aot.VmContext = undefined;
+        bg_artifacts.jitContextToVmContext(&jit_ctx, &vmctx, &store, &mod, &.{});
+        vmctx.memory_max_pages = 4;
+
+        try std.testing.expectEqual(@as(i32, 1), aot.aotMemoryGrowRuntimeHelper(&vmctx, 1));
+        try std.testing.expectEqual(@as(usize, 131072), vmctx.memory_size);
+        std.mem.writeInt(u32, vmctx.memory_base.?[0..4], 0xDEAD_C0DE, .little);
+        std.mem.writeInt(u32, vmctx.memory_base.?[65536..65540], 0xFACE_B00C, .little);
+
+        bg_artifacts.syncVmContextToJitContext(&vmctx, &jit_ctx, &store, &.{});
+
+        // Temporary owned buffer is freed cleanly.
+        try std.testing.expectEqual(@as(u32, 0), vmctx.owns_current_memory);
+        try std.testing.expect(vmctx.memory_base == null);
+        try std.testing.expect(vmctx.retired_allocs == null);
+
+        // Must publish (null, 0) rather than silently truncating to 65536 bytes.
+        try std.testing.expect(jit_ctx.memory_base == null);
+        try std.testing.expectEqual(@as(usize, 0), jit_ctx.memory_size);
+        try std.testing.expect(jit_ctx.memories_bases[0] == null);
+        try std.testing.expectEqual(@as(usize, 0), jit_ctx.memories_sizes[0]);
+
+        // Existing Store memory was not partially overwritten by a truncated copy.
+        try std.testing.expectEqual(@as(u32, 0x1122_3344), std.mem.readInt(u32, mem0.data[0..4], .little));
+    }
+
+    // 2. Empty Store materialization OOM must publish (null, 0) instead of keeping stale smaller buffer.
+    {
+        var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = 0 });
+        var store = zygos.Store.init(failing.allocator());
+        defer store.deinit();
+
+        var borrowed: [64]u8 = @splat(0x5A);
+        var jit_ctx = zygos.jit.impl.JitContext{
+            .store = &store,
+            .memory_base = &borrowed,
+            .memory_size = borrowed.len,
+        };
+        var vmctx: aot.VmContext = undefined;
+        bg_artifacts.jitContextToVmContext(&jit_ctx, &vmctx, &store, &mod, &.{});
+
+        try std.testing.expectEqual(@as(i32, 0), aot.aotMemoryGrowRuntimeHelper(&vmctx, 1));
+        try std.testing.expectEqual(@as(usize, 65536), vmctx.memory_size);
+
+        bg_artifacts.syncVmContextToJitContext(&vmctx, &jit_ctx, &store, &.{});
+
+        try std.testing.expectEqual(@as(u32, 0), vmctx.owns_current_memory);
+        try std.testing.expect(jit_ctx.memory_base == null);
+        try std.testing.expectEqual(@as(usize, 0), jit_ctx.memory_size);
+    }
+}

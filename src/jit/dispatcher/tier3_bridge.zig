@@ -201,7 +201,14 @@ pub fn syncVmContextToJitContext(
             if (owned_size > mem.data.len) {
                 const delta_bytes = owned_size - mem.data.len;
                 const delta_pages: u64 = (delta_bytes + PAGE_SIZE - 1) / PAGE_SIZE;
-                _ = mem.grow(store.allocator, delta_pages) catch {};
+                const prev = mem.grow(store.allocator, delta_pages) catch {
+                    publishMemoryToJitContext(jit_ctx, null, 0);
+                    return;
+                };
+                if (prev < 0 or mem.data.len < owned_size) {
+                    publishMemoryToJitContext(jit_ctx, null, 0);
+                    return;
+                }
             }
             copyIntoMemoryInstance(mem, owned_base[0..owned_size]);
             publishMemoryToJitContext(jit_ctx, mem.data.ptr, mem.data.len);
@@ -213,13 +220,13 @@ pub fn syncVmContextToJitContext(
                 .max = max_p,
                 .is_64 = false,
             }) catch {
-                if (jit_ctx.memory_base == owned_base) publishMemoryToJitContext(jit_ctx, null, 0);
+                publishMemoryToJitContext(jit_ctx, null, 0);
                 return;
             };
             copyIntoMemoryInstance(&new_mem, owned_base[0..owned_size]);
             store.mems.append(store.allocator, new_mem) catch {
                 new_mem.deinit(store.allocator);
-                if (jit_ctx.memory_base == owned_base) publishMemoryToJitContext(jit_ctx, null, 0);
+                publishMemoryToJitContext(jit_ctx, null, 0);
                 return;
             };
             const stored = &store.mems.items[store.mems.items.len - 1];
