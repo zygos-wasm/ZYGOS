@@ -282,7 +282,11 @@ pub const OciManager = struct {
             if (!std.mem.eql(u8, p.value.status, "created")) return error.InvalidStatus;
             var transitioning = p.value;
             transitioning.status = "running";
-            transitioning.pid = if (self_exe.len > 0) 0 else currentPidU32();
+            // The pid is published only once a child process exists (the
+            // child branch below). An in-process workload has no separate
+            // process, so the state keeps pid 0 instead of naming the
+            // daemon itself as a signal target.
+            transitioning.pid = 0;
             try self.writeStateLocked(&transitioning);
             break :blk p;
         };
@@ -337,7 +341,6 @@ pub const OciManager = struct {
             if (loaded_hooks) |hooks| try spec.executeOciHooks(self.allocator, hooks.poststart, &state);
         } else {
             state.status = "running";
-            state.pid = currentPidU32();
             if (loaded_hooks) |hooks| try spec.executeOciHooks(self.allocator, hooks.poststart, &state);
 
             self.runContainerWorkload(id) catch |err| {
@@ -642,7 +645,11 @@ pub const OciManager = struct {
                 defer parsed.deinit();
 
                 var state = parsed.value;
-                if (std.mem.eql(u8, state.status, "running") and state.pid > 0) {
+                // A state file naming this process's own pid belongs to an
+                // in-process container whose store is not registered (yet):
+                // there is no separate process to signal, and signaling our
+                // own pid would kill the daemon itself. Report not running.
+                if (std.mem.eql(u8, state.status, "running") and state.pid > 0 and state.pid != currentPidU32()) {
                     if (comptime builtin.os.tag == .windows) {
                         const win = std.os.windows;
                         const PROCESS_TERMINATE: u32 = 0x0001;
