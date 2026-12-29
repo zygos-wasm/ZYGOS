@@ -761,6 +761,9 @@ pub fn encodeControlOrCall(self: *X64Encoder, instr: MachInstr) !bool {
         .lfence => {
             try self.emitSlice(&[_]u8{ 0x0F, 0xAE, 0xE8 });
         },
+        .mfence => {
+            try self.emitSlice(&[_]u8{ 0x0F, 0xAE, 0xF0 });
+        },
         .mark_dirty_page => {
             try emitMarkDirtyPage(self, instr);
         },
