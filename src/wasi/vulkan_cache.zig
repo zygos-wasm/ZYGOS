@@ -42,9 +42,11 @@ const CacheLoaderFns = struct {
                 _ = k32.FreeLibrary(h);
                 self.win_handle = null;
             }
-        } else if (self.lib) |*l| {
-            l.close();
-            self.lib = null;
+        } else if (comptime builtin.os.tag == .linux or builtin.os.tag == .macos) {
+            if (self.lib) |*l| {
+                l.close();
+                self.lib = null;
+            }
         }
     }
 
@@ -102,7 +104,10 @@ const CacheLoaderFns = struct {
                     };
                     return k32.GetProcAddress(wh orelse return null, sym_name);
                 }
-                return l.*.?.lookup(*const anyopaque, std.mem.span(sym_name));
+                if (comptime builtin.os.tag == .linux or builtin.os.tag == .macos) {
+                    return l.*.?.lookup(*const anyopaque, std.mem.span(sym_name));
+                }
+                return null;
             }
         };
         const gipa: *const fn (abi.VkInstance, [*:0]const u8) callconv(VK_CALLCONV) ?*const anyopaque = @ptrCast(@alignCast(raw_gipa.?));

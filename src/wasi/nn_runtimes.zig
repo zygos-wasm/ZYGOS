@@ -33,9 +33,11 @@ fn closeDyn(lib: *?std.DynLib, win_h: ?*anyopaque) void {
             };
             _ = k32.FreeLibrary(h);
         }
-    } else if (lib.*) |*l| {
-        l.close();
-        lib.* = null;
+    } else if (comptime builtin.os.tag == .linux or builtin.os.tag == .macos) {
+        if (lib.*) |*l| {
+            l.close();
+            lib.* = null;
+        }
     }
 }
 
@@ -47,8 +49,8 @@ fn lookupFn(comptime T: type, lib: *?std.DynLib, win_h: ?*anyopaque, sym: [*:0]c
         const h = win_h orelse return null;
         const p = k32.GetProcAddress(h, sym) orelse return null;
         return @ptrCast(p);
-    } else if (lib.*) |*l| {
-        return l.lookup(T, std.mem.span(sym));
+    } else if (comptime builtin.os.tag == .linux or builtin.os.tag == .macos) {
+        if (lib.*) |*l| return l.lookup(T, std.mem.span(sym));
     }
     return null;
 }

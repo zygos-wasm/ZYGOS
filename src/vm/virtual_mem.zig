@@ -255,20 +255,16 @@ pub const VirtualMemory = struct {
             if (res == null) return error.OutOfMemory;
         } else {
             const aligned_ptr = @as([*]align(std.heap.page_size_min) u8, @alignCast(self.base_ptr));
-            if (self.sandbox) |sb| {
-                if (sb.pkey >= 0) {
-                    const PROT_READ: u32 = 0x1;
-                    const PROT_WRITE: u32 = 0x2;
-                    const prot: u32 = PROT_READ | PROT_WRITE;
+            var used_pkey = false;
+            if (comptime builtin.os.tag == .linux) {
+                if (self.sandbox) |sb| if (sb.pkey >= 0) {
                     const sys_id: std.os.linux.SYS = @fromBackingInt(@intCast(@import("hardware_sandbox.zig").sys_pkey_mprotect));
-                    const rc = std.os.linux.syscall4(sys_id, @intFromPtr(self.base_ptr), aligned_size, prot, @bitCast(@as(isize, sb.pkey)));
+                    const rc = std.os.linux.syscall4(sys_id, @intFromPtr(self.base_ptr), aligned_size, 0x3, @bitCast(@as(isize, sb.pkey)));
                     if (std.os.linux.errno(rc) != .SUCCESS) return error.OutOfMemory;
-                } else {
-                    try std.process.protectMemory(aligned_ptr[0..aligned_size], .{ .read = true, .write = true });
-                }
-            } else {
-                try std.process.protectMemory(aligned_ptr[0..aligned_size], .{ .read = true, .write = true });
+                    used_pkey = true;
+                };
             }
+            if (!used_pkey) try std.process.protectMemory(aligned_ptr[0..aligned_size], .{ .read = true, .write = true });
         }
 
         if (self.sandbox) |sb| {

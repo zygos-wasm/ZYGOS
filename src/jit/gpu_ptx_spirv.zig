@@ -23,7 +23,7 @@ fn closeDynHandles(lib: *?std.DynLib, win_handle: *?*anyopaque) void {
             _ = kernel32.FreeLibrary(h);
             win_handle.* = null;
         }
-    } else {
+    } else if (comptime builtin.os.tag == .linux or builtin.os.tag == .macos) {
         if (lib.*) |*l| {
             l.close();
             lib.* = null;

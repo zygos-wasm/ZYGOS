@@ -77,7 +77,7 @@ const LoaderFns = struct {
     vkGetPhysicalDeviceProperties2: ?*const fn (VkPhysicalDevice, *abi.VkPhysicalDeviceProperties2) callconv(VK_CALLCONV) void = null,
 
     fn close(self: *LoaderFns) void {
-        if (comptime builtin.os.tag != .windows) {
+        if (comptime builtin.os.tag == .linux or builtin.os.tag == .macos) {
             if (self.lib) |*l| l.close();
         }
         if (comptime builtin.os.tag == .windows) {
@@ -98,7 +98,10 @@ const LoaderFns = struct {
             };
             return kernel32.GetProcAddress(win_h orelse return null, name);
         }
-        return lib.*.?.lookup(*const anyopaque, std.mem.span(name));
+        if (comptime builtin.os.tag == .linux or builtin.os.tag == .macos) {
+            return lib.*.?.lookup(*const anyopaque, std.mem.span(name));
+        }
+        return null;
     }
 
     fn load() !LoaderFns {
@@ -118,7 +121,7 @@ const LoaderFns = struct {
         } else {
             return error.VulkanUnavailable;
         }
-        errdefer if (comptime builtin.os.tag != .windows) {
+        errdefer if (comptime builtin.os.tag == .linux or builtin.os.tag == .macos) {
             if (lib) |*l| l.close();
         };
 

@@ -92,6 +92,30 @@ jobs:
           echo "Freestanding minimal artifact size: ${SIZE_BYTES} bytes (limit: 92160 bytes)"
           test "$SIZE_BYTES" -lt 92160
 
+  wasm32-wasi-builds:
+    name: WASM32-WASI Core Builds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
+      - name: Build wasm32-wasi (default)
+        run: zig build -Dtarget=wasm32-wasi --summary all
+
+      - name: Build wasm32-wasi (pure-interpreter)
+        run: zig build -Dtarget=wasm32-wasi -Dpure-interpreter=true --summary all
+
+      - name: Build wasm32-wasi (minimal ReleaseSmall)
+        run: zig build -Dtarget=wasm32-wasi -Dwasm-freestanding-minimal=true -Doptimize=ReleaseSmall --summary all
+
   test-matrix:
     name: Test Suite (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

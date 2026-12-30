@@ -106,241 +106,245 @@ pub const ThreadManager = struct {
     }
 
     pub fn spawn(self: *ThreadManager, allocator: std.mem.Allocator, store: *vm.Store, instance: *vm.Instance, func_idx: u32, arg: ?i32) WasmError!i32 {
-        if (func_idx >= instance.func_addrs.len) return error.ValidationError;
-        const func_addr = instance.func_addrs[func_idx];
-        if (func_addr >= store.funcs.items.len) return error.ValidationError;
-        switch (store.funcs.items[func_addr]) {
-            .wasm => {},
-            .host => return error.ValidationError,
-        }
+        if (comptime builtin.single_threaded) {
+            return error.InstantiationError;
+        } else {
+            if (func_idx >= instance.func_addrs.len) return error.ValidationError;
+            const func_addr = instance.func_addrs[func_idx];
+            if (func_addr >= store.funcs.items.len) return error.ValidationError;
+            switch (store.funcs.items[func_addr]) {
+                .wasm => {},
+                .host => return error.ValidationError,
+            }
 
-        self.lock();
-        defer self.unlock();
+            self.lock();
+            defer self.unlock();
 
-        if (self.active_threads == null) {
-            self.active_threads = std.AutoHashMap(i32, ThreadState).init(allocator);
-        }
+            if (self.active_threads == null) {
+                self.active_threads = std.AutoHashMap(i32, ThreadState).init(allocator);
+            }
 
-        const current_active = self.active_count.load(.acquire);
-        const max_thr = self.max_threads.load(.acquire);
-        if (current_active >= max_thr) {
-            return error.ThreadQuotaExceeded;
-        }
+            const current_active = self.active_count.load(.acquire);
+            const max_thr = self.max_threads.load(.acquire);
+            if (current_active >= max_thr) {
+                return error.ThreadQuotaExceeded;
+            }
 
-        _ = self.active_count.fetchAdd(1, .release);
-        errdefer _ = self.active_count.fetchSub(1, .release);
+            _ = self.active_count.fetchAdd(1, .release);
+            errdefer _ = self.active_count.fetchSub(1, .release);
 
-        const tid = self.next_id.fetchAdd(1, .monotonic);
+            const tid = self.next_id.fetchAdd(1, .monotonic);
 
-        // Guest TLS (item 331c): allocate the new thread's block before
-        // the thread starts and register the state up front, so the
-        // thread can read its base from its first instruction. The
-        // block's layout is recorded in the state with it, so the exit
-        // path can release the block from the record alone.
-        const tls_alloc = try guest_tls.allocateBlock(allocator, store, instance);
-        errdefer if (self.active_threads) |*map| {
-            _ = map.remove(tid);
-        };
-        errdefer guest_tls.releaseBlock(store, tls_alloc.mem_idx, tls_alloc.base, tls_alloc.size, tls_alloc.alignment);
-        if (self.active_threads) |*map| {
-            map.put(tid, .{ .os_id = 0, .is_ready = false, .store_ptr = store, .tls_base = tls_alloc.base, .tls_size = tls_alloc.size, .tls_alignment = tls_alloc.alignment, .tls_mem_idx = tls_alloc.mem_idx, .tls_instance = instance }) catch return error.OutOfMemory;
-        }
+            // Guest TLS (item 331c): allocate the new thread's block before
+            // the thread starts and register the state up front, so the
+            // thread can read its base from its first instruction. The
+            // block's layout is recorded in the state with it, so the exit
+            // path can release the block from the record alone.
+            const tls_alloc = try guest_tls.allocateBlock(allocator, store, instance);
+            errdefer if (self.active_threads) |*map| {
+                _ = map.remove(tid);
+            };
+            errdefer guest_tls.releaseBlock(store, tls_alloc.mem_idx, tls_alloc.base, tls_alloc.size, tls_alloc.alignment);
+            if (self.active_threads) |*map| {
+                map.put(tid, .{ .os_id = 0, .is_ready = false, .store_ptr = store, .tls_base = tls_alloc.base, .tls_size = tls_alloc.size, .tls_alignment = tls_alloc.alignment, .tls_mem_idx = tls_alloc.mem_idx, .tls_instance = instance }) catch return error.OutOfMemory;
+            }
 
-        const Args = struct {
-            store: *vm.Store,
-            instance: *vm.Instance,
-            func_idx: u32,
-            arg: ?i32,
-            allocator: std.mem.Allocator,
-            tid: i32,
-        };
+            const Args = struct {
+                store: *vm.Store,
+                instance: *vm.Instance,
+                func_idx: u32,
+                arg: ?i32,
+                allocator: std.mem.Allocator,
+                tid: i32,
+            };
 
-        const runner = struct {
-            fn run(ctx: Args) void {
-                const traps = @import("traps.zig");
+            const runner = struct {
+                fn run(ctx: Args) void {
+                    const traps = @import("traps.zig");
 
-                // The exit cleanup is armed before anything that can
-                // return early. Spawn has already counted this thread,
-                // registered its state and allocated its guest TLS
-                // block, and this defer is the only path that undoes
-                // all three; the alternate-stack allocation below is
-                // one early return that must not skip it.
-                defer {
-                    var exit_tls_base: u64 = 0;
-                    var exit_tls_size: u64 = 0;
-                    var exit_tls_alignment: u64 = 0;
-                    var exit_tls_mem_idx: usize = 0;
-                    var exit_tls_recorded = false;
-                    ctx.store.thread_manager.lock();
-                    if (ctx.store.thread_manager.active_threads) |*map| {
-                        if (map.get(ctx.tid)) |state| {
-                            exit_tls_base = state.tls_base;
-                            exit_tls_size = state.tls_size;
-                            exit_tls_alignment = state.tls_alignment;
-                            exit_tls_mem_idx = state.tls_mem_idx;
-                            exit_tls_recorded = true;
+                    // The exit cleanup is armed before anything that can
+                    // return early. Spawn has already counted this thread,
+                    // registered its state and allocated its guest TLS
+                    // block, and this defer is the only path that undoes
+                    // all three; the alternate-stack allocation below is
+                    // one early return that must not skip it.
+                    defer {
+                        var exit_tls_base: u64 = 0;
+                        var exit_tls_size: u64 = 0;
+                        var exit_tls_alignment: u64 = 0;
+                        var exit_tls_mem_idx: usize = 0;
+                        var exit_tls_recorded = false;
+                        ctx.store.thread_manager.lock();
+                        if (ctx.store.thread_manager.active_threads) |*map| {
+                            if (map.get(ctx.tid)) |state| {
+                                exit_tls_base = state.tls_base;
+                                exit_tls_size = state.tls_size;
+                                exit_tls_alignment = state.tls_alignment;
+                                exit_tls_mem_idx = state.tls_mem_idx;
+                                exit_tls_recorded = true;
+                            }
+                            _ = map.remove(ctx.tid);
                         }
-                        _ = map.remove(ctx.tid);
+                        ctx.store.thread_manager.unlock();
+                        // Guest TLS (item 331c, unit U3): the exited thread's
+                        // block returns to the memory's recycled-block list.
+                        // The release works from the layout recorded in the
+                        // thread state at spawn, so it does not read the
+                        // instance on the way out.
+                        if (exit_tls_recorded) {
+                            guest_tls.releaseBlock(ctx.store, exit_tls_mem_idx, exit_tls_base, exit_tls_size, exit_tls_alignment);
+                        }
+                        _ = ctx.store.thread_manager.active_count.fetchSub(1, .release);
                     }
-                    ctx.store.thread_manager.unlock();
-                    // Guest TLS (item 331c, unit U3): the exited thread's
-                    // block returns to the memory's recycled-block list.
-                    // The release works from the layout recorded in the
-                    // thread state at spawn, so it does not read the
-                    // instance on the way out.
-                    if (exit_tls_recorded) {
-                        guest_tls.releaseBlock(ctx.store, exit_tls_mem_idx, exit_tls_base, exit_tls_size, exit_tls_alignment);
-                    }
-                    _ = ctx.store.thread_manager.active_count.fetchSub(1, .release);
-                }
 
-                // The alternate signal stack stays installed for the
-                // whole run of the guest: the block is held in a
-                // function-scope variable and the uninstall defer is
-                // armed on the function, so it executes when runner.run
-                // returns, after interp.run has finished. Armed after
-                // the exit cleanup above, LIFO order runs it first:
-                // the stack is disabled and the block freed before the
-                // exit cleanup releases the thread state.
-                var alt_stack_mem: []u8 = &.{};
-                if (comptime traps.has_posix_signals) {
-                    const posix = std.posix;
-                    var alt_stack: posix.stack_t = undefined;
-                    alt_stack_mem = ctx.allocator.alloc(u8, 32 * 1024) catch return;
-                    if (comptime @hasField(posix.stack_t, "ss_sp")) {
-                        alt_stack.ss_sp = alt_stack_mem.ptr;
-                        alt_stack.ss_size = alt_stack_mem.len;
-                        alt_stack.ss_flags = 0;
-                    } else {
-                        alt_stack.sp = alt_stack_mem.ptr;
-                        alt_stack.size = @intCast(alt_stack_mem.len);
-                        alt_stack.flags = 0;
-                    }
-                    _ = posix.sigaltstack(&alt_stack, null) catch {};
-                }
-                defer if (alt_stack_mem.len > 0) {
+                    // The alternate signal stack stays installed for the
+                    // whole run of the guest: the block is held in a
+                    // function-scope variable and the uninstall defer is
+                    // armed on the function, so it executes when runner.run
+                    // returns, after interp.run has finished. Armed after
+                    // the exit cleanup above, LIFO order runs it first:
+                    // the stack is disabled and the block freed before the
+                    // exit cleanup releases the thread state.
+                    var alt_stack_mem: []u8 = &.{};
                     if (comptime traps.has_posix_signals) {
                         const posix = std.posix;
-                        var disable_stack: posix.stack_t = undefined;
+                        var alt_stack: posix.stack_t = undefined;
+                        alt_stack_mem = ctx.allocator.alloc(u8, 32 * 1024) catch return;
                         if (comptime @hasField(posix.stack_t, "ss_sp")) {
-                            disable_stack.ss_sp = null;
-                            disable_stack.ss_flags = 2; // SS_DISABLE
-                            disable_stack.ss_size = 0;
+                            alt_stack.ss_sp = alt_stack_mem.ptr;
+                            alt_stack.ss_size = alt_stack_mem.len;
+                            alt_stack.ss_flags = 0;
                         } else {
-                            disable_stack.sp = undefined;
-                            disable_stack.flags = 2; // SS_DISABLE
-                            disable_stack.size = 0;
+                            alt_stack.sp = alt_stack_mem.ptr;
+                            alt_stack.size = @intCast(alt_stack_mem.len);
+                            alt_stack.flags = 0;
                         }
-                        _ = posix.sigaltstack(&disable_stack, null) catch {};
+                        _ = posix.sigaltstack(&alt_stack, null) catch {};
                     }
-                    ctx.allocator.free(alt_stack_mem);
-                };
-
-                const inner_alloc = ctx.allocator;
-                const target_func_addr = ctx.instance.func_addrs[ctx.func_idx];
-                const wasm_func = switch (ctx.store.funcs.items[target_func_addr]) {
-                    .wasm => |w| w,
-                    .host => return,
-                };
-
-                var num_locals: usize = wasm_func.type.params.len;
-                for (wasm_func.code.locals) |loc| {
-                    num_locals = std.math.add(usize, num_locals, loc.count) catch return;
-                }
-                const locals = inner_alloc.alloc(Value, num_locals) catch return;
-                @memset(locals, .{ .i32 = 0 });
-                var offset: usize = wasm_func.type.params.len;
-                for (wasm_func.code.locals) |loc| {
-                    const def = vm.defaultValue(loc.type);
-                    var k: usize = 0;
-                    while (k < loc.count) : (k += 1) {
-                        locals[offset] = def;
-                        offset += 1;
-                    }
-                }
-
-                if (wasm_func.type.params.len == 1 and ctx.arg != null) {
-                    locals[0] = .{ .i32 = ctx.arg.? };
-                }
-
-                var interp = vm.Interpreter.init(inner_alloc, ctx.store, target_func_addr);
-                interp.thread_id = ctx.tid;
-                defer interp.deinit();
-
-                interp.frame_stack.frames.append(inner_alloc, .{
-                    .module_instance = ctx.instance,
-                    .locals = locals,
-                }) catch {
-                    inner_alloc.free(locals);
-                    return;
-                };
-
-                traps.initTraps();
-                @atomicStore(bool, &traps.is_in_interpreter, true, .seq_cst);
-                defer @atomicStore(bool, &traps.is_in_interpreter, false, .seq_cst);
-
-                const setjmp_res = traps.zygosSetJmp(&traps.active_jmp_buf);
-                if (setjmp_res == 0) {
-                    ctx.store.thread_manager.lock();
-                    if (ctx.store.thread_manager.active_threads) |*map| {
-                        if (map.getPtr(ctx.tid)) |state| {
-                            if (comptime builtin.os.tag == .linux) {
-                                state.os_id = @bitCast(std.os.linux.gettid());
+                    defer if (alt_stack_mem.len > 0) {
+                        if (comptime traps.has_posix_signals) {
+                            const posix = std.posix;
+                            var disable_stack: posix.stack_t = undefined;
+                            if (comptime @hasField(posix.stack_t, "ss_sp")) {
+                                disable_stack.ss_sp = null;
+                                disable_stack.ss_flags = 2; // SS_DISABLE
+                                disable_stack.ss_size = 0;
+                            } else {
+                                disable_stack.sp = undefined;
+                                disable_stack.flags = 2; // SS_DISABLE
+                                disable_stack.size = 0;
                             }
-                            state.is_ready = true;
-                            state.interp_ptr = &interp;
-                            state.store_ptr = ctx.store;
+                            _ = posix.sigaltstack(&disable_stack, null) catch {};
+                        }
+                        ctx.allocator.free(alt_stack_mem);
+                    };
+
+                    const inner_alloc = ctx.allocator;
+                    const target_func_addr = ctx.instance.func_addrs[ctx.func_idx];
+                    const wasm_func = switch (ctx.store.funcs.items[target_func_addr]) {
+                        .wasm => |w| w,
+                        .host => return,
+                    };
+
+                    var num_locals: usize = wasm_func.type.params.len;
+                    for (wasm_func.code.locals) |loc| {
+                        num_locals = std.math.add(usize, num_locals, loc.count) catch return;
+                    }
+                    const locals = inner_alloc.alloc(Value, num_locals) catch return;
+                    @memset(locals, .{ .i32 = 0 });
+                    var offset: usize = wasm_func.type.params.len;
+                    for (wasm_func.code.locals) |loc| {
+                        const def = vm.defaultValue(loc.type);
+                        var k: usize = 0;
+                        while (k < loc.count) : (k += 1) {
+                            locals[offset] = def;
+                            offset += 1;
                         }
                     }
-                    ctx.store.thread_manager.unlock();
 
-                    _ = interp.run(wasm_func.code.code, wasm_func.jump_table, wasm_func.type.results.len) catch {};
+                    if (wasm_func.type.params.len == 1 and ctx.arg != null) {
+                        locals[0] = .{ .i32 = ctx.arg.? };
+                    }
+
+                    var interp = vm.Interpreter.init(inner_alloc, ctx.store, target_func_addr);
+                    interp.thread_id = ctx.tid;
+                    defer interp.deinit();
+
+                    interp.frame_stack.frames.append(inner_alloc, .{
+                        .module_instance = ctx.instance,
+                        .locals = locals,
+                    }) catch {
+                        inner_alloc.free(locals);
+                        return;
+                    };
+
+                    traps.initTraps();
+                    @atomicStore(bool, &traps.is_in_interpreter, true, .seq_cst);
+                    defer @atomicStore(bool, &traps.is_in_interpreter, false, .seq_cst);
+
+                    const setjmp_res = traps.zygosSetJmp(&traps.active_jmp_buf);
+                    if (setjmp_res == 0) {
+                        ctx.store.thread_manager.lock();
+                        if (ctx.store.thread_manager.active_threads) |*map| {
+                            if (map.getPtr(ctx.tid)) |state| {
+                                if (comptime builtin.os.tag == .linux) {
+                                    state.os_id = @bitCast(std.os.linux.gettid());
+                                }
+                                state.is_ready = true;
+                                state.interp_ptr = &interp;
+                                state.store_ptr = ctx.store;
+                            }
+                        }
+                        ctx.store.thread_manager.unlock();
+
+                        _ = interp.run(wasm_func.code.code, wasm_func.jump_table, wasm_func.type.results.len) catch {};
+                    }
+                }
+            };
+
+            const thread = std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, runner.run, .{Args{
+                .store = store,
+                .instance = instance,
+                .func_idx = func_idx,
+                .arg = arg,
+                .allocator = allocator,
+                .tid = tid,
+            }}) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.ThreadQuotaExceeded => return error.ThreadQuotaExceeded,
+                else => return error.InstantiationError,
+            };
+
+            if (comptime builtin.os.tag == .windows) {
+                const thread_os_id = GetThreadId(thread.getHandle());
+                if (self.active_threads) |*map| {
+                    map.put(tid, .{ .os_id = thread_os_id, .is_ready = false, .store_ptr = store, .tls_base = tls_alloc.base, .tls_size = tls_alloc.size, .tls_alignment = tls_alloc.alignment, .tls_mem_idx = tls_alloc.mem_idx, .tls_instance = instance }) catch {};
+                }
+            } else {
+                const raw_id: u32 = @truncate(switch (@typeInfo(std.Thread.Handle)) {
+                    .pointer => @intFromPtr(thread.getHandle()),
+                    .int => @as(usize, @intCast(thread.getHandle())),
+                    else => @as(usize, @intCast(tid)),
+                });
+                if (self.active_threads) |*map| {
+                    map.put(tid, .{
+                        .os_id = raw_id,
+                        .posix_handle = thread.getHandle(),
+                        .is_ready = false,
+                        .store_ptr = store,
+                        .tls_base = tls_alloc.base,
+                        .tls_size = tls_alloc.size,
+                        .tls_alignment = tls_alloc.alignment,
+                        .tls_mem_idx = tls_alloc.mem_idx,
+                        .tls_instance = instance,
+                    }) catch {};
                 }
             }
-        };
 
-        const thread = std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, runner.run, .{Args{
-            .store = store,
-            .instance = instance,
-            .func_idx = func_idx,
-            .arg = arg,
-            .allocator = allocator,
-            .tid = tid,
-        }}) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.ThreadQuotaExceeded => return error.ThreadQuotaExceeded,
-            else => return error.InstantiationError,
-        };
-
-        if (comptime builtin.os.tag == .windows) {
-            const thread_os_id = GetThreadId(thread.getHandle());
-            if (self.active_threads) |*map| {
-                map.put(tid, .{ .os_id = thread_os_id, .is_ready = false, .store_ptr = store, .tls_base = tls_alloc.base, .tls_size = tls_alloc.size, .tls_alignment = tls_alloc.alignment, .tls_mem_idx = tls_alloc.mem_idx, .tls_instance = instance }) catch {};
-            }
-        } else {
-            const raw_id: u32 = @truncate(switch (@typeInfo(std.Thread.Handle)) {
-                .pointer => @intFromPtr(thread.getHandle()),
-                .int => @as(usize, @intCast(thread.getHandle())),
-                else => @as(usize, @intCast(tid)),
-            });
-            if (self.active_threads) |*map| {
-                map.put(tid, .{
-                    .os_id = raw_id,
-                    .posix_handle = thread.getHandle(),
-                    .is_ready = false,
-                    .store_ptr = store,
-                    .tls_base = tls_alloc.base,
-                    .tls_size = tls_alloc.size,
-                    .tls_alignment = tls_alloc.alignment,
-                    .tls_mem_idx = tls_alloc.mem_idx,
-                    .tls_instance = instance,
-                }) catch {};
-            }
+            // Detaching allows system resources to be automatically reclaimed by the OS immediately when the thread exits
+            thread.detach();
+            return tid;
         }
-
-        // Detaching allows system resources to be automatically reclaimed by the OS immediately when the thread exits
-        thread.detach();
-        return tid;
     }
 
     /// The TLS block base registered for a live thread, when that thread

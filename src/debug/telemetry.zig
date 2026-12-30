@@ -324,7 +324,9 @@ pub const TelemetryManager = struct {
             .instance_id = 0,
         };
         self.background_running.store(true, .release);
-        self.background_thread = std.Thread.spawn(.{}, backgroundTelemetryWorker, .{self}) catch null;
+        if (comptime !builtin.single_threaded) {
+            self.background_thread = std.Thread.spawn(.{}, backgroundTelemetryWorker, .{self}) catch null;
+        }
         return self;
     }
 
@@ -333,9 +335,11 @@ pub const TelemetryManager = struct {
             self.background_running.store(false, .release);
             _ = self.wake_epoch.fetchAdd(1, .acq_rel);
             module_pkg.futexWake(&self.wake_epoch, true);
-            if (self.background_thread) |t| {
-                t.join();
-                self.background_thread = null;
+            if (comptime !builtin.single_threaded) {
+                if (self.background_thread) |t| {
+                    t.join();
+                    self.background_thread = null;
+                }
             }
         }
         self.drainRingBuffer();
