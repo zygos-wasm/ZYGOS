@@ -450,11 +450,7 @@ pub fn instantiateUnchecked(
     for (module_val.tables, allocated_tables.items) |t, table_addr| {
         if (t.has_init_expr) {
             const init_val = try evaluateConstExpr(allocator, store, instance, t.init_expr);
-            const elem_val: ?u32 = switch (init_val) {
-                .funcref => |f| f,
-                .externref => |e| e,
-                else => null,
-            };
+            const elem_val = try helpers.encodeTableValue(&store.gc_heap, &store.tables.items[table_addr], init_val);
             @memset(store.tables.items[table_addr].elements, elem_val);
         }
     }

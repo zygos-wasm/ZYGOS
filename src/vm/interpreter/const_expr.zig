@@ -13,6 +13,17 @@ const Decoder = decoder.Decoder;
 const Store = vm_module.Store;
 const Instance = vm_module.Instance;
 
+pub const MAX_CONST_EXPR_ALLOC_ELEMENTS: usize = 65_536;
+pub const MAX_CONST_EXPR_ALLOC_OBJECTS: usize = 4_096;
+
+fn reserveConstExprAlloc(total_objects: *usize, total_elements: *usize, elem_count: usize) WasmError!void {
+    if (total_objects.* >= MAX_CONST_EXPR_ALLOC_OBJECTS) return error.GcHeapExhausted;
+    const next_elements = std.math.add(usize, total_elements.*, elem_count) catch return error.GcHeapExhausted;
+    if (next_elements > MAX_CONST_EXPR_ALLOC_ELEMENTS) return error.GcHeapExhausted;
+    total_objects.* += 1;
+    total_elements.* = next_elements;
+}
+
 pub fn evaluateConstExpr(allocator: std.mem.Allocator, store: *Store, instance: *Instance, expr: []const u8) WasmError!Value {
     return evaluateConstExprWithVisited(allocator, store, instance, expr, &.{});
 }
@@ -24,6 +35,8 @@ pub fn evaluateConstExprWithVisited(allocator: std.mem.Allocator, store: *Store,
     dec.module_types = instance.types;
     var stack_buf: [64]Value = undefined;
     var stack_len: usize = 0;
+    var alloc_objects: usize = 0;
+    var alloc_elements: usize = 0;
     while (dec.pos < dec.data.len) {
         const byte = try dec.readByte();
         switch (byte) {
@@ -101,6 +114,7 @@ pub fn evaluateConstExprWithVisited(allocator: std.mem.Allocator, store: *Store,
                             .struct_type => |s| s,
                             else => return error.TypeMismatch,
                         };
+                        try reserveConstExprAlloc(&alloc_objects, &alloc_elements, s_type.fields.len);
                         const fields = try allocator.alloc(Value, s_type.fields.len);
                         defer allocator.free(fields);
                         if (sub_op == 0x00) {
@@ -144,6 +158,7 @@ pub fn evaluateConstExprWithVisited(allocator: std.mem.Allocator, store: *Store,
                             const len_val = stack_buf[stack_len];
                             if (len_val != .i32) return error.TypeMismatch;
                             const len = @as(usize, @as(u32, @bitCast(len_val.i32)));
+                            try reserveConstExprAlloc(&alloc_objects, &alloc_elements, len);
                             var init_val: Value = .{ .i32 = 0 };
                             if (is_new) {
                                 if (stack_len < 1) return error.ValidationError;
@@ -167,6 +182,7 @@ pub fn evaluateConstExprWithVisited(allocator: std.mem.Allocator, store: *Store,
                         } else {
                             const len = try dec.readVarUint(u32);
                             if (stack_len < len) return error.ValidationError;
+                            try reserveConstExprAlloc(&alloc_objects, &alloc_elements, len);
                             const elements = try allocator.alloc(Value, len);
                             defer allocator.free(elements);
                             var i: usize = len;
