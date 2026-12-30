@@ -7,6 +7,7 @@ pub const MAX_STACK = decoder.MAX_STACK;
 pub const MAX_LOCALS = decoder.MAX_LOCALS;
 pub const readVarUint32 = decoder.readVarUint32;
 pub const readVarInt32 = decoder.readVarInt32;
+pub const readVarUint64 = decoder.readVarUint64;
 pub const readVarInt64 = decoder.readVarInt64;
 
 pub const BlockFrame = struct {
@@ -166,7 +167,7 @@ pub const WasmVm = struct {
 
     pub fn popI32(self: *WasmVm) !i32 {
         const val = try self.pop();
-        return val.toI32();
+        return try val.asI32();
     }
 
     pub fn executeFunction(self: *WasmVm, body: []const u8, params: []const WasmValue) !WasmValue {

@@ -240,7 +240,9 @@ pub export fn zygos_freestanding_eval_i32(
         return recordFailure(mapVmErrorToStatus(err), func_idx, "[TRAP:wasm_exec]");
     };
 
-    result_ptr.* = res.toI32();
+    result_ptr.* = res.asI32() catch |err| {
+        return recordFailure(mapVmErrorToStatus(err), func_idx, "[TRAP:wasm_type_mismatch]");
+    };
     return Status.ok;
 }
 

@@ -5,6 +5,7 @@ const builtin = @import("builtin");
 pub const host = @import("host.zig");
 pub const wasm32_freestanding = @import("wasm32_freestanding.zig");
 pub const freestanding_entry = @import("freestanding_entry.zig");
+pub const wasm_ring0_decoder = @import("wasm_ring0_decoder.zig");
 pub const arm_cortex_m = @import("arm_cortex_m.zig");
 pub const riscv_rv32 = @import("riscv_rv32.zig");
 pub const isr = @import("isr.zig");

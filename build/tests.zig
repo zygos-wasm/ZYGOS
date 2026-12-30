@@ -128,6 +128,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/jit_dynamic_test.zig", .step_name = "jit-dynamic-test", .step_desc = "Run JIT Dynamic tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/debug_nan_ir.zig", .step_name = "debug-nan-test", .step_desc = "Run Debug NaN Canonicalization tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/freestanding_minimal_test.zig", .step_name = "freestanding-test", .step_desc = "Run Freestanding Minimal Profile & PAL tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/ring0_types_test.zig", .step_name = "ring0-types-test", .step_desc = "Run strict Ring-0 types, signatures, errors, and 64-bit LEB128 tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/diff_fuzz.zig", .step_name = "test-diff-fuzz", .step_desc = "Run diff_fuzz unit tests against Wasmtime and V8", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/snapshot_test.zig", .step_name = "snapshot-test", .step_desc = "Run Snapshot and CoW tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/snapshot_delta_test.zig", .step_name = "snapshot-delta-test", .step_desc = "Run Snapshot Delta Producer tests", .install_bin = false, .in_test_step = true },
