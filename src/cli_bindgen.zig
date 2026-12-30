@@ -4,6 +4,7 @@ const validator = @import("validator.zig");
 const types = @import("types.zig");
 const wit_parser = @import("component/wit_parser.zig");
 const capability = @import("wasi/preview3/capability.zig");
+pub const escape = @import("cli_bindgen_escape.zig");
 
 pub const LanguageTarget = capability.LanguageTarget;
 pub const BindingValType = capability.BindingValType;
@@ -202,8 +203,10 @@ pub fn runBindgenCli(allocator: std.mem.Allocator, io: std.Io, args: []const []c
 }
 
 pub fn emitCBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_ident: []const u8, mod_upper: []const u8, iface: BindingInterface) !void {
+    try w.writeAll("/* ZYGOS Auto-Generated C/C++ Bindings for ");
+    try escape.writeCBlockComment(w, iface.module_name);
     try w.print(
-        \\/* ZYGOS Auto-Generated C/C++ Bindings for {s} */
+        \\ */
         \\#ifndef ZYGOS_{s}_BINDINGS_H
         \\#define ZYGOS_{s}_BINDINGS_H
         \\
@@ -254,13 +257,17 @@ pub fn emitCBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_ident:
         \\    size_t* out_len
         \\);
         \\
-    , .{ iface.module_name, mod_upper, mod_upper, mod_ident });
+    , .{ mod_upper, mod_upper, mod_ident });
 
     for (iface.imports) |imp| {
         const fn_ident = try LanguageBindingAdapter.sanitizeIdent(allocator, imp.name);
         defer allocator.free(fn_ident);
         const ret_ty = if (imp.results.len == 1) imp.results[0].cType() else "int32_t";
-        try w.print("/* Imported host callback: {s}.{s} */\ntypedef {s} (*{s}_import_{s}_fn_t)(void* userdata", .{ imp.module_name, imp.name, ret_ty, mod_ident, fn_ident });
+        try w.writeAll("/* Imported host callback: ");
+        try escape.writeCBlockComment(w, imp.module_name);
+        try w.writeByte('.');
+        try escape.writeCBlockComment(w, imp.name);
+        try w.print(" */\ntypedef {s} (*{s}_import_{s}_fn_t)(void* userdata", .{ ret_ty, mod_ident, fn_ident });
         for (imp.params, 0..) |p, pi| {
             const p_ident = try LanguageBindingAdapter.sanitizeIdent(allocator, p.name);
             defer allocator.free(p_ident);
@@ -309,8 +316,10 @@ pub fn emitCBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_ident:
         try w.print("    zygos_value_t results[{d}];\n    size_t out_len = 0;\n", .{res_cap});
         const args_expr = if (exp.params.len > 0) "args" else "NULL";
         const res_expr = if (exp.results.len > 0) "results" else "NULL";
-        try w.print("    int32_t rc = zygos_func_call(ctx->store, ctx->instance, \"{s}\", {s}, {d}, {s}, {d}, &out_len);\n", .{
-            exp.name, args_expr, exp.params.len, res_expr, exp.results.len,
+        try w.writeAll("    int32_t rc = zygos_func_call(ctx->store, ctx->instance, \"");
+        try escape.writeCString(w, exp.name);
+        try w.print("\", {s}, {d}, {s}, {d}, &out_len);\n", .{
+            args_expr, exp.params.len, res_expr, exp.results.len,
         });
         if (exp.results.len == 0) {
             try w.writeAll("    (void)results;\n    (void)out_len;\n    return rc;\n");
@@ -330,8 +339,10 @@ pub fn emitCBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_ident:
 }
 
 pub fn emitPythonBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_ident: []const u8, iface: BindingInterface) !void {
-    try w.print(
-        \\# ZYGOS Auto-Generated Python ctypes Bindings for {s}
+    try w.writeAll("# ZYGOS Auto-Generated Python ctypes Bindings for ");
+    try escape.writeLineComment(w, iface.module_name);
+    try w.writeAll(
+        \\
         \\import ctypes
         \\
         \\class ZygosValueUnion(ctypes.Union):
@@ -346,7 +357,11 @@ pub fn emitPythonBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_i
         \\class ZygosValue(ctypes.Structure):
         \\    _fields_ = [("kind", ctypes.c_uint32), ("val", ZygosValueUnion)]
         \\
-        \\class {s}:
+        \\class 
+    );
+    try escape.writePythonIdent(w, mod_ident);
+    try w.writeAll(
+        \\:
         \\    def __init__(self, lib, store=None, instance=None, handle_id=1):
         \\        self.lib = lib
         \\        self.store = store
@@ -361,12 +376,14 @@ pub fn emitPythonBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_i
         \\            ]
         \\            self.lib.zygos_invoke_by_name.restype = ctypes.c_int32
         \\
-    , .{ iface.module_name, mod_ident });
+    );
 
     for (iface.exports) |exp| {
         const fn_ident = try LanguageBindingAdapter.sanitizeIdent(allocator, exp.name);
         defer allocator.free(fn_ident);
-        try w.print("    def {s}(self", .{fn_ident});
+        try w.writeAll("    def ");
+        try escape.writePythonIdent(w, fn_ident);
+        try w.writeAll("(self");
         for (exp.params, 0..) |p, pi| {
             const p_ident = try LanguageBindingAdapter.sanitizeIdent(allocator, p.name);
             defer allocator.free(p_ident);
@@ -395,13 +412,14 @@ pub fn emitPythonBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_i
         } else {
             try w.writeAll("        res_arr = None\n");
         }
+        try w.writeAll("        out_len = ctypes.c_size_t(0)\n        rc = self.lib.zygos_invoke_by_name(self.store, self.instance, b\"");
+        try escape.writePythonBytes(w, exp.name);
         try w.print(
-            \\        out_len = ctypes.c_size_t(0)
-            \\        rc = self.lib.zygos_invoke_by_name(self.store, self.instance, b"{s}", args_arr, {d}, res_arr, {d}, ctypes.byref(out_len))
+            \\", args_arr, {d}, res_arr, {d}, ctypes.byref(out_len))
             \\        if rc != 0:
             \\            raise RuntimeError(f"zygos call failed: {{rc}}")
             \\
-        , .{ exp.name, exp.params.len, exp.results.len });
+        , .{ exp.params.len, exp.results.len });
         if (exp.results.len == 0) {
             try w.writeAll("        return None\n");
         } else if (exp.results.len == 1) {
@@ -418,42 +436,47 @@ pub fn emitPythonBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_i
 }
 
 pub fn emitRustBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_ident: []const u8, iface: BindingInterface) !void {
-    try w.print(
-        \\// ZYGOS Auto-Generated Rust FFI Bindings for {s}
-        \\pub mod {s} {{
-        \\    use core::ffi::{{c_char, c_void}};
+    try w.writeAll("// ZYGOS Auto-Generated Rust FFI Bindings for ");
+    try escape.writeLineComment(w, iface.module_name);
+    try w.writeAll("\npub mod ");
+    try escape.writeRustIdent(w, mod_ident);
+    try w.writeAll(
+        \\ {
+        \\    use core::ffi::{c_char, c_void};
         \\
         \\    #[repr(u32)]
         \\    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-        \\    pub enum ZygosValKind {{ I32 = 0, I64 = 1, F32 = 2, F64 = 3, ExternRef = 4, FuncRef = 5 }}
+        \\    pub enum ZygosValKind { I32 = 0, I64 = 1, F32 = 2, F64 = 3, ExternRef = 4, FuncRef = 5 }
         \\
         \\    #[repr(C)]
         \\    #[derive(Copy, Clone)]
-        \\    pub union ZygosValueData {{ pub i32_val: i32, pub i64_val: i64, pub f32_val: f32, pub f64_val: f64, pub ptr_val: *mut c_void }}
+        \\    pub union ZygosValueData { pub i32_val: i32, pub i64_val: i64, pub f32_val: f32, pub f64_val: f64, pub ptr_val: *mut c_void }
         \\
         \\    #[repr(C)]
         \\    #[derive(Copy, Clone)]
-        \\    pub struct ZygosValue {{ pub kind: ZygosValKind, pub val: ZygosValueData }}
+        \\    pub struct ZygosValue { pub kind: ZygosValKind, pub val: ZygosValueData }
         \\
-        \\    extern "C" {{
+        \\    extern "C" {
         \\        pub fn zygos_invoke_by_name(
         \\            store: *mut c_void, instance: *mut c_void, name: *const c_char,
         \\            args: *const ZygosValue, args_len: u32,
         \\            results: *mut ZygosValue, results_len: u32, out_len: *mut usize,
         \\        ) -> i32;
-        \\    }}
+        \\    }
         \\
-        \\    pub struct ComponentHandle {{ pub store: *mut c_void, pub instance: *mut c_void, pub id: u32 }}
+        \\    pub struct ComponentHandle { pub store: *mut c_void, pub instance: *mut c_void, pub id: u32 }
         \\
-        \\    impl ComponentHandle {{
-        \\        pub fn new(store: *mut c_void, instance: *mut c_void) -> Self {{ Self {{ store, instance, id: 1 }} }}
+        \\    impl ComponentHandle {
+        \\        pub fn new(store: *mut c_void, instance: *mut c_void) -> Self { Self { store, instance, id: 1 } }
         \\
-    , .{ iface.module_name, mod_ident });
+    );
 
     for (iface.exports) |exp| {
         const fn_ident = try LanguageBindingAdapter.sanitizeIdent(allocator, exp.name);
         defer allocator.free(fn_ident);
-        try w.print("        pub fn {s}(&self", .{fn_ident});
+        try w.writeAll("        pub fn ");
+        try escape.writeRustIdent(w, fn_ident);
+        try w.writeAll("(&self");
         for (exp.params, 0..) |p, pi| {
             const p_ident = try LanguageBindingAdapter.sanitizeIdent(allocator, p.name);
             defer allocator.free(p_ident);
@@ -500,13 +523,14 @@ pub fn emitRustBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_ide
         }
         const args_ptr = if (exp.params.len > 0) "args.as_ptr()" else "core::ptr::null()";
         const res_ptr = if (exp.results.len > 0) "results.as_mut_ptr()" else "core::ptr::null_mut()";
+        try w.writeAll("            let mut out_len: usize = 0;\n            let name = \"");
+        try escape.writeRustString(w, exp.name);
         try w.print(
-            \\            let mut out_len: usize = 0;
-            \\            let name = "{s}\0";
+            \\\0";
             \\            let rc = unsafe {{ zygos_invoke_by_name(self.store, self.instance, name.as_ptr() as *const c_char, {s}, {d}, {s}, {d}, &mut out_len) }};
             \\            if rc != 0 {{ return Err(rc); }}
             \\
-        , .{ exp.name, args_ptr, exp.params.len, res_ptr, exp.results.len });
+        , .{ args_ptr, exp.params.len, res_ptr, exp.results.len });
         if (exp.results.len == 0) {
             try w.writeAll("            Ok(())\n");
         } else if (exp.results.len == 1) {
@@ -539,9 +563,12 @@ pub fn emitRustBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_ide
 }
 
 pub fn emitGoBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_ident: []const u8, iface: BindingInterface) !void {
-    try w.print(
-        \\// ZYGOS Auto-Generated Go cgo Bindings for {s}
-        \\package {s}
+    try w.writeAll("// ZYGOS Auto-Generated Go cgo Bindings for ");
+    try escape.writeLineComment(w, iface.module_name);
+    try w.writeAll("\npackage ");
+    try escape.writeGoIdent(w, mod_ident);
+    try w.writeAll(
+        \\
         \\
         \\/*
         \\#include <stdint.h>
@@ -549,10 +576,10 @@ pub fn emitGoBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_ident
         \\#include <stdlib.h>
         \\typedef struct zygos_store_t zygos_store_t;
         \\typedef struct zygos_instance_t zygos_instance_t;
-        \\typedef struct {{
+        \\typedef struct {
         \\    uint32_t kind;
-        \\    union {{ int32_t i32; int64_t i64; float f32; double f64; void* ref; }} val;
-        \\}} zygos_value;
+        \\    union { int32_t i32; int64_t i64; float f32; double f64; void* ref; } val;
+        \\} zygos_value;
         \\extern int32_t zygos_invoke_by_name(zygos_store_t* store, zygos_instance_t* instance, const char* name, const zygos_value* args, uint32_t args_len, zygos_value* results, uint32_t results_len, size_t* out_len);
         \\*/
         \\import "C"
@@ -561,13 +588,13 @@ pub fn emitGoBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_ident
         \\    "unsafe"
         \\)
         \\
-        \\type ComponentHandle struct {{
+        \\type ComponentHandle struct {
         \\    Store    *C.zygos_store_t
         \\    Instance *C.zygos_instance_t
         \\    ID       uint32
-        \\}}
+        \\}
         \\
-    , .{ iface.module_name, mod_ident });
+    );
 
     for (iface.exports) |exp| {
         const fn_ident = try LanguageBindingAdapter.sanitizeIdent(allocator, exp.name);
@@ -586,7 +613,9 @@ pub fn emitGoBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_ident
         }
         if (exp.results.len > 0) try w.writeAll(", ");
         try w.writeAll("error) {\n");
-        try w.print("    cname := C.CString(\"{s}\")\n    defer C.free(unsafe.Pointer(cname))\n", .{exp.name});
+        try w.writeAll("    cname := C.CString(\"");
+        try escape.writeGoString(w, exp.name);
+        try w.writeAll("\")\n    defer C.free(unsafe.Pointer(cname))\n");
         if (exp.params.len > 0) {
             try w.print("    var args [{d}]C.zygos_value\n", .{exp.params.len});
             for (exp.params, 0..) |p, pi| {
