@@ -226,7 +226,8 @@ pub const ComponentDecoder = struct {
                 } },
                 else => return error.MalformedSection,
             };
-            errdefer switch (target) {
+            var target_transferred = false;
+            errdefer if (!target_transferred) switch (target) {
                 .export_of_instance => |t| allocator.free(t.name),
                 .export_of_core_instance => |t| allocator.free(t.name),
                 .outer => {},
@@ -237,6 +238,7 @@ pub const ComponentDecoder = struct {
                 .core_sort = s.core_sort,
                 .target = target,
             });
+            target_transferred = true;
             // Track the index spaces the hosting bridge resolves through.
             if (s.sort == .core and s.core_sort == .func) {
                 try comp.core_funcs.append(allocator, alias_idx);

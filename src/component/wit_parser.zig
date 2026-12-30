@@ -533,14 +533,16 @@ pub const WitParser = struct {
                         const pname_tok = try self.expectToken(.identifier);
                         try self.expect(.colon);
                         const ptype = try self.parseTypeString();
-                        errdefer self.allocator.free(ptype);
+                        var param_transferred = false;
+                        errdefer if (!param_transferred) self.allocator.free(ptype);
                         const pname_dup = try self.allocator.dupe(u8, pname_tok.lexeme);
-                        errdefer self.allocator.free(pname_dup);
+                        errdefer if (!param_transferred) self.allocator.free(pname_dup);
                         try params.append(self.allocator, .{
                             .name = pname_dup,
                             .type_kind = WitPrimitiveType.parse(ptype),
                             .type_name = ptype,
                         });
+                        param_transferred = true;
                         if (self.current_token.type == .comma) {
                             self.advance();
                         } else if (self.current_token.type != .rparen) {

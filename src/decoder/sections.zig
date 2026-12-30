@@ -50,6 +50,7 @@ fn decodeSubOrSingleType(dec: anytype, types_list: *std.ArrayList(types.Composit
     const peek = try dec.readByte();
     var is_final = true;
     var super_types: []u32 = &.{};
+    errdefer allocator.free(super_types);
 
     if (peek == 0x50 or peek == 0x4F) {
         is_final = (peek == 0x4F);
@@ -57,7 +58,6 @@ fn decodeSubOrSingleType(dec: anytype, types_list: *std.ArrayList(types.Composit
         if (super_count > 10000) return error.IntegerOverflow;
         if (super_count > dec.data.len - dec.pos) return error.MalformedSection;
         super_types = try allocator.alloc(u32, super_count);
-        errdefer allocator.free(super_types);
 
         for (super_types) |*st| {
             st.* = try dec.readVarUint(u32);

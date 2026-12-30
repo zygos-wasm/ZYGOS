@@ -468,7 +468,7 @@ fn loadBinaryFromMemoryImplExt(
 
     var r = Reader{ .data = payload };
     var mod = module.Module{ .allocator = allocator };
-    errdefer if (!zero_copy) mod.deinit();
+    errdefer if (zero_copy) loader_mod.deinitZeroCopyModule(allocator, data, &mod) else mod.deinit();
 
     // 1. Types
     const type_count = try r.readU32();
