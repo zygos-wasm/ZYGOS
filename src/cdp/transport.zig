@@ -33,7 +33,7 @@ const WinSockAddr = extern struct {
 };
 
 pub fn netSocket() !SocketHandle {
-    if (comptime builtin.os.tag == .freestanding) {
+    if (comptime builtin.os.tag == .freestanding or builtin.os.tag == .wasi) {
         return error.SocketError;
     } else if (comptime builtin.os.tag == .windows) {
         var wsaData: [512]u8 = undefined;

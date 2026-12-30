@@ -90,8 +90,8 @@ const LoaderFns = struct {
                 };
                 _ = k32.FreeLibrary(h);
             }
-        } else if (self.lib) |*l| {
-            l.close();
+        } else if (comptime builtin.os.tag == .linux or builtin.os.tag == .macos) {
+            if (self.lib) |*l| l.close();
         }
         self.* = undefined;
     }
@@ -103,7 +103,10 @@ const LoaderFns = struct {
             };
             return k32.GetProcAddress(win_h orelse return null, name);
         }
-        return lib.*.?.lookup(*const anyopaque, std.mem.span(name));
+        if (comptime builtin.os.tag == .linux or builtin.os.tag == .macos) {
+            return lib.*.?.lookup(*const anyopaque, std.mem.span(name));
+        }
+        return null;
     }
 
     fn load() !LoaderFns {
@@ -123,7 +126,7 @@ const LoaderFns = struct {
         } else {
             return error.VulkanUnavailable;
         }
-        errdefer if (comptime builtin.os.tag != .windows) {
+        errdefer if (comptime builtin.os.tag == .linux or builtin.os.tag == .macos) {
             if (lib) |*l| l.close();
         };
         const gipa_raw = lookupRaw(&lib, win_h, "vkGetInstanceProcAddr") orelse return error.VulkanUnavailable;

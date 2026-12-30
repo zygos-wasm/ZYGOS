@@ -124,7 +124,7 @@ pub const GdbState = struct {
             } else |_| {}
         }
         self.resumeExecution(false);
-        if (self.listener_thread) |t| t.join();
+        if (comptime !@import("builtin").single_threaded) if (self.listener_thread) |t| t.join();
         if (self.server_fd != transport.INVALID_HANDLE) transport.netClose(self.server_fd);
         while (true) {
             const waiters = self.active_waiters.load(.acquire);
@@ -474,7 +474,7 @@ pub const GdbState = struct {
         try transport.netBind(self.server_fd, port);
         self.port = if (port == 0) transport.netGetSockPort(self.server_fd) else port;
         self.running.store(true, .release);
-        self.listener_thread = try std.Thread.spawn(.{}, listenerLoop, .{self});
+        self.listener_thread = if (comptime @import("builtin").single_threaded) return error.SocketError else try std.Thread.spawn(.{}, listenerLoop, .{self});
     }
 
     pub fn sendErr(self: *GdbState, fd: SocketHandle) void {

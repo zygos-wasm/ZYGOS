@@ -54,7 +54,7 @@ pub fn ensureWsaStarted() !void {
 }
 
 pub fn netSocket() !SocketHandle {
-    if (comptime builtin.os.tag == .freestanding) {
+    if (comptime builtin.os.tag == .freestanding or builtin.os.tag == .wasi) {
         return error.SocketError;
     } else if (comptime builtin.os.tag == .windows) {
         try ensureWsaStarted();
@@ -75,7 +75,7 @@ pub fn netSocket() !SocketHandle {
 
 pub fn netClose(fd: SocketHandle) void {
     if (fd == INVALID_HANDLE) return;
-    if (comptime builtin.os.tag == .freestanding) {
+    if (comptime builtin.os.tag == .freestanding or builtin.os.tag == .wasi) {
         return;
     } else if (comptime builtin.os.tag == .windows) {
         _ = winsock.closesocket(fd);
@@ -89,7 +89,7 @@ pub fn netClose(fd: SocketHandle) void {
 
 pub fn netShutdown(fd: SocketHandle) void {
     if (fd == INVALID_HANDLE) return;
-    if (comptime builtin.os.tag == .freestanding) {
+    if (comptime builtin.os.tag == .freestanding or builtin.os.tag == .wasi) {
         return;
     } else if (comptime builtin.os.tag == .windows) {
         _ = winsock.shutdown(fd, 2);
@@ -102,7 +102,9 @@ pub fn netShutdown(fd: SocketHandle) void {
 }
 
 pub fn netBind(fd: SocketHandle, port: u16) !void {
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.os.tag == .freestanding or builtin.os.tag == .wasi) {
+        return error.BindError;
+    } else if (comptime builtin.os.tag == .windows) {
         const opt: i32 = 1;
         _ = winsock.setsockopt(fd, 0xffff, 4, @ptrCast(&opt), 4);
         var addr: WinSockAddr = .{
@@ -133,7 +135,9 @@ pub fn netBind(fd: SocketHandle, port: u16) !void {
 }
 
 pub fn netGetSockPort(fd: SocketHandle) u16 {
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.os.tag == .freestanding or builtin.os.tag == .wasi) {
+        return 0;
+    } else if (comptime builtin.os.tag == .windows) {
         var addr: WinSockAddr = undefined;
         var len: i32 = @sizeOf(WinSockAddr);
         if (winsock.getsockname(fd, @ptrCast(&addr), &len) == 0) {
@@ -154,7 +158,7 @@ pub fn netGetSockPort(fd: SocketHandle) u16 {
 
 pub fn netPollReadable(fd: SocketHandle, timeout_ms: i32) !bool {
     if (fd == INVALID_HANDLE) return error.SocketError;
-    if (comptime builtin.os.tag == .freestanding) {
+    if (comptime builtin.os.tag == .freestanding or builtin.os.tag == .wasi) {
         return false;
     } else if (comptime builtin.os.tag == .windows) {
         var read_fds: FdSet = .{
@@ -185,7 +189,9 @@ pub fn netPollReadable(fd: SocketHandle, timeout_ms: i32) !bool {
 }
 
 pub fn netAccept(fd: SocketHandle) !SocketHandle {
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.os.tag == .freestanding or builtin.os.tag == .wasi) {
+        return error.AcceptError;
+    } else if (comptime builtin.os.tag == .windows) {
         try ensureWsaStarted();
         const client = winsock.accept(fd, null, null);
         if (client == INVALID_HANDLE) return error.AcceptError;
@@ -203,7 +209,9 @@ pub fn netAccept(fd: SocketHandle) !SocketHandle {
 }
 
 pub fn netConnect127(fd: SocketHandle, port: u16) void {
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.os.tag == .freestanding or builtin.os.tag == .wasi) {
+        return;
+    } else if (comptime builtin.os.tag == .windows) {
         var addr: WinSockAddr = .{
             .family = 2,
             .port = std.mem.nativeToBig(u16, port),
@@ -226,7 +234,9 @@ pub fn netConnect127(fd: SocketHandle, port: u16) void {
 }
 
 pub fn netSendAll(fd: SocketHandle, data: []const u8) !void {
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.os.tag == .freestanding or builtin.os.tag == .wasi) {
+        return error.SendError;
+    } else if (comptime builtin.os.tag == .windows) {
         var sent: usize = 0;
         while (sent < data.len) {
             const chunk_len: i32 = @intCast(@min(data.len - sent, @as(usize, std.math.maxInt(i32))));
@@ -249,7 +259,9 @@ pub fn netSendAll(fd: SocketHandle, data: []const u8) !void {
 
 pub fn netRecvByte(fd: SocketHandle) !u8 {
     var b: [1]u8 = undefined;
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.os.tag == .freestanding or builtin.os.tag == .wasi) {
+        return error.ConnectionClosed;
+    } else if (comptime builtin.os.tag == .windows) {
         const n = winsock.recv(fd, &b, 1, 0);
         if (n <= 0) return error.ConnectionClosed;
     } else {

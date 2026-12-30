@@ -85,8 +85,10 @@ pub const WasiNnEngine = struct {
         _ = self.queue_futex.notify(std.math.maxInt(u32));
         self.queue_mutex.unlock();
 
-        for (self.workers.items) |w| {
-            w.join();
+        if (comptime !builtin.single_threaded) {
+            for (self.workers.items) |w| {
+                w.join();
+            }
         }
         self.workers.deinit(self.allocator);
 
@@ -120,6 +122,7 @@ pub const WasiNnEngine = struct {
     }
 
     fn ensureWorkersStartedLocked(self: *WasiNnEngine) !void {
+        if (comptime builtin.single_threaded) return;
         if (self.workers.items.len > 0 or self.shutting_down.load(.acquire)) return;
         var i: usize = 0;
         while (i < WORKER_COUNT) : (i += 1) {
