@@ -58,6 +58,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/aot_arm64_cross_arch_test.zig", .step_name = "aot-arm64-cross-arch-test", .step_desc = "Run AOT cross-architecture battery against the interpreter oracle", .install_bin = true, .in_test_step = true },
     .{ .file = "tests/aot_cmp_semantics_test.zig", .step_name = "aot-cmp-semantics-test", .step_desc = "Run AOT integer comparison semantics tests against the interpreter oracle", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/aot_abi_invoke_test.zig", .step_name = "aot-abi-invoke-test", .step_desc = "Run AOT naive-entry ABI marshalling tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/aot_multi_memory_containment_test.zig", .step_name = "aot-multi-memory-containment-test", .step_desc = "Run AOT multi-memory containment tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/aot_float_semantics_test.zig", .step_name = "aot-float-semantics-test", .step_desc = "Run AOT float semantics tests against the interpreter oracle", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/aot_bitcount_semantics_test.zig", .step_name = "aot-bitcount-semantics-test", .step_desc = "Run AOT bit-count semantics tests against the interpreter oracle", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/aot_conv_semantics_test.zig", .step_name = "aot-conv-semantics-test", .step_desc = "Run AOT conversion semantics tests against the interpreter oracle", .install_bin = false, .in_test_step = true },

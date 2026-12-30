@@ -52,11 +52,7 @@ pub const LlvmCodegen = if (!has_llvm) struct {
     }
 
     pub fn compileModule(self: *LlvmCodegen, mod: *const module.Module, output_path: []const u8, secret_key: [64]u8) !void {
-        _ = self;
-        _ = mod;
-        _ = output_path;
-        _ = secret_key;
-        return error.LlvmBackendUnavailable;
+        return self.compileModuleWithConfig(mod, output_path, secret_key, .{});
     }
 
     pub fn compileModuleWithConfig(
@@ -66,8 +62,8 @@ pub const LlvmCodegen = if (!has_llvm) struct {
         secret_key: [64]u8,
         config: CompileConfig,
     ) !void {
+        try aot.ensureSingleMemory(mod);
         _ = self;
-        _ = mod;
         _ = output_path;
         _ = secret_key;
         _ = config;
@@ -79,8 +75,8 @@ pub const LlvmCodegen = if (!has_llvm) struct {
         modules: []const *const module.Module,
         config: CompileConfig,
     ) !void {
+        for (modules) |mod| try aot.ensureSingleMemory(mod);
         _ = self;
-        _ = modules;
         _ = config;
         return error.LlvmBackendUnavailable;
     }
@@ -93,8 +89,8 @@ pub const LlvmCodegen = if (!has_llvm) struct {
     }
 
     pub fn emitModuleLlvmIr(self: *LlvmCodegen, mod: *const module.Module, config: CompileConfig) ![]u8 {
+        try aot.ensureSingleMemory(mod);
         _ = self;
-        _ = mod;
         _ = config;
         return error.LlvmBackendUnavailable;
     }
@@ -611,6 +607,7 @@ pub const LlvmCodegen = if (!has_llvm) struct {
         config: CompileConfig,
     ) !void {
         if (modules.len == 0) return;
+        for (modules) |mod| try aot.ensureSingleMemory(mod);
         initTargets();
 
         var cleanup = CompileCleanupState{};
@@ -696,6 +693,7 @@ pub const LlvmCodegen = if (!has_llvm) struct {
     }
 
     pub fn emitModuleLlvmIr(self: *LlvmCodegen, mod: *const module.Module, config: CompileConfig) ![]u8 {
+        try aot.ensureSingleMemory(mod);
         initTargets();
         var cleanup = CompileCleanupState{};
         defer cleanup.deinit();
@@ -727,6 +725,7 @@ pub const LlvmCodegen = if (!has_llvm) struct {
         secret_key: [64]u8,
         config: CompileConfig,
     ) !void {
+        try aot.ensureSingleMemory(mod);
         initTargets();
 
         var cleanup = CompileCleanupState{};

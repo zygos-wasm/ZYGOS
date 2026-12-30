@@ -125,6 +125,16 @@ pub const Module = struct {
     data_count: ?u32 = null,
     jit_dispatcher: ?*anyopaque = null,
 
+    /// Total number of memories in the module's memory index space:
+    /// imported memories first, then defined ones, in index order.
+    pub fn memoryCount(self: *const Module) usize {
+        var total: usize = self.memories.len;
+        for (self.imports) |imp| {
+            if (imp.desc == .memory) total += 1;
+        }
+        return total;
+    }
+
     pub fn deinit(self: *Module) void {
         const allocator = self.allocator;
 

@@ -269,6 +269,7 @@ pub const AotInstance = @import("aot/instance.zig").AotInstance;
 
 pub const compiler = @import("aot/compiler.zig");
 pub const AotCompiler = compiler.AotCompiler;
+pub const ensureSingleMemory = compiler.AotCompiler.ensureSingleMemory;
 
 pub fn compileModule(allocator: std.mem.Allocator, mod: *const module.Module) !AotInstance {
     var val = validator.Validator.init(allocator, mod);
@@ -283,6 +284,7 @@ pub fn compileModule(allocator: std.mem.Allocator, mod: *const module.Module) !A
 /// validation. Compiling an unvalidated module can emit code for
 /// programs the specification rejects.
 pub fn compileModuleUnchecked(allocator: std.mem.Allocator, mod: *const module.Module) !AotInstance {
+    try ensureSingleMemory(mod);
     var comp = AotCompiler.init(allocator);
     return try comp.compile(mod);
 }

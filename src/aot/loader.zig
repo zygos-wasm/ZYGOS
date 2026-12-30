@@ -198,6 +198,7 @@ pub const AotModuleLoader = struct {
     }
 
     pub fn tryLookupCachedModule(self: *AotModuleLoader, mod: *const module_pkg.Module, source_bytes: ?[]const u8) !?AotInstance {
+        try AotCompiler.ensureSingleMemory(mod);
         self.last_cache_hit = false;
         const cache = self.cache orelse return null;
         const pub_key = self.public_key orelse return null;
