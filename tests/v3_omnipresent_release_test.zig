@@ -37,9 +37,10 @@ test "Standalone WASM to Native AOT Binary Compiler Test" {
 
     const wasm_bytes = "\x00asm\x01\x00\x00\x00";
 
-    const bin_size = try v3.StandaloneAotCompiler.compileWasmToNativeBinary(allocator, wasm_bytes, "app.exe");
-    defer std.Io.Dir.cwd().deleteFile(std.Options.debug_io, "app.exe") catch {};
-    try std.testing.expect(bin_size > 0);
+    try std.testing.expectError(
+        error.NoEntryFunction,
+        v3.StandaloneAotCompiler.compileWasmToNativeBinary(allocator, wasm_bytes, "app.exe"),
+    );
 
     // Package a real computation module (() -> 42) and execute the emitted native PE32+/ELF64 binary.
     const mul_wasm = [_]u8{
