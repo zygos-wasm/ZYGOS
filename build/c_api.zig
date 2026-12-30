@@ -5,8 +5,8 @@ pub fn registerCApi(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
-    zygos_module: *std.Build.Module,
     shared_zygos_module: *std.Build.Module,
+    host_release_strip: bool,
     build_options: *std.Build.Step.Options,
     test_step: *std.Build.Step,
     run_abi_checker: *std.Build.Step.Run,
@@ -100,8 +100,11 @@ pub fn registerCApi(
             .optimize = optimize,
         }),
     });
+    if (host_release_strip) {
+        containerd_shim.root_module.strip = true;
+    }
     containerd_shim.root_module.addOptions("build_options", build_options);
-    containerd_shim.root_module.addImport("zygos", zygos_module);
+    containerd_shim.root_module.addImport("zygos", shared_zygos_module);
     containerd_shim.root_module.link_libc = true;
     b.installArtifact(containerd_shim);
 
@@ -121,5 +124,5 @@ pub fn registerCApi(
         b.addSystemCommand(&.{ "bash", "tools/zygos_consumer_test.sh" });
     zygos_consumer_step.dependOn(&run_zygos_consumer.step);
 
-    build_java.registerJavaBridge(b, target, optimize, shared_lib, shared_install, test_step);
+    build_java.registerJavaBridge(b, target, optimize, shared_lib, shared_install, host_release_strip, test_step);
 }
