@@ -657,7 +657,22 @@ fn compileFunction(
     if (dec.pos != dec.data.len) return error.InvalidModule;
 }
 
-pub fn compileModule(allocator: std.mem.Allocator, mod: *const module.Module) !AotInstance {
+pub const CompiledArm64Code = struct {
+    code: []u8,
+    function_offsets: []usize,
+    imported_funcs: u32,
+    got_offset: usize,
+
+    pub fn deinit(self: *CompiledArm64Code, allocator: std.mem.Allocator) void {
+        allocator.free(self.code);
+        allocator.free(self.function_offsets);
+        self.* = undefined;
+    }
+};
+
+/// Emits position-independent AAPCS64 machine code without mapping executable
+/// memory, allowing non-AArch64 hosts to package real `elf-arm64` artifacts.
+pub fn compileModuleCode(allocator: std.mem.Allocator, mod: *const module.Module) !CompiledArm64Code {
     var imported_funcs: u32 = 0;
     for (mod.imports) |imp| {
         if (imp.desc == .func) imported_funcs += 1;
@@ -667,7 +682,7 @@ pub fn compileModule(allocator: std.mem.Allocator, mod: *const module.Module) !A
     defer enc.deinit();
 
     var func_offsets = std.ArrayList(usize).empty;
-    defer func_offsets.deinit(allocator);
+    errdefer func_offsets.deinit(allocator);
 
     var call_patches = std.ArrayList(calls.CallPatch).empty;
     defer call_patches.deinit(allocator);
@@ -691,24 +706,37 @@ pub fn compileModule(allocator: std.mem.Allocator, mod: *const module.Module) !A
         try patchB26(&enc, patch.patch_pos, func_offsets.items[local_idx]);
     }
 
-    const got_offset_pre = std.mem.alignForward(usize, enc.code.items.len, 16);
+    const got_offset = std.mem.alignForward(usize, enc.code.items.len, 16);
     for (got_patches.items) |patch| {
-        try calls.applyGotPatch(&enc, patch, got_offset_pre);
+        try calls.applyGotPatch(&enc, patch, got_offset);
     }
 
     const machine_code = try enc.code.toOwnedSlice();
-    defer allocator.free(machine_code);
+    errdefer allocator.free(machine_code);
 
-    const code_len = machine_code.len;
-    const got_size = imported_funcs * @sizeOf(usize);
-    const got_offset = std.mem.alignForward(usize, code_len, 16);
+    return .{
+        .code = machine_code,
+        .function_offsets = try func_offsets.toOwnedSlice(allocator),
+        .imported_funcs = imported_funcs,
+        .got_offset = got_offset,
+    };
+}
+
+pub fn compileModule(allocator: std.mem.Allocator, mod: *const module.Module) !AotInstance {
+    const compiled = try compileModuleCode(allocator, mod);
+    defer allocator.free(compiled.code);
+    errdefer allocator.free(compiled.function_offsets);
+
+    const code_len = compiled.code.len;
+    const got_size = compiled.imported_funcs * @sizeOf(usize);
+    const got_offset = compiled.got_offset;
     const padding = got_offset - code_len;
 
     const total_size = @max(@as(usize, 1), got_offset + got_size);
     var exec_mem = try ExecutableMemory.init(allocator, total_size);
     errdefer exec_mem.deinit();
     if (code_len > 0) {
-        @memcpy(exec_mem.ptr[0..code_len], machine_code);
+        @memcpy(exec_mem.ptr[0..code_len], compiled.code);
     } else {
         // Empty module: a lone RET keeps the mapping callable-shaped,
         // mirroring the x86_64 path's single 0xC3 byte.
@@ -730,10 +758,10 @@ pub fn compileModule(allocator: std.mem.Allocator, mod: *const module.Module) !A
 
     return AotInstance{
         .memory = exec_mem,
-        .function_offsets = try func_offsets.toOwnedSlice(allocator),
+        .function_offsets = compiled.function_offsets,
         .allocator = allocator,
         .got_offset = got_offset,
-        .imported_funcs = imported_funcs,
+        .imported_funcs = compiled.imported_funcs,
         .default_vmctx = .{
             .memory_base = null,
             .memory_size = 0,

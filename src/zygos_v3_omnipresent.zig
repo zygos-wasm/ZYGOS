@@ -103,7 +103,6 @@ pub const StandaloneAotCompiler = struct {
         target: zygos.aot.standalone_packager.TargetFormat,
     ) !usize {
         if (comptime !zygos.has_native_jit) return error.Unsupported;
-        if (target.arch() != builtin.cpu.arch) return error.TargetArchitectureMismatch;
 
         var decoder = zygos.decoder.Decoder.init(wasm_bytes);
         var module = try decoder.decode(allocator);
@@ -111,6 +110,24 @@ pub const StandaloneAotCompiler = struct {
 
         var val = zygos.validator.Validator.init(allocator, &module);
         try val.validate();
+
+        if (target.arch() == .aarch64) {
+            var compiled = try zygos.aot.emit_arm64.compileModuleCode(allocator, &module);
+            defer compiled.deinit(allocator);
+            return writePackagedCode(
+                allocator,
+                &module,
+                compiled.code,
+                compiled.function_offsets,
+                compiled.imported_funcs,
+                .aarch64,
+                out_binary_name,
+                entry_export,
+                target,
+            );
+        }
+
+        if (target.arch() != builtin.cpu.arch) return error.TargetArchitectureMismatch;
 
         var aot_inst = try zygos.aot.compileModuleUnchecked(allocator, &module);
         defer aot_inst.deinit();
