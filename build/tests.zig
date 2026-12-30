@@ -209,6 +209,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/intensive_fuzz_runner.zig", .step_name = "intensive-fuzz-runner-test", .step_desc = "Run Intensive Speculative Parser & Interpreter Fuzz Runner tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/decoder_test.zig", .step_name = "decoder-test", .step_desc = "Run SIMD LEB128, UTF-8 & Module Decoder tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/decoder_error_ownership_test.zig", .step_name = "decoder-ownership-test", .step_desc = "Run decoder error-path ownership and OOM tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/limits_hardening_test.zig", .step_name = "limits-hardening-test", .step_desc = "Run memory and table limits coherence and hardening tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/cold_startup_bench.zig", .step_name = "cold-startup-test", .step_desc = "Run >10MB Cold Startup Decode & Parallel Validation tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/compactor.zig", .step_name = "compactor-rss-test", .step_desc = "Run Compactor Long-Duration RSS Memory Stability Test Suite", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/oom_teardown_test.zig", .step_name = "oom-teardown-test", .step_desc = "Run OOM instantiation teardown sweep tests", .install_bin = false, .in_test_step = true },

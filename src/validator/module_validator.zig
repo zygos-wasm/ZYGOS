@@ -47,6 +47,16 @@ pub fn validateMemories(mod: *const Module) WasmError!void {
     }
 }
 
+fn validateTableLimits(limits: module.Limits) WasmError!void {
+    // WebAssembly threads only permits shared limits on memories, not tables.
+    if (limits.shared) return error.ValidationError;
+    const max_entries: u64 = if (limits.is_64) std.math.maxInt(u64) else std.math.maxInt(u32);
+    if (limits.min > max_entries) return error.InvalidTableAccess;
+    if (limits.max) |mx| {
+        if (mx > max_entries or mx < limits.min) return error.InvalidTableAccess;
+    }
+}
+
 pub fn validateTables(mod: *const Module) WasmError!void {
     for (mod.imports) |imp| {
         if (imp.desc == .table) {
@@ -54,10 +64,7 @@ pub fn validateTables(mod: *const Module) WasmError!void {
             if (tbl.ref_meta.kind == .concrete and tbl.ref_meta.type_idx >= mod.types.len) {
                 return error.ValidationError;
             }
-            const limits = tbl.limits;
-            if (limits.max) |mx| {
-                if (mx < limits.min) return error.InvalidTableAccess;
-            }
+            try validateTableLimits(tbl.limits);
         }
     }
     for (mod.tables) |t| {
@@ -67,10 +74,7 @@ pub fn validateTables(mod: *const Module) WasmError!void {
         if (!types.RefMeta.isDefaultable(t.ref_type.toValType(), t.ref_meta) and !t.has_init_expr) {
             return error.TypeMismatch;
         }
-        const limits = t.limits;
-        if (limits.max) |mx| {
-            if (mx < limits.min) return error.InvalidTableAccess;
-        }
+        try validateTableLimits(t.limits);
     }
 }
 

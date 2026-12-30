@@ -435,6 +435,8 @@ pub fn readLimits(dec: anytype) WasmError!module.Limits {
 pub fn readTableType(dec: anytype) WasmError!module.TableType {
     const rtx = try readRefTypeEx(dec);
     const limits = try readLimits(dec);
+    // WebAssembly threads only permits shared limits on memories, not tables.
+    if (limits.shared) return error.MalformedSection;
     return .{ .ref_type = rtx.rt, .limits = limits, .ref_meta = rtx.meta };
 }
 
