@@ -12,7 +12,7 @@ pub const WasmValType = enum(u8) {
 
 pub const WasmValue = union(enum) {
     i32: i32,
-    i64: i64,
+    i64: i64 align(16),
     f32: f32,
     f64: f64,
 
