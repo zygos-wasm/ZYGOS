@@ -87,6 +87,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/wasi03_errno_socket_error_test.zig", .step_name = "wasi03-errno-socket-error-test", .step_desc = "Run WASI 0.3 POSIX socket and connect error mapping tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/polyglot_bindings_test.zig", .step_name = "polyglot-bindings-test", .step_desc = "Run polyglot bindings & cross-language FFI unit tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/observability_dwarf_test.zig", .step_name = "observability-dwarf-test", .step_desc = "Run DWARF 5, Linux perf & eBPF user_events observability unit tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/dwarf_test.zig", .step_name = "dwarf-test", .step_desc = "Run DWARF parser and line-program tests", .install_bin = false, .in_test_step = false },
     .{ .file = "tests/cow_serverless_test.zig", .step_name = "cow-serverless-test", .step_desc = "Run Copy-on-Write instant serverless micro-cloning unit tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/formal_smt_codegen_test.zig", .step_name = "formal-smt-codegen-test", .step_desc = "Run ISLE DSL lowering rules, Z3 SMT proofs & Spectre v2 / BHI tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/w3c_proposals_test.zig", .step_name = "w3c-proposals-test", .step_desc = "Run Memory64, Threads v2 & 2026 CPU extension tests", .install_bin = false, .in_test_step = true },

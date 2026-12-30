@@ -381,6 +381,37 @@ pub const DwarfContext = struct {
         return error.InvalidFormat;
     }
 
+    fn minFormBytes(form: u64, address_size: u8, offset_size: u8) DwarfError!usize {
+        return switch (form) {
+            0x19, 0x21 => 0, // DW_FORM_flag_present, DW_FORM_implicit_const
+            0x01, 0x10 => if (address_size == 8) 8 else 4,
+            0x0e, 0x17, 0x1f => if (offset_size == 8) 8 else 4,
+            0x03, 0x05, 0x12, 0x27 => 2,
+            0x04, 0x06, 0x13, 0x29 => 4,
+            0x07, 0x14, 0x20 => 8,
+            0x1e => 16,
+            0x28 => 3,
+            0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0f, 0x11, 0x15, 0x16, 0x18, 0x1a, 0x1b, 0x25, 0x26 => 1,
+            else => error.InvalidFormat,
+        };
+    }
+
+    fn minEntryBytes(fmts: []const AbbrevAttr, address_size: u8, offset_size: u8) DwarfError!usize {
+        var total: usize = 0;
+        for (fmts) |fmt| {
+            const cost = try minFormBytes(fmt.form, address_size, offset_size);
+            total = std.math.add(usize, total, cost) catch return error.InvalidFormat;
+        }
+        return total;
+    }
+
+    fn checkCountFits(count: u64, fmts: []const AbbrevAttr, remaining: usize, address_size: u8, offset_size: u8) DwarfError!void {
+        if (count == 0) return;
+        const min_bytes = try minEntryBytes(fmts, address_size, offset_size);
+        if (min_bytes == 0) return error.InvalidFormat;
+        if (count > @as(u64, remaining / min_bytes)) return error.InvalidFormat;
+    }
+
     pub fn decodeLineInfo(self: *DwarfContext) !void {
         if (comptime !is_enabled) return;
         if (self.debug_line.len == 0) return;
@@ -431,22 +462,30 @@ pub const DwarfContext = struct {
                 if (dir_fmt_count > dir_fmts.len) return error.InvalidFormat;
                 for (0..dir_fmt_count) |i| dir_fmts[i] = .{ .at = try R.takeLeb128(&hr, u64), .form = try R.takeLeb128(&hr, u64) };
                 const dirs_count = try R.takeLeb128(&hr, u64);
+                try checkCountFits(dirs_count, dir_fmts[0..dir_fmt_count], header_end - hr.seek, addr_size, bounds.offset_size);
                 var d_idx: u64 = 0;
-                while (d_idx < dirs_count and hr.seek < header_end) : (d_idx += 1) {
+                while (d_idx < dirs_count) : (d_idx += 1) {
+                    const before_seek = hr.seek;
+                    if (before_seek >= header_end) return error.InvalidFormat;
                     for (dir_fmts[0..dir_fmt_count]) |fmt| _ = try self.parseFormValue(self.debug_line, &hr, fmt.form, 0, addr_size, bounds.offset_size, str_offsets_base, 0);
+                    if (hr.seek <= before_seek) return error.InvalidFormat;
                 }
                 var file_fmts: [32]AbbrevAttr = undefined;
                 const file_fmt_count = try R.takeByte(&hr);
                 if (file_fmt_count > file_fmts.len) return error.InvalidFormat;
                 for (0..file_fmt_count) |i| file_fmts[i] = .{ .at = try R.takeLeb128(&hr, u64), .form = try R.takeLeb128(&hr, u64) };
                 const files_count = try R.takeLeb128(&hr, u64);
+                try checkCountFits(files_count, file_fmts[0..file_fmt_count], header_end - hr.seek, addr_size, bounds.offset_size);
                 var f_idx: u64 = 0;
-                while (f_idx < files_count and hr.seek < header_end) : (f_idx += 1) {
+                while (f_idx < files_count) : (f_idx += 1) {
+                    const before_seek = hr.seek;
+                    if (before_seek >= header_end) return error.InvalidFormat;
                     var path_slice: []const u8 = "source";
                     for (file_fmts[0..file_fmt_count]) |fmt| {
                         const val = try self.parseFormValue(self.debug_line, &hr, fmt.form, 0, addr_size, bounds.offset_size, str_offsets_base, 0);
                         if (fmt.at == 0x01 and val == .string and val.string.len > 0) path_slice = val.string;
                     }
+                    if (hr.seek <= before_seek) return error.InvalidFormat;
                     const owned = try self.internString(path_slice);
                     try file_names.append(self.allocator, owned);
                     try self.line_files.append(self.allocator, owned);

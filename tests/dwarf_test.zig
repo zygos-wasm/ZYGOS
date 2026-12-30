@@ -428,3 +428,246 @@ test "DWARF - Line Program DW_LNS_const_add_pc (0x08)" {
     try std.testing.expectEqualStrings("main.zig", after.?.file);
     try std.testing.expectEqual(@as(u32, 6), after.?.line);
 }
+
+const CountingAllocator = struct {
+    backing: std.mem.Allocator,
+    total_allocated_bytes: usize = 0,
+    alloc_calls: usize = 0,
+
+    const vtable = std.mem.Allocator.VTable{
+        .alloc = alloc,
+        .resize = resize,
+        .remap = remap,
+        .free = free,
+    };
+
+    fn allocator(self: *CountingAllocator) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &vtable };
+    }
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+        const self: *CountingAllocator = @ptrCast(@alignCast(ctx));
+        self.alloc_calls += 1;
+        self.total_allocated_bytes += len;
+        return self.backing.vtable.alloc(self.backing.ptr, len, alignment, ret_addr);
+    }
+
+    fn resize(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+        const self: *CountingAllocator = @ptrCast(@alignCast(ctx));
+        if (new_len > memory.len) self.total_allocated_bytes += new_len - memory.len;
+        return self.backing.vtable.resize(self.backing.ptr, memory, alignment, new_len, ret_addr);
+    }
+
+    fn remap(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+        const self: *CountingAllocator = @ptrCast(@alignCast(ctx));
+        if (new_len > memory.len) self.total_allocated_bytes += new_len - memory.len;
+        return self.backing.vtable.remap(self.backing.ptr, memory, alignment, new_len, ret_addr);
+    }
+
+    fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+        const self: *CountingAllocator = @ptrCast(@alignCast(ctx));
+        self.backing.vtable.free(self.backing.ptr, memory, alignment, ret_addr);
+    }
+};
+
+fn appendUleb(buf: *std.ArrayList(u8), alloc: std.mem.Allocator, value: u64) !void {
+    var v = value;
+    while (true) {
+        var b: u8 = @intCast(v & 0x7F);
+        v >>= 7;
+        if (v != 0) b |= 0x80;
+        try buf.append(alloc, b);
+        if (v == 0) break;
+    }
+}
+
+fn buildDwarf5LineHeader(
+    alloc: std.mem.Allocator,
+    dir_fmts: []const [2]u8,
+    dirs_count: u64,
+    file_fmts: []const [2]u8,
+    files_count: u64,
+    trailing_pad: usize,
+) ![]u8 {
+    var hdr: std.ArrayList(u8) = .empty;
+    defer hdr.deinit(alloc);
+    try hdr.appendSlice(alloc, &[_]u8{
+        1, // min_instr_len
+        1, // max_ops_per_instr
+        1, // default_is_stmt
+        0xFB, // line_base (-5)
+        14, // line_range (14)
+        13, // opcode_base (13)
+    });
+    try hdr.appendSlice(alloc, &[_]u8{ 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0 }); // std_op_lengths[1..12]
+    try hdr.append(alloc, @intCast(dir_fmts.len));
+    for (dir_fmts) |f| try hdr.appendSlice(alloc, &f);
+    try appendUleb(&hdr, alloc, dirs_count);
+    try hdr.append(alloc, @intCast(file_fmts.len));
+    for (file_fmts) |f| try hdr.appendSlice(alloc, &f);
+    try appendUleb(&hdr, alloc, files_count);
+    try hdr.appendNTimes(alloc, 0, trailing_pad);
+
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
+    const unit_length: u32 = @intCast(8 + hdr.items.len);
+    var len_buf: [4]u8 = undefined;
+    std.mem.writeInt(u32, &len_buf, unit_length, .little);
+    try out.appendSlice(alloc, &len_buf);
+    try out.appendSlice(alloc, &[_]u8{ 0x05, 0x00, 0x04, 0x00 }); // version=5, addr_size=4, seg_sel_size=0
+    std.mem.writeInt(u32, &len_buf, @intCast(hdr.items.len), .little);
+    try out.appendSlice(alloc, &len_buf);
+    try out.appendSlice(alloc, hdr.items);
+    return out.toOwnedSlice(alloc);
+}
+
+test "DWARF5 .debug_line: rejects forged 57-byte files_count amplification without allocating" {
+    const alloc = std.testing.allocator;
+    const forged = try buildDwarf5LineHeader(alloc, &.{}, 0, &.{}, 5_004_096, 20);
+    defer alloc.free(forged);
+    try std.testing.expectEqual(@as(usize, 57), forged.len);
+
+    var counting = CountingAllocator{ .backing = alloc };
+    var ctx = DwarfContext.init(counting.allocator());
+    defer ctx.deinit();
+    ctx.debug_line = forged;
+
+    const res = ctx.decodeLineInfo();
+    if (res) |_| {
+        std.debug.print(
+            "FAIL-BEFORE files: accepted 57B forged header, line_files={d}, alloc_bytes={d}, alloc_calls={d}\n",
+            .{ ctx.line_files.items.len, counting.total_allocated_bytes, counting.alloc_calls },
+        );
+        return error.TestExpectedError;
+    } else |err| {
+        try std.testing.expectEqual(error.InvalidFormat, err);
+    }
+    try std.testing.expectEqual(@as(usize, 0), ctx.line_files.items.len);
+    try std.testing.expectEqual(@as(usize, 0), counting.total_allocated_bytes);
+}
+
+test "DWARF5 .debug_line: rejects zero-width forms and under-budget non-zero forms" {
+    const alloc = std.testing.allocator;
+
+    // DW_FORM_flag_present (0x19): zero bytes per entry
+    const flag_forged = try buildDwarf5LineHeader(alloc, &.{}, 0, &.{.{ 0x01, 0x19 }}, 5_004_096, 16);
+    defer alloc.free(flag_forged);
+    {
+        var counting = CountingAllocator{ .backing = alloc };
+        var ctx = DwarfContext.init(counting.allocator());
+        defer ctx.deinit();
+        ctx.debug_line = flag_forged;
+        try std.testing.expectError(error.InvalidFormat, ctx.decodeLineInfo());
+        try std.testing.expectEqual(@as(usize, 0), counting.total_allocated_bytes);
+    }
+
+    // DW_FORM_implicit_const (0x21): zero bytes per entry
+    const ic_forged = try buildDwarf5LineHeader(alloc, &.{}, 0, &.{.{ 0x01, 0x21 }}, 5_004_096, 16);
+    defer alloc.free(ic_forged);
+    {
+        var counting = CountingAllocator{ .backing = alloc };
+        var ctx = DwarfContext.init(counting.allocator());
+        defer ctx.deinit();
+        ctx.debug_line = ic_forged;
+        try std.testing.expectError(error.InvalidFormat, ctx.decodeLineInfo());
+        try std.testing.expectEqual(@as(usize, 0), counting.total_allocated_bytes);
+    }
+
+    // DW_FORM_line_strp (0x1f): min 4 bytes/entry, 100 entries need 400 bytes, only 8 remain
+    const short_buf = try buildDwarf5LineHeader(alloc, &.{}, 0, &.{.{ 0x01, 0x1f }}, 100, 8);
+    defer alloc.free(short_buf);
+    {
+        var counting = CountingAllocator{ .backing = alloc };
+        var ctx = DwarfContext.init(counting.allocator());
+        defer ctx.deinit();
+        ctx.debug_line = short_buf;
+        try std.testing.expectError(error.InvalidFormat, ctx.decodeLineInfo());
+        try std.testing.expectEqual(@as(usize, 0), counting.total_allocated_bytes);
+    }
+}
+
+test "DWARF5 .debug_line: rejects forged dirs_count with empty dir_fmt list immediately" {
+    const alloc = std.testing.allocator;
+    const forged = try buildDwarf5LineHeader(alloc, &.{}, 20_000_000, &.{}, 0, 16);
+    defer alloc.free(forged);
+
+    var counting = CountingAllocator{ .backing = alloc };
+    var ctx = DwarfContext.init(counting.allocator());
+    defer ctx.deinit();
+    ctx.debug_line = forged;
+
+    const t0 = std.Io.Clock.awake.now(std.Options.debug_io);
+    const res = ctx.decodeLineInfo();
+    const t1 = std.Io.Clock.awake.now(std.Options.debug_io);
+    const elapsed_ns: i96 = t0.durationTo(t1).nanoseconds;
+    if (res) |_| {
+        std.debug.print("FAIL-BEFORE dirs: spun 20M empty iterations in {d} ns without error\n", .{elapsed_ns});
+        return error.TestExpectedError;
+    } else |err| {
+        try std.testing.expectEqual(error.InvalidFormat, err);
+    }
+    try std.testing.expectEqual(@as(usize, 0), counting.total_allocated_bytes);
+}
+
+test "DWARF5 .debug_line: valid DWARF5 header and empty tables decode accurately" {
+    const alloc = std.testing.allocator;
+
+    // 1. Empty DWARF5 directory and file lists (counts == 0) remain valid.
+    const empty_v5 = try buildDwarf5LineHeader(alloc, &.{}, 0, &.{}, 0, 0);
+    defer alloc.free(empty_v5);
+    {
+        var ctx = DwarfContext.init(alloc);
+        defer ctx.deinit();
+        ctx.debug_line = empty_v5;
+        try ctx.decodeLineInfo();
+        try std.testing.expectEqual(@as(usize, 0), ctx.line_files.items.len);
+    }
+
+    // 2. Full DWARF5 header with 2 directories, 2 files (string + udata dir_idx), and line program.
+    var hdr: std.ArrayList(u8) = .empty;
+    defer hdr.deinit(alloc);
+    try hdr.appendSlice(alloc, &[_]u8{ 1, 1, 1, 0xFB, 14, 13 });
+    try hdr.appendSlice(alloc, &[_]u8{ 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0 });
+    try hdr.appendSlice(alloc, &[_]u8{ 1, 0x01, 0x08 }); // dir_fmt: path = DW_FORM_string
+    try hdr.append(alloc, 2); // dirs_count = 2
+    try hdr.appendSlice(alloc, "src\x00lib\x00");
+    try hdr.appendSlice(alloc, &[_]u8{ 2, 0x01, 0x08, 0x02, 0x0F }); // file_fmt: path=string, dir_idx=udata
+    try hdr.append(alloc, 2); // files_count = 2
+    try hdr.appendSlice(alloc, "main.zig\x00\x00util.zig\x00\x01");
+
+    const prog = [_]u8{
+        0x00, 0x05, 0x02, 0x00, 0x20, 0x00, 0x00, // DW_LNE_set_address 0x2000
+        0x04, 0x00, // DW_LNS_set_file 0 ("main.zig")
+        0x03, 0x09, // DW_LNS_advance_line +9 -> line 10
+        0x01, // DW_LNS_copy
+        0x02, 0x10, // DW_LNS_advance_pc +0x10 -> 0x2010
+        0x04, 0x01, // DW_LNS_set_file 1 ("util.zig")
+        0x03, 0x0F, // DW_LNS_advance_line +15 -> line 25
+        0x01, // DW_LNS_copy
+        0x00, 0x01, 0x01, // DW_LNE_end_sequence
+    };
+
+    var sec: std.ArrayList(u8) = .empty;
+    defer sec.deinit(alloc);
+    var len_buf: [4]u8 = undefined;
+    std.mem.writeInt(u32, &len_buf, @intCast(8 + hdr.items.len + prog.len), .little);
+    try sec.appendSlice(alloc, &len_buf);
+    try sec.appendSlice(alloc, &[_]u8{ 0x05, 0x00, 0x04, 0x00 }); // version=5, addr_size=4, seg_sel_size=0
+    std.mem.writeInt(u32, &len_buf, @intCast(hdr.items.len), .little);
+    try sec.appendSlice(alloc, &len_buf);
+    try sec.appendSlice(alloc, hdr.items);
+    try sec.appendSlice(alloc, &prog);
+
+    var ctx = DwarfContext.init(alloc);
+    defer ctx.deinit();
+    ctx.debug_line = sec.items;
+    try ctx.decodeLineInfo();
+
+    try std.testing.expectEqual(@as(usize, 2), ctx.line_files.items.len);
+    const s0 = ctx.resolveSymbol(0x2000) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("main.zig", s0.file);
+    try std.testing.expectEqual(@as(u32, 10), s0.line);
+    const s1 = ctx.resolveSymbol(0x2010) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("util.zig", s1.file);
+    try std.testing.expectEqual(@as(u32, 25), s1.line);
+}
