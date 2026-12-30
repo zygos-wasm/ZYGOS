@@ -104,6 +104,7 @@ pub const EpochManager = struct {
     }
 
     pub fn start(self: *EpochManager) !void {
+        if (comptime builtin.single_threaded) return error.Unsupported;
         if (self.thread != null) return;
         if (comptime builtin.os.tag != .windows) {
             @import("traps.zig").initTraps();
@@ -113,10 +114,12 @@ pub const EpochManager = struct {
     }
 
     pub fn stop(self: *EpochManager) void {
-        if (self.thread) |t| {
-            @atomicStore(bool, &self.quit, true, .release);
-            t.join();
-            self.thread = null;
+        if (comptime !builtin.single_threaded) {
+            if (self.thread) |t| {
+                @atomicStore(bool, &self.quit, true, .release);
+                t.join();
+                self.thread = null;
+            }
         }
         @import("traps.zig").triggerHardwareSafepointPageFault(false);
     }

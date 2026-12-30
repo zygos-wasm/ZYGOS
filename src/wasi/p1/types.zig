@@ -393,7 +393,7 @@ pub const WasiHostBackend = struct {
             stack_iovs[i] = .{ .base = s.ptr, .len = s.len };
         }
         var read_n: usize = 0;
-        var ro_flags: std.os.wasi.roflags_t = .{};
+        var ro_flags: std.os.wasi.roflags_t = 0;
         const rc = std.os.wasi.sock_recv(fd, &stack_iovs, n, @bitCast(flags), &read_n, &ro_flags);
         nread.* = @intCast(@min(read_n, std.math.maxInt(u32)));
         return @backingInt(rc);

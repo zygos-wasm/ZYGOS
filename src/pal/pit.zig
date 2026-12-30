@@ -57,10 +57,25 @@ inline fn readTsc() u64 {
 
 pub var global_cpu_freq_hz: u64 = 2_000_000_000; // Default 2.0 GHz fallback
 
+inline fn loadFreqHz() u64 {
+    if (comptime builtin.single_threaded or @sizeOf(usize) < 8) {
+        return global_cpu_freq_hz;
+    }
+    return @atomicLoad(u64, &global_cpu_freq_hz, .acquire);
+}
+
+inline fn storeFreqHz(val: u64) void {
+    if (comptime builtin.single_threaded or @sizeOf(usize) < 8) {
+        global_cpu_freq_hz = val;
+        return;
+    }
+    @atomicStore(u64, &global_cpu_freq_hz, val, .release);
+}
+
 /// Calibrates TSC using Intel 8254 PIT Channel 2 over a 10ms window
 pub fn calibrateTsc() u64 {
-    if (!is_bare_metal) {
-        return @atomicLoad(u64, &global_cpu_freq_hz, .acquire);
+    if (comptime !is_bare_metal) {
+        return loadFreqHz();
     }
 
     // 1. Program PIT Channel 2: Mode 0 (interrupt on terminal count), binary, lobyte/hibyte
@@ -95,13 +110,13 @@ pub fn calibrateTsc() u64 {
         const elapsed_cycles = end_tsc - start_tsc;
         if (std.math.mul(u64, elapsed_cycles, 100)) |measured_freq| {
             if (measured_freq >= 100_000_000 and measured_freq <= 10_000_000_000) {
-                @atomicStore(u64, &global_cpu_freq_hz, measured_freq, .release);
+                storeFreqHz(measured_freq);
                 return measured_freq;
             }
         } else |_| {}
     }
 
-    return @atomicLoad(u64, &global_cpu_freq_hz, .acquire);
+    return loadFreqHz();
 }
 
 /// Converts raw TSC cycles to wall-clock nanoseconds using calibrated frequency
@@ -112,5 +127,5 @@ pub fn cyclesToNs(cycles: u64, freq_hz: u64) i128 {
 
 /// Returns calibrated uptime in nanoseconds in Ring 0 Long Mode
 pub fn getTimestampNs() i128 {
-    return cyclesToNs(readTsc(), @atomicLoad(u64, &global_cpu_freq_hz, .acquire));
+    return cyclesToNs(readTsc(), loadFreqHz());
 }

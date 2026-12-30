@@ -60,7 +60,7 @@ const WinKernel32 = if (builtin.os.tag == .windows) struct {
     extern "kernel32" fn WaitForSingleObject(hHandle: std.os.windows.HANDLE, dwMilliseconds: std.os.windows.DWORD) callconv(.winapi) std.os.windows.DWORD;
 } else struct {};
 
-const PosixPthread = if (builtin.os.tag != .windows and builtin.os.tag != .freestanding and builtin.link_libc) struct {
+const PosixPthread = if (builtin.os.tag != .windows and builtin.os.tag != .freestanding and builtin.os.tag != .wasi and builtin.link_libc) struct {
     extern "c" fn pthread_cancel(thread: std.Thread.Handle) c_int;
     extern "c" fn pthread_setcancelstate(state: c_int, oldstate: ?*c_int) c_int;
     extern "c" fn pthread_setcanceltype(cancel_type: c_int, oldtype: ?*c_int) c_int;
@@ -76,7 +76,7 @@ pub fn interruptPosixWorkerByUsr1(
     sandbox_armed: *const std.atomic.Value(bool),
     max_wait_ms: u64,
 ) bool {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .freestanding or !builtin.link_libc) {
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .freestanding or builtin.os.tag == .wasi or !builtin.link_libc) {
         return completed_futex.load(.acquire) != 0;
     }
     const start_ms = time_helpers.getMilliTimestamp();
@@ -101,191 +101,199 @@ pub fn runSandboxed(
     comptime func: anytype,
     args: anytype,
 ) !T {
-    const ArgsType = @TypeOf(args);
-    const Context = struct {
-        ref_count: std.atomic.Value(usize) = std.atomic.Value(usize).init(2),
-        backing_alloc: std.mem.Allocator,
-        quota_alloc: vm.QuotaAllocator,
-        a: ArgsType,
-        completed_futex: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
-        sandbox_armed: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-        cancelled_flag: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-        in_allocator: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-        result: ?T = null,
-        err: ?anyerror = null,
+    if (comptime builtin.single_threaded) {
+        var quota_alloc = vm.QuotaAllocator.init(allocator, memory_limit);
+        return @call(.auto, func, .{quota_alloc.allocator()} ++ args) catch |e| {
+            if (e == error.OutOfMemory) return error.SandboxMemoryExceeded;
+            return e;
+        };
+    } else {
+        const ArgsType = @TypeOf(args);
+        const Context = struct {
+            ref_count: std.atomic.Value(usize) = std.atomic.Value(usize).init(2),
+            backing_alloc: std.mem.Allocator,
+            quota_alloc: vm.QuotaAllocator,
+            a: ArgsType,
+            completed_futex: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+            sandbox_armed: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+            cancelled_flag: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+            in_allocator: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+            result: ?T = null,
+            err: ?anyerror = null,
 
-        fn release(self: *@This()) void {
-            if (self.ref_count.fetchSub(1, .acq_rel) == 1) {
-                self.backing_alloc.destroy(self);
-            }
-        }
-
-        fn allocFn(ptr: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
-            const self: *@This() = @ptrCast(@alignCast(ptr));
-            if (self.cancelled_flag.load(.acquire)) return null;
-            self.in_allocator.store(true, .release);
-            defer self.in_allocator.store(false, .release);
-            return self.quota_alloc.allocator().rawAlloc(len, alignment, ret_addr);
-        }
-
-        fn resizeFn(ptr: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
-            const self: *@This() = @ptrCast(@alignCast(ptr));
-            if (self.cancelled_flag.load(.acquire)) return false;
-            self.in_allocator.store(true, .release);
-            defer self.in_allocator.store(false, .release);
-            return self.quota_alloc.allocator().rawResize(memory, alignment, new_len, ret_addr);
-        }
-
-        fn remapFn(ptr: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
-            const self: *@This() = @ptrCast(@alignCast(ptr));
-            if (self.cancelled_flag.load(.acquire)) return null;
-            self.in_allocator.store(true, .release);
-            defer self.in_allocator.store(false, .release);
-            return self.quota_alloc.allocator().rawRemap(memory, alignment, new_len, ret_addr);
-        }
-
-        fn freeFn(ptr: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
-            const self: *@This() = @ptrCast(@alignCast(ptr));
-            self.in_allocator.store(true, .release);
-            defer self.in_allocator.store(false, .release);
-            self.quota_alloc.allocator().rawFree(memory, alignment, ret_addr);
-        }
-
-        fn cancellableAllocator(self: *@This()) std.mem.Allocator {
-            return .{
-                .ptr = self,
-                .vtable = &.{
-                    .alloc = allocFn,
-                    .resize = resizeFn,
-                    .remap = remapFn,
-                    .free = freeFn,
-                },
-            };
-        }
-
-        fn entry(ctx: *@This()) void {
-            if (comptime builtin.os.tag != .windows and builtin.os.tag != .freestanding and builtin.link_libc) {
-                // Darwin <pthread.h> defines PTHREAD_CANCEL_ENABLE=0x01 and PTHREAD_CANCEL_ASYNCHRONOUS=0x00
-                // (whereas Linux glibc/musl use 0 and 1; passing 0 on Darwin disables cancellation).
-                const cancel_enable: c_int = if (comptime builtin.os.tag == .macos) 0x01 else 0;
-                const cancel_async: c_int = if (comptime builtin.os.tag == .macos) 0x00 else 1;
-                _ = PosixPthread.pthread_setcancelstate(cancel_enable, null);
-                _ = PosixPthread.pthread_setcanceltype(cancel_async, null);
-            }
-            defer {
-                ctx.completed_futex.store(1, .release);
-                futex_helpers.wakeOne(&ctx.completed_futex);
-                ctx.release();
-            }
-
-            if (comptime vm.traps.has_native_jmp or vm.traps.has_posix_signals) {
-                if (comptime vm.traps.has_posix_signals) {
-                    vm.traps.initTraps();
-                    vm.traps.unblockSignals();
+            fn release(self: *@This()) void {
+                if (self.ref_count.fetchSub(1, .acq_rel) == 1) {
+                    self.backing_alloc.destroy(self);
                 }
-                @atomicStore(bool, &vm.traps.is_in_sandbox, true, .seq_cst);
-                vm.traps.sandbox_panic_msg = null;
-                const setjmp_res = vm.traps.zygosSetJmp(&vm.traps.active_jmp_buf);
-                if (setjmp_res == 2) {
-                    ctx.err = error.SandboxPanic;
-                    return;
-                } else if (setjmp_res == 7) {
-                    ctx.err = error.SandboxTimeout;
-                    return;
+            }
+
+            fn allocFn(ptr: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+                const self: *@This() = @ptrCast(@alignCast(ptr));
+                if (self.cancelled_flag.load(.acquire)) return null;
+                self.in_allocator.store(true, .release);
+                defer self.in_allocator.store(false, .release);
+                return self.quota_alloc.allocator().rawAlloc(len, alignment, ret_addr);
+            }
+
+            fn resizeFn(ptr: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+                const self: *@This() = @ptrCast(@alignCast(ptr));
+                if (self.cancelled_flag.load(.acquire)) return false;
+                self.in_allocator.store(true, .release);
+                defer self.in_allocator.store(false, .release);
+                return self.quota_alloc.allocator().rawResize(memory, alignment, new_len, ret_addr);
+            }
+
+            fn remapFn(ptr: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+                const self: *@This() = @ptrCast(@alignCast(ptr));
+                if (self.cancelled_flag.load(.acquire)) return null;
+                self.in_allocator.store(true, .release);
+                defer self.in_allocator.store(false, .release);
+                return self.quota_alloc.allocator().rawRemap(memory, alignment, new_len, ret_addr);
+            }
+
+            fn freeFn(ptr: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+                const self: *@This() = @ptrCast(@alignCast(ptr));
+                self.in_allocator.store(true, .release);
+                defer self.in_allocator.store(false, .release);
+                self.quota_alloc.allocator().rawFree(memory, alignment, ret_addr);
+            }
+
+            fn cancellableAllocator(self: *@This()) std.mem.Allocator {
+                return .{
+                    .ptr = self,
+                    .vtable = &.{
+                        .alloc = allocFn,
+                        .resize = resizeFn,
+                        .remap = remapFn,
+                        .free = freeFn,
+                    },
+                };
+            }
+
+            fn entry(ctx: *@This()) void {
+                if (comptime builtin.os.tag != .windows and builtin.os.tag != .freestanding and builtin.os.tag != .wasi and builtin.link_libc) {
+                    // Darwin <pthread.h> defines PTHREAD_CANCEL_ENABLE=0x01 and PTHREAD_CANCEL_ASYNCHRONOUS=0x00
+                    // (whereas Linux glibc/musl use 0 and 1; passing 0 on Darwin disables cancellation).
+                    const cancel_enable: c_int = if (comptime builtin.os.tag == .macos) 0x01 else 0;
+                    const cancel_async: c_int = if (comptime builtin.os.tag == .macos) 0x00 else 1;
+                    _ = PosixPthread.pthread_setcancelstate(cancel_enable, null);
+                    _ = PosixPthread.pthread_setcanceltype(cancel_async, null);
                 }
-                ctx.sandbox_armed.store(true, .release);
-            }
-            defer if (comptime vm.traps.has_native_jmp or vm.traps.has_posix_signals) {
-                @atomicStore(bool, &vm.traps.is_in_sandbox, false, .seq_cst);
-            };
-
-            const sandboxed_alloc = ctx.cancellableAllocator();
-            ctx.result = @call(.auto, func, .{sandboxed_alloc} ++ ctx.a) catch |e| {
-                ctx.err = e;
-                return;
-            };
-        }
-    };
-
-    const ctx = try allocator.create(Context);
-    ctx.* = .{
-        .backing_alloc = allocator,
-        .quota_alloc = vm.QuotaAllocator.init(allocator, memory_limit),
-        .a = args,
-    };
-    defer ctx.release();
-
-    const thread = try std.Thread.spawn(.{}, Context.entry, .{ctx});
-
-    const timeout_ms: u64 = 2000;
-    const start_time = time_helpers.getMilliTimestamp();
-    var timed_out = false;
-    while (ctx.completed_futex.load(.acquire) == 0) {
-        const elapsed_ms = time_helpers.getMilliTimestamp() -| start_time;
-        if (elapsed_ms >= timeout_ms) {
-            timed_out = true;
-            break;
-        }
-        const remaining_ms = timeout_ms - elapsed_ms;
-        futex_helpers.timedWait(&ctx.completed_futex, 0, remaining_ms);
-    }
-
-    if (timed_out) {
-        ctx.cancelled_flag.store(true, .release);
-        futex_helpers.timedWait(&ctx.completed_futex, 0, 50);
-        if (ctx.completed_futex.load(.acquire) != 0) {
-            thread.join();
-        } else {
-            var spins: usize = 0;
-            while (ctx.in_allocator.load(.acquire) and spins < 1000) : (spins += 1) {
-                std.atomic.spinLoopHint();
-            }
-            if (comptime builtin.os.tag == .windows) {
-                if (!ctx.in_allocator.load(.acquire) and ctx.completed_futex.load(.acquire) == 0) {
-                    const h = thread.getHandle();
-                    _ = WinKernel32.TerminateThread(h, 0);
-                    _ = WinKernel32.WaitForSingleObject(h, 500);
-                    thread.detach();
+                defer {
+                    ctx.completed_futex.store(1, .release);
+                    futex_helpers.wakeOne(&ctx.completed_futex);
                     ctx.release();
-                } else {
-                    thread.detach();
                 }
-            } else if (comptime builtin.os.tag != .freestanding and builtin.link_libc) {
-                if (!ctx.in_allocator.load(.acquire) and ctx.completed_futex.load(.acquire) == 0) {
-                    if (comptime builtin.os.tag == .macos) {
-                        // Darwin libsystem_pthread does not break a pure user-space spinloop
-                        // on pthread_cancel; deliver SIGUSR1 until the armed worker unwinds
-                        // via traps.sigusr1Handler -> zygosLongJmp(&active_jmp_buf, 7).
-                        if (interruptPosixWorkerByUsr1(thread.getHandle(), &ctx.completed_futex, &ctx.sandbox_armed, 3000)) {
-                            thread.join();
+
+                if (comptime vm.traps.has_native_jmp or vm.traps.has_posix_signals) {
+                    if (comptime vm.traps.has_posix_signals) {
+                        vm.traps.initTraps();
+                        vm.traps.unblockSignals();
+                    }
+                    @atomicStore(bool, &vm.traps.is_in_sandbox, true, .seq_cst);
+                    vm.traps.sandbox_panic_msg = null;
+                    const setjmp_res = vm.traps.zygosSetJmp(&vm.traps.active_jmp_buf);
+                    if (setjmp_res == 2) {
+                        ctx.err = error.SandboxPanic;
+                        return;
+                    } else if (setjmp_res == 7) {
+                        ctx.err = error.SandboxTimeout;
+                        return;
+                    }
+                    ctx.sandbox_armed.store(true, .release);
+                }
+                defer if (comptime vm.traps.has_native_jmp or vm.traps.has_posix_signals) {
+                    @atomicStore(bool, &vm.traps.is_in_sandbox, false, .seq_cst);
+                };
+
+                const sandboxed_alloc = ctx.cancellableAllocator();
+                ctx.result = @call(.auto, func, .{sandboxed_alloc} ++ ctx.a) catch |e| {
+                    ctx.err = e;
+                    return;
+                };
+            }
+        };
+
+        const ctx = try allocator.create(Context);
+        ctx.* = .{
+            .backing_alloc = allocator,
+            .quota_alloc = vm.QuotaAllocator.init(allocator, memory_limit),
+            .a = args,
+        };
+        defer ctx.release();
+
+        const thread = try std.Thread.spawn(.{}, Context.entry, .{ctx});
+
+        const timeout_ms: u64 = 2000;
+        const start_time = time_helpers.getMilliTimestamp();
+        var timed_out = false;
+        while (ctx.completed_futex.load(.acquire) == 0) {
+            const elapsed_ms = time_helpers.getMilliTimestamp() -| start_time;
+            if (elapsed_ms >= timeout_ms) {
+                timed_out = true;
+                break;
+            }
+            const remaining_ms = timeout_ms - elapsed_ms;
+            futex_helpers.timedWait(&ctx.completed_futex, 0, remaining_ms);
+        }
+
+        if (timed_out) {
+            ctx.cancelled_flag.store(true, .release);
+            futex_helpers.timedWait(&ctx.completed_futex, 0, 50);
+            if (ctx.completed_futex.load(.acquire) != 0) {
+                thread.join();
+            } else {
+                var spins: usize = 0;
+                while (ctx.in_allocator.load(.acquire) and spins < 1000) : (spins += 1) {
+                    std.atomic.spinLoopHint();
+                }
+                if (comptime builtin.os.tag == .windows) {
+                    if (!ctx.in_allocator.load(.acquire) and ctx.completed_futex.load(.acquire) == 0) {
+                        const h = thread.getHandle();
+                        _ = WinKernel32.TerminateThread(h, 0);
+                        _ = WinKernel32.WaitForSingleObject(h, 500);
+                        thread.detach();
+                        ctx.release();
+                    } else {
+                        thread.detach();
+                    }
+                } else if (comptime builtin.os.tag != .freestanding and builtin.os.tag != .wasi and builtin.link_libc) {
+                    if (!ctx.in_allocator.load(.acquire) and ctx.completed_futex.load(.acquire) == 0) {
+                        if (comptime builtin.os.tag == .macos) {
+                            // Darwin libsystem_pthread does not break a pure user-space spinloop
+                            // on pthread_cancel; deliver SIGUSR1 until the armed worker unwinds
+                            // via traps.sigusr1Handler -> zygosLongJmp(&active_jmp_buf, 7).
+                            if (interruptPosixWorkerByUsr1(thread.getHandle(), &ctx.completed_futex, &ctx.sandbox_armed, 3000)) {
+                                thread.join();
+                            } else {
+                                thread.detach();
+                            }
                         } else {
-                            thread.detach();
+                            _ = PosixPthread.pthread_cancel(thread.getHandle());
+                            thread.join();
+                            if (ctx.completed_futex.load(.acquire) == 0) {
+                                ctx.release();
+                            }
                         }
                     } else {
-                        _ = PosixPthread.pthread_cancel(thread.getHandle());
-                        thread.join();
-                        if (ctx.completed_futex.load(.acquire) == 0) {
-                            ctx.release();
-                        }
+                        thread.detach();
                     }
                 } else {
                     thread.detach();
                 }
-            } else {
-                thread.detach();
             }
+            return error.SandboxTimeout;
+        } else {
+            thread.join();
         }
-        return error.SandboxTimeout;
-    } else {
-        thread.join();
-    }
 
-    if (ctx.err) |e| {
-        if (e == error.OutOfMemory) return error.SandboxMemoryExceeded;
-        return e;
-    }
+        if (ctx.err) |e| {
+            if (e == error.OutOfMemory) return error.SandboxMemoryExceeded;
+            return e;
+        }
 
-    return ctx.result orelse error.SandboxFailed;
+        return ctx.result orelse error.SandboxFailed;
+    }
 }
 
 /// Out-of-Process (OOP) Sandbox Manager for Untrusted Bytecode Parsing & Decoding.

@@ -150,7 +150,7 @@ pub fn wasi_sock_send(
                 return;
             }
             bytes_sent = r;
-        } else {
+        } else if (comptime !builtin.cpu.arch.isWasm() and builtin.os.tag != .freestanding) {
             const msg_flags: c_uint = if (@hasDecl(std.posix.MSG, "NOSIGNAL")) @intCast(std.posix.MSG.NOSIGNAL) else 0;
             const r = std.c.send(@intCast(socket.os_handle), buf.ptr, buf.len, msg_flags);
             if (r < 0) {
@@ -158,6 +158,9 @@ pub fn wasi_sock_send(
                 return;
             }
             bytes_sent = @intCast(r);
+        } else {
+            results[0] = .{ .i32 = @intCast(@backingInt(WasiError.nosys)) };
+            return;
         }
         total_sent += @intCast(bytes_sent);
         if (bytes_sent < buf_len) break;
@@ -309,13 +312,16 @@ pub fn wasi_sock_recv(
                 return;
             }
             bytes_read = r;
-        } else {
+        } else if (comptime !builtin.cpu.arch.isWasm() and builtin.os.tag != .freestanding) {
             const r = std.c.recv(@intCast(socket.os_handle), buf.ptr, buf.len, 0);
             if (r < 0) {
                 results[0] = .{ .i32 = @intCast(@backingInt(WasiError.io)) };
                 return;
             }
             bytes_read = r;
+        } else {
+            results[0] = .{ .i32 = @intCast(@backingInt(WasiError.nosys)) };
+            return;
         }
         total_read += @intCast(bytes_read);
         if (bytes_read < buf_len) break;
