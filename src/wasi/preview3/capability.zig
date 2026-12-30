@@ -413,10 +413,22 @@ pub const LanguageBindingAdapter = struct {
     }
 
     pub fn generateFromInterface(target: LanguageTarget, iface: BindingInterface, allocator: std.mem.Allocator) ![]u8 {
+        return try generateFromInterfaceWithDiagnostic(target, iface, allocator, null);
+    }
+
+    pub fn generateFromInterfaceWithDiagnostic(
+        target: LanguageTarget,
+        iface: BindingInterface,
+        allocator: std.mem.Allocator,
+        diag_out: ?*?@import("../../cli_bindgen_collisions.zig").CollisionDiagnostic,
+    ) ![]u8 {
         const mod_ident = try sanitizeIdent(allocator, iface.module_name);
         defer allocator.free(mod_ident);
         const mod_upper = try allocUpperIdent(allocator, iface.module_name);
         defer allocator.free(mod_upper);
+
+        const collision_check = @import("../../cli_bindgen_collisions.zig");
+        try collision_check.validateInterface(allocator, target, mod_ident, mod_upper, iface, diag_out);
 
         var out: std.Io.Writer.Allocating = .init(allocator);
         errdefer out.deinit();
@@ -433,6 +445,15 @@ pub const LanguageBindingAdapter = struct {
     }
 
     pub fn generateFromWit(target: LanguageTarget, wit_iface: *const wit_parser.WitInterface, allocator: std.mem.Allocator) ![]u8 {
+        return try generateFromWitWithDiagnostic(target, wit_iface, allocator, null);
+    }
+
+    pub fn generateFromWitWithDiagnostic(
+        target: LanguageTarget,
+        wit_iface: *const wit_parser.WitInterface,
+        allocator: std.mem.Allocator,
+        diag_out: ?*?@import("../../cli_bindgen_collisions.zig").CollisionDiagnostic,
+    ) ![]u8 {
         var funcs = try allocator.alloc(BindingFunc, wit_iface.functions.items.len);
         var built: usize = 0;
         defer {
@@ -461,13 +482,22 @@ pub const LanguageBindingAdapter = struct {
             };
             built += 1;
         }
-        return try generateFromInterface(target, .{
+        return try generateFromInterfaceWithDiagnostic(target, .{
             .module_name = wit_iface.name,
             .exports = funcs,
-        }, allocator);
+        }, allocator, diag_out);
     }
 
     pub fn generateStubs(target: LanguageTarget, component_name: []const u8, allocator: std.mem.Allocator) ![]u8 {
+        return try generateStubsWithDiagnostic(target, component_name, allocator, null);
+    }
+
+    pub fn generateStubsWithDiagnostic(
+        target: LanguageTarget,
+        component_name: []const u8,
+        allocator: std.mem.Allocator,
+        diag_out: ?*?@import("../../cli_bindgen_collisions.zig").CollisionDiagnostic,
+    ) ![]u8 {
         const init_params = [_]BindingParam{.{ .name = "flags", .ty = .i32 }};
         const init_res = [_]BindingValType{.i32};
         const invoke_params = [_]BindingParam{
@@ -479,10 +509,10 @@ pub const LanguageBindingAdapter = struct {
             .{ .name = "init_component", .module_name = component_name, .params = &init_params, .results = &init_res },
             .{ .name = "invoke_op", .module_name = component_name, .params = &invoke_params, .results = &invoke_res },
         };
-        return try generateFromInterface(target, .{
+        return try generateFromInterfaceWithDiagnostic(target, .{
             .module_name = component_name,
             .exports = &default_exports,
-        }, allocator);
+        }, allocator, diag_out);
     }
 };
 
