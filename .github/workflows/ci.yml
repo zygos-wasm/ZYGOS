@@ -117,16 +117,11 @@ jobs:
         run: zig build -Dtarget=wasm32-wasi -Dwasm-freestanding-minimal=true -Doptimize=ReleaseSmall --summary all
 
   test-matrix:
-    name: Test Suite (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: Test Suite (ubuntu-24.04)
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
-
     steps:
       - name: Checkout Source Code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -137,11 +132,47 @@ jobs:
           version: 0.17.1
 
       - name: Install Z3 SMT Solver (Ubuntu)
-        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y z3 libz3-dev
 
+      - name: Setup Lean 4 Prover (Ubuntu)
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain leanprover/lean4:v4.33.1
+          rm -f elan-init.sh
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+
+      - name: Run Full ZYGOS Test Suite
+        run: zig build test --test-timeout 600s --summary all
+
+      # Keep in sync with "Run Full ZYGOS Test Suite" above; update both steps together.
+      - name: Build Production Release Binaries
+        run: zig build -Doptimize=ReleaseFast --summary all --verbose
+
+  # The macOS suite runs as its own job instead of a test-matrix leg
+  # so that it can sit out merge-group runs: a job-level condition
+  # cannot reference the matrix context, and the merge queue waits
+  # for every check in the group run to report before it merges, so
+  # a macOS runner shortage would hold the group open until the
+  # queue timeout even though this check is not required. The job
+  # still runs on pushes, pull requests, and manual dispatches.
+  test-macos:
+    name: Test Suite (macos-15)
+    if: github.event_name != 'merge_group'
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Zig Compiler
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.17.1
+
       - name: Install Z3 SMT Solver (macOS)
-        if: runner.os == 'macOS'
         shell: bash
         run: |
           brew install z3
@@ -151,17 +182,7 @@ jobs:
           "$Z3_PREFIX/bin/z3" --version
           ls -la "$Z3_PREFIX/lib"/libz3*.dylib /opt/homebrew/lib/libz3*.dylib 2>/dev/null || true
 
-      - name: Setup Lean 4 Prover (Ubuntu)
-        if: runner.os == 'Linux'
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
-          sh elan-init.sh -y --default-toolchain leanprover/lean4:v4.33.1
-          rm -f elan-init.sh
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          "$HOME/.elan/bin/lean" --version
-
       - name: Setup Lean 4 Prover (macOS)
-        if: runner.os == 'macOS'
         shell: bash
         run: |
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
@@ -174,13 +195,7 @@ jobs:
       # Keep in sync with "Run Full ZYGOS Test Suite (macOS instrumented)" below; update both steps together.
       # --test-timeout: a stuck test fails by name in minutes instead of
       # hanging the job in silence until its ceiling (cycle 102).
-      - name: Run Full ZYGOS Test Suite
-        if: runner.os != 'macOS'
-        run: zig build test --test-timeout 600s --summary all
-
-      # Keep in sync with "Run Full ZYGOS Test Suite" above; update both steps together.
       - name: Run Full ZYGOS Test Suite (macOS instrumented)
-        if: runner.os == 'macOS'
         shell: bash
         run: |
           LOG="$(mktemp /tmp/zygos-macos-suite.XXXXXX)"
@@ -249,10 +264,6 @@ jobs:
           zig build test --test-timeout 600s --summary all --verbose 2>&1 | tee "$LOG"
           BUILD_RC=${PIPESTATUS[0]}
           exit "$BUILD_RC"
-
-      - name: Build Production Release Binaries
-        if: runner.os != 'macOS'
-        run: zig build -Doptimize=ReleaseFast --summary all --verbose
 
   # The Windows suite and the Windows ReleaseFast build run as dedicated
   # jobs instead of test-matrix legs: the suite alone outgrew the shared
@@ -325,6 +336,12 @@ jobs:
   # the job setup with room to spare while keeping the verdicts apart.
   releasefast-macos:
     name: ReleaseFast Build & Validation (macos-15)
+    # Sits out merge-group runs for the same reason as the macOS
+    # suite job above: this check is not required, and a macOS
+    # runner shortage must not hold a merge group open until the
+    # queue timeout. It still runs on pushes, pull requests, and
+    # manual dispatches.
+    if: github.event_name != 'merge_group'
     runs-on: macos-15
     timeout-minutes: 30
     permissions:
