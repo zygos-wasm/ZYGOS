@@ -82,7 +82,7 @@ jobs:
       - name: Build Cross-Target Artifact
         run: zig build ${{ matrix.flags }} --summary all
 
-      - name: Assert Freestanding Minimal Size (< 90KB)
+      - name: Assert Freestanding WASM Module Size (< 90 KiB)
         if: matrix.check_size
         run: |
           zig build freestanding-wasm --summary all
