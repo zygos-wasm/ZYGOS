@@ -15,7 +15,15 @@ const ModuleConfig = struct {
     link_llvm: bool,
     link_libc: ?bool = null,
     public_name: ?[]const u8 = null,
+    strip: ?bool = null,
 };
+
+fn isHostReleaseTarget(target: std.Build.ResolvedTarget) bool {
+    return switch (target.result.os.tag) {
+        .linux, .macos, .windows => true,
+        else => false,
+    };
+}
 
 fn createZygosModule(b: *std.Build, cfg: ModuleConfig) *std.Build.Module {
     // The public module carries its libc requirement itself: the engine
@@ -65,7 +73,9 @@ fn createZygosModule(b: *std.Build, cfg: ModuleConfig) *std.Build.Module {
     if (cfg.use_fuzz) {
         mod.fuzz = true;
     }
-    if (cfg.optimize == .small or (cfg.wasm_freestanding_minimal and cfg.optimize != .debug)) {
+    if (cfg.strip) |strip| {
+        mod.strip = strip;
+    } else if (cfg.optimize == .small or (cfg.wasm_freestanding_minimal and cfg.optimize != .debug)) {
         mod.strip = true;
     }
     if (cfg.link_llvm) {
@@ -156,6 +166,9 @@ pub fn build(b: *std.Build) void {
     const is_baremetal_mcu = (target.result.os.tag == .freestanding and
         (target.result.cpu.arch == .thumb or target.result.cpu.arch == .arm or target.result.cpu.arch == .riscv32));
     const is_wasm_freestanding_minimal = (target.result.os.tag == .freestanding and target.result.cpu.arch.isWasm() and wasm_freestanding_minimal);
+    const host_release_strip = isHostReleaseTarget(target) and
+        optimize != .debug and
+        !use_tsan and !use_asan and !use_ubsan and !use_fuzz;
     const c_zygos_module = if (is_wasm_freestanding_minimal or is_baremetal_mcu) b.createModule(.{
         .root_source_file = b.path("src/pal/freestanding_entry.zig"),
         .target = target,
@@ -172,6 +185,7 @@ pub fn build(b: *std.Build) void {
         .wasm_freestanding_minimal = wasm_freestanding_minimal,
         .link_llvm = link_llvm,
         .link_libc = true,
+        .strip = if (host_release_strip) true else null,
     }) else zygos_module;
 
     // Static library (named zygos_static on Windows to avoid colliding with shared zygos.dll import lib)
@@ -212,8 +226,8 @@ pub fn build(b: *std.Build) void {
             b,
             target,
             optimize,
-            zygos_module,
             c_zygos_module,
+            host_release_strip,
             build_options,
             test_step,
             run_abi_checker,
@@ -404,11 +418,11 @@ pub fn build(b: *std.Build) void {
             cli_exe.link_data_sections = true;
             cli_exe.link_gc_sections = true;
         }
-        if (optimize == .small or (wasm_freestanding_minimal and optimize != .debug)) {
+        if (host_release_strip or optimize == .small or (wasm_freestanding_minimal and optimize != .debug)) {
             cli_exe.root_module.strip = true;
         }
         cli_exe.root_module.addOptions("build_options", build_options);
-        cli_exe.root_module.addImport("zygos", zygos_module);
+        cli_exe.root_module.addImport("zygos", c_zygos_module);
         cli_exe.root_module.link_libc = true;
         b.installArtifact(cli_exe);
 
