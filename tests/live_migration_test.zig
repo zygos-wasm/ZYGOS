@@ -232,6 +232,7 @@ test "Local Hot-Path Migration With Reusable Buffers (< 30us)" {
 
 test "Concurrent Multi-Threaded Live Migration Handoff" {
     const allocator = std.testing.allocator;
+    const io = std.testing.io;
 
     var serializer = migration.IncrementalStateSerializer.init(allocator);
 
@@ -245,57 +246,105 @@ test "Concurrent Multi-Threaded Live Migration Handoff" {
 
     const key_pair = migration.Ed25519MigrationSigner.generateKeyPair();
 
-    const payload = try serializer.serializeIncremental(
-        &base_mem,
-        &curr_mem,
-        dirty_map,
-        &[_]u8{},
-        &[_]u8{},
-        .{},
-        &[_]migration.SocketStateDescriptor{},
-        &[_]migration.WasiFileDescriptorSnapshot{},
-        key_pair,
-    );
-    defer allocator.free(payload);
+    var trust_store = migration.NodeTrustStore.init(allocator);
+    defer trust_store.deinit();
+    try trust_store.addTrustedNode(key_pair.public_key.toBytes());
 
-    // Spawn concurrent handoff receiver thread
+    // Spawn concurrent handoff receiver thread and synchronize readiness
+    // before stamping the payload so thread startup latency stays outside
+    // the 5s anti-replay TTL (MigrationConfig.max_ttl_ns).
     const ThreadContext = struct {
         allocator: std.mem.Allocator,
-        payload: []const u8,
+        io: std.Io,
+        payload: []const u8 = &.{},
         trust_store: *const migration.NodeTrustStore,
         restored_mem: []u8,
         restored_regs: migration.CpuRegisterState = .{},
+        worker_ready: std.Io.Event = .unset,
+        payload_ready: std.Io.Event = .unset,
+        handoff_done: std.Io.Event = .unset,
         success: bool = false,
+        err: ?anyerror = null,
 
         pub fn run(ctx: *@This()) void {
+            ctx.worker_ready.set(ctx.io);
+            ctx.payload_ready.waitUncancelable(ctx.io);
             const res = migration.MigrationHandoffProtocol.transferHandoffWithTrustStore(
                 ctx.allocator,
                 ctx.payload,
                 ctx.trust_store,
                 ctx.restored_mem,
                 &ctx.restored_regs,
-            ) catch return;
+            ) catch |e| {
+                ctx.err = e;
+                ctx.handoff_done.set(ctx.io);
+                return;
+            };
             ctx.success = res.success;
+            ctx.handoff_done.set(ctx.io);
         }
     };
 
-    var trust_store = migration.NodeTrustStore.init(allocator);
-    defer trust_store.deinit();
-    try trust_store.addTrustedNode(key_pair.public_key.toBytes());
-
-    var restored_mem: [(4096 * 4)]u8 = @splat(0);
-    var ctx = ThreadContext{
-        .allocator = allocator,
-        .payload = payload,
-        .trust_store = &trust_store,
-        .restored_mem = &restored_mem,
+    // Wait ceiling is 2x the 5s anti-replay TTL (10s); retry only when
+    // host scheduling delays a fresh payload past the 5s replay window.
+    const wait_timeout: std.Io.Timeout = .{
+        .duration = .{ .clock = .awake, .raw = .fromMilliseconds(10_000) },
     };
+    const max_attempts: usize = 5;
+    var restored_mem: [(4096 * 4)]u8 = @splat(0);
+    var completed_attempt = false;
 
-    const thread = try std.Thread.spawn(.{}, ThreadContext.run, .{&ctx});
-    thread.join();
+    for (0..max_attempts) |attempt| {
+        @memset(&restored_mem, 0);
+        var payload: ?[]u8 = null;
+        defer if (payload) |p| allocator.free(p);
 
-    try std.testing.expect(ctx.success);
-    try std.testing.expectEqualSlices(u8, &curr_mem, &restored_mem);
+        var ctx = ThreadContext{
+            .allocator = allocator,
+            .io = io,
+            .trust_store = &trust_store,
+            .restored_mem = &restored_mem,
+        };
+
+        const thread = try std.Thread.spawn(.{}, ThreadContext.run, .{&ctx});
+        var joined = false;
+        defer if (!joined) {
+            ctx.payload_ready.set(io);
+            thread.join();
+        };
+
+        try ctx.worker_ready.waitTimeout(io, wait_timeout);
+        const fresh_payload = try serializer.serializeIncremental(
+            &base_mem,
+            &curr_mem,
+            dirty_map,
+            &[_]u8{},
+            &[_]u8{},
+            .{},
+            &[_]migration.SocketStateDescriptor{},
+            &[_]migration.WasiFileDescriptorSnapshot{},
+            key_pair,
+        );
+        payload = fresh_payload;
+        ctx.payload = fresh_payload;
+        ctx.payload_ready.set(io);
+
+        try ctx.handoff_done.waitTimeout(io, wait_timeout);
+        thread.join();
+        joined = true;
+
+        try std.testing.expect(ctx.handoff_done.isSet());
+        if (ctx.err) |e| {
+            if (e == error.MigrationPayloadExpired and attempt + 1 < max_attempts) continue;
+            return e;
+        }
+        try std.testing.expect(ctx.success);
+        try std.testing.expectEqualSlices(u8, &curr_mem, &restored_mem);
+        completed_attempt = true;
+        break;
+    }
+
+    try std.testing.expect(completed_attempt);
 }
 
 test "Replay Attack Expired Snapshot Rejection" {
