@@ -182,6 +182,8 @@ pub const VirtualMemory = struct {
         if (self.sandbox) |*sb| {
             sb.freeKey();
         }
+        self.hugepage_state.hugetlb_1gb_blocks = 0;
+        self.hugepage_state.hugetlb_2mb_blocks = 0;
         if (builtin.os.tag == .windows) {
             if (self.win_has_mapped_view) {
                 _ = UnmapViewOfFile(@as(*anyopaque, @ptrCast(self.base_ptr)));
@@ -213,6 +215,7 @@ pub const VirtualMemory = struct {
 
         const old_committed_size = self.committed_size;
         const aligned_size = std.mem.alignForward(usize, new_size, PAGE_SIZE);
+        var promoted_mask: u8 = 0;
 
         if (builtin.os.tag == .windows) {
             // Commit requested physical memory with READWRITE permission
@@ -224,17 +227,17 @@ pub const VirtualMemory = struct {
             );
             if (res == null) return error.OutOfMemory;
         } else {
-            const aligned_ptr = @as([*]align(std.heap.page_size_min) u8, @alignCast(self.base_ptr));
-            var used_pkey = false;
             if (comptime builtin.os.tag == .linux) {
-                if (self.sandbox) |sb| if (sb.pkey >= 0) {
-                    const sys_id: std.os.linux.SYS = @fromBackingInt(@intCast(@import("hardware_sandbox.zig").sys_pkey_mprotect));
-                    const rc = std.os.linux.syscall4(sys_id, @intFromPtr(self.base_ptr), aligned_size, 0x3, @bitCast(@as(isize, sb.pkey)));
-                    if (std.os.linux.errno(rc) != .SUCCESS) return error.OutOfMemory;
-                    used_pkey = true;
-                };
+                if (self.hugepage_state.prefer_1gb_hugetlb and self.hugepage_state.base_alignment >= hugepages.PAGE_SIZE_1GB) {
+                    const promo = try hugepages.promote1GbBlocks(&self.hugepage_state, self.base_ptr, old_committed_size, aligned_size);
+                    promoted_mask = promo.promoted_1gb_mask | promo.promoted_2mb_mask;
+                }
             }
-            if (!used_pkey) try std.process.protectMemory(aligned_ptr[0..aligned_size], .{ .read = true, .write = true });
+            const pkey: i32 = if (self.sandbox) |sb| sb.pkey else -1;
+            hugepages.protectRegionPosix(self.hugepage_state, self.base_ptr, aligned_size, pkey, promoted_mask) catch |err| {
+                hugepages.demoteBlocksToProtNone(&self.hugepage_state, self.base_ptr, promoted_mask);
+                return err;
+            };
         }
 
         if (self.sandbox) |sb| {
@@ -254,10 +257,7 @@ pub const VirtualMemory = struct {
             }
         }
 
-        if (comptime builtin.os.tag == .linux) {
-            const aligned_ptr = @as([*]align(std.heap.page_size_min) u8, @alignCast(self.base_ptr));
-            std.posix.madvise(aligned_ptr, aligned_size, std.posix.MADV.HUGEPAGE) catch {};
-        }
+        hugepages.adviseHugepageNonHugetlb(self.hugepage_state, self.base_ptr, aligned_size);
 
         self.committed_size = aligned_size;
 
@@ -276,9 +276,7 @@ pub const VirtualMemory = struct {
                         0x4000, // MEM_DECOMMIT
                     );
                 } else {
-                    const aligned_ptr = @as([*]align(std.heap.page_size_min) u8, @alignCast(self.base_ptr));
-                    const chunk = @as([]align(std.heap.page_size_min) u8, @alignCast(aligned_ptr[old_committed_size..aligned_size]));
-                    std.process.protectMemory(chunk, .{ .read = false, .write = false }) catch {};
+                    hugepages.rollbackGrowPosix(&self.hugepage_state, self.base_ptr, old_committed_size, aligned_size, promoted_mask);
                 }
 
                 self.committed_size = old_committed_size;
@@ -337,8 +335,7 @@ pub const VirtualMemory = struct {
                 }
             }
         } else {
-            const aligned_ptr = @as([*]align(std.heap.page_size_min) u8, @alignCast(self.base_ptr));
-            std.posix.madvise(aligned_ptr, self.committed_size, std.posix.MADV.DONTNEED) catch {};
+            hugepages.resetPagesPosix(self.hugepage_state, self.base_ptr, self.committed_size);
         }
     }
 
@@ -379,7 +376,7 @@ pub const VirtualMemory = struct {
         } else if (builtin.os.tag == .linux or builtin.os.tag == .macos) {
             const aligned_ptr = @as([*]align(std.heap.page_size_min) u8, @alignCast(self.base_ptr));
             if (comptime builtin.os.tag == .linux) {
-                std.posix.madvise(aligned_ptr, self.committed_size, std.posix.MADV.DONTNEED) catch {};
+                hugepages.discardPagesLinux(self.hugepage_state, self.base_ptr, self.committed_size);
             } else if (comptime @hasDecl(std.posix.MADV, "FREE")) {
                 std.posix.madvise(aligned_ptr, self.committed_size, std.posix.MADV.FREE) catch {
                     std.posix.madvise(aligned_ptr, self.committed_size, std.posix.MADV.DONTNEED) catch {};
@@ -537,6 +534,9 @@ pub const VirtualMemory = struct {
             }
         } else {
             if (self.committed_size == 0) return;
+            if (self.hugepage_state.anyHugetlbBlocks() != 0) {
+                hugepages.demoteAllHugetlbToProtNone(&self.hugepage_state, self.base_ptr);
+            }
             const fd: std.posix.fd_t = @intCast(@intFromPtr(handle));
             const res = try std.posix.mmap(
                 @as([*]align(std.heap.page_size_min) u8, @alignCast(self.base_ptr)),
