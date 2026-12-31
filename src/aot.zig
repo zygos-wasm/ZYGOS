@@ -270,6 +270,7 @@ pub const AotInstance = @import("aot/instance.zig").AotInstance;
 pub const compiler = @import("aot/compiler.zig");
 pub const AotCompiler = compiler.AotCompiler;
 pub const ensureSingleMemory = compiler.AotCompiler.ensureSingleMemory;
+pub const emit_arm64 = @import("aot/emit_arm64.zig");
 
 pub fn compileModule(allocator: std.mem.Allocator, mod: *const module.Module) !AotInstance {
     var val = validator.Validator.init(allocator, mod);

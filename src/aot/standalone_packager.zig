@@ -16,11 +16,20 @@ pub const TargetFormat = enum {
             },
         };
     }
+
+    pub fn arch(self: TargetFormat) std.Target.Cpu.Arch {
+        return switch (self) {
+            .pe32_plus_x86_64, .elf64_x86_64 => .x86_64,
+            .elf64_aarch64 => .aarch64,
+        };
+    }
 };
 
 pub const PackageError = error{
     EmptyMachineCode,
     InvalidFunctionIndex,
+    NoEntryFunction,
+    TargetArchitectureMismatch,
     ImportsNotSupportedInStandalone,
     CodeTooLarge,
     RelocationOverflow,
@@ -315,6 +324,23 @@ pub fn packageExecutable(
     };
 }
 
+/// Packages compiled machine code whose architecture is `code_arch` into a
+/// standalone executable, refusing any mismatch with `target.arch()`.
+pub fn packageCompiledCode(
+    allocator: std.mem.Allocator,
+    machine_code: []const u8,
+    function_offsets: []const usize,
+    imported_funcs: usize,
+    code_arch: std.Target.Cpu.Arch,
+    func_idx: u32,
+    target: TargetFormat,
+) ![]u8 {
+    if (code_arch != target.arch()) return error.TargetArchitectureMismatch;
+    if (imported_funcs != 0) return error.ImportsNotSupportedInStandalone;
+    if (func_idx >= function_offsets.len) return error.InvalidFunctionIndex;
+    return packageExecutable(allocator, machine_code, function_offsets[func_idx], target);
+}
+
 /// Packages a compiled `AotInstance` function `() -> i32` into a standalone OS executable.
 pub fn packageAotInstance(
     allocator: std.mem.Allocator,
@@ -322,10 +348,8 @@ pub fn packageAotInstance(
     func_idx: u32,
     target: TargetFormat,
 ) ![]u8 {
-    if (inst.imported_funcs != 0) return error.ImportsNotSupportedInStandalone;
-    if (func_idx >= inst.function_offsets.len) return error.InvalidFunctionIndex;
     const code_slice = inst.memory.ptr[0..inst.memory.len];
-    return packageExecutable(allocator, code_slice, inst.function_offsets[func_idx], target);
+    return packageCompiledCode(allocator, code_slice, inst.function_offsets, inst.imported_funcs, builtin.cpu.arch, func_idx, target);
 }
 
 /// Writes an emitted standalone executable to `out_path` and marks it executable on POSIX.

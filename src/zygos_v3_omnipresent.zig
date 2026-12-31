@@ -82,7 +82,17 @@ pub const StandaloneAotCompiler = struct {
         defer aot_inst.deinit();
 
         const target = zygos.aot.standalone_packager.TargetFormat.hostDefault();
-        return writePackagedBinary(allocator, &module, &aot_inst, out_binary_name, null, target);
+        return writePackagedCode(
+            allocator,
+            &module,
+            aot_inst.memory.ptr[0..aot_inst.memory.len],
+            aot_inst.function_offsets,
+            aot_inst.imported_funcs,
+            builtin.cpu.arch,
+            out_binary_name,
+            null,
+            target,
+        );
     }
 
     pub fn packageWasmExecutable(
@@ -101,16 +111,47 @@ pub const StandaloneAotCompiler = struct {
         var val = zygos.validator.Validator.init(allocator, &module);
         try val.validate();
 
+        if (target.arch() == .aarch64) {
+            var compiled = try zygos.aot.emit_arm64.compileModuleCode(allocator, &module);
+            defer compiled.deinit(allocator);
+            return writePackagedCode(
+                allocator,
+                &module,
+                compiled.code,
+                compiled.function_offsets,
+                compiled.imported_funcs,
+                .aarch64,
+                out_binary_name,
+                entry_export,
+                target,
+            );
+        }
+
+        if (target.arch() != builtin.cpu.arch) return error.TargetArchitectureMismatch;
+
         var aot_inst = try zygos.aot.compileModuleUnchecked(allocator, &module);
         defer aot_inst.deinit();
 
-        return writePackagedBinary(allocator, &module, &aot_inst, out_binary_name, entry_export, target);
+        return writePackagedCode(
+            allocator,
+            &module,
+            aot_inst.memory.ptr[0..aot_inst.memory.len],
+            aot_inst.function_offsets,
+            aot_inst.imported_funcs,
+            builtin.cpu.arch,
+            out_binary_name,
+            entry_export,
+            target,
+        );
     }
 
-    fn writePackagedBinary(
+    fn writePackagedCode(
         allocator: std.mem.Allocator,
         mod: *const zygos.Module,
-        aot_inst: *const zygos.aot.AotInstance,
+        code_slice: []const u8,
+        function_offsets: []const usize,
+        imported_funcs: usize,
+        code_arch: std.Target.Cpu.Arch,
         out_binary_name: []const u8,
         entry_export: ?[]const u8,
         target: zygos.aot.standalone_packager.TargetFormat,
@@ -118,25 +159,33 @@ pub const StandaloneAotCompiler = struct {
         const entry_idx = resolveStandaloneFuncIdx(mod, entry_export);
         const want_raw = std.mem.endsWith(u8, out_binary_name, ".bin") or std.mem.endsWith(u8, out_binary_name, ".raw");
 
-        if (!want_raw and entry_idx != null and aot_inst.imported_funcs == 0 and aot_inst.memory.len > 0) {
-            if (zygos.aot.standalone_packager.packageAotInstance(allocator, aot_inst, entry_idx.?, target)) |exe_bytes| {
-                defer allocator.free(exe_bytes);
-                if (comptime builtin.os.tag != .freestanding and !builtin.cpu.arch.isWasm()) {
-                    try zygos.aot.standalone_packager.writeExecutableToFile(exe_bytes, out_binary_name);
-                }
-                return exe_bytes.len;
-            } else |_| {}
+        if (want_raw) {
+            if (code_arch != target.arch()) return error.TargetArchitectureMismatch;
+            if (comptime builtin.os.tag != .freestanding and !builtin.cpu.arch.isWasm()) {
+                var file = try std.Io.Dir.cwd().createFile(std.Options.debug_io, out_binary_name, .{ .read = true });
+                defer file.close(std.Options.debug_io);
+                try file.writeStreamingAll(std.Options.debug_io, code_slice);
+                const stat = try file.stat(std.Options.debug_io);
+                return @intCast(stat.size);
+            }
+            return code_slice.len;
         }
 
+        const idx = entry_idx orelse return error.NoEntryFunction;
+        const exe_bytes = try zygos.aot.standalone_packager.packageCompiledCode(
+            allocator,
+            code_slice,
+            function_offsets,
+            imported_funcs,
+            code_arch,
+            idx,
+            target,
+        );
+        defer allocator.free(exe_bytes);
         if (comptime builtin.os.tag != .freestanding and !builtin.cpu.arch.isWasm()) {
-            var file = try std.Io.Dir.cwd().createFile(std.Options.debug_io, out_binary_name, .{ .read = true });
-            defer file.close(std.Options.debug_io);
-            const code_slice = aot_inst.memory.ptr[0..aot_inst.memory.len];
-            try file.writeStreamingAll(std.Options.debug_io, code_slice);
-            const stat = try file.stat(std.Options.debug_io);
-            return @intCast(stat.size);
+            try zygos.aot.standalone_packager.writeExecutableToFile(exe_bytes, out_binary_name);
         }
-        return aot_inst.memory.len;
+        return exe_bytes.len;
     }
 
     fn resolveStandaloneFuncIdx(mod: *const zygos.Module, preferred_export: ?[]const u8) ?u32 {
