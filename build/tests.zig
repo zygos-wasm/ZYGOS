@@ -208,6 +208,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/host_ceiling_test.zig", .step_name = "host-ceiling-test", .step_desc = "Run host memory ceiling tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/oom_fuzz.zig", .step_name = "oom-fuzz-test", .step_desc = "Run OOM allocation failure fuzz tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/parse_thread_stack_test.zig", .step_name = "parse-thread-stack-test", .step_desc = "Run parallel decode stack cap tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/x86_atomic_fence_codegen_test.zig", .step_name = "x86-atomic-fence-codegen-test", .step_desc = "Run x86_64 atomic.fence MFENCE codegen byte tests", .install_bin = false, .in_test_step = true },
 };
 
 pub fn registerTests(
