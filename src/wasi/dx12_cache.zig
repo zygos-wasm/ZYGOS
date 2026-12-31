@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const ast = @import("webgpu/ast.zig");
 const dx12 = @import("dx12_compute.zig");
+pub const sync_identity = @import("dx12_sync_identity.zig");
 const BlockingMutex = @import("../module.zig").BlockingMutex;
 
 const ComObj = dx12.ComObj;
@@ -12,7 +13,6 @@ const kernel32 = if (builtin.os.tag == .windows) struct {
     pub extern "kernel32" fn FreeLibrary(hLibModule: *anyopaque) callconv(.winapi) i32;
     pub extern "kernel32" fn GetProcAddress(hModule: *anyopaque, lpProcName: [*:0]const u8) callconv(.winapi) ?*const anyopaque;
     pub extern "kernel32" fn CreateEventA(lpEventAttributes: ?*anyopaque, bManualReset: i32, bInitialState: i32, lpName: ?[*:0]const u8) callconv(.winapi) ?*anyopaque;
-    pub extern "kernel32" fn WaitForSingleObject(hHandle: *anyopaque, dwMilliseconds: u32) callconv(.winapi) u32;
     pub extern "kernel32" fn CloseHandle(hObject: *anyopaque) callconv(.winapi) i32;
 } else struct {};
 
@@ -39,6 +39,7 @@ pub const PersistentDx12Runner = struct {
     cl: *ComObj,
     fence: *ComObj,
     fence_event: *anyopaque,
+    device_info: dx12.DeviceInfo,
     next_fence_val: u64 = 1,
     mutex: BlockingMutex = .{},
     pipelines: std.AutoHashMapUnmanaged(u64, CachedDx12Pipeline) = .empty,
@@ -52,14 +53,21 @@ pub const PersistentDx12Runner = struct {
         errdefer _ = kernel32.FreeLibrary(h_d3d12);
         const h_d3dc = kernel32.LoadLibraryA("d3dcompiler_47.dll") orelse return error.Dx12Unavailable;
         errdefer _ = kernel32.FreeLibrary(h_d3dc);
+        const h_dxgi = kernel32.LoadLibraryA("dxgi.dll");
+        defer if (h_dxgi) |h| {
+            _ = kernel32.FreeLibrary(h);
+        };
 
         const D3D12CreateDeviceFn = *const fn (?*anyopaque, u32, *const GUID, *?*ComObj) callconv(.winapi) i32;
         const create_dev: D3D12CreateDeviceFn = @ptrCast(@alignCast(kernel32.GetProcAddress(h_d3d12, "D3D12CreateDevice") orelse return error.Dx12Unavailable));
         const ser_rs: D3D12SerializeRootSignatureFn = @ptrCast(@alignCast(kernel32.GetProcAddress(h_d3d12, "D3D12SerializeRootSignature") orelse return error.Dx12Unavailable));
         const d3d_compile: D3DCompileFn = @ptrCast(@alignCast(kernel32.GetProcAddress(h_d3dc, "D3DCompile") orelse return error.Dx12Unavailable));
 
+        const selected = sync_identity.selectDxgiAdapter(h_dxgi);
+        defer dx12.comRelease(selected.adapter);
+
         var dev_opt: ?*ComObj = null;
-        if (create_dev(null, 0xb000, &dx12.IID_ID3D12Device, &dev_opt) < 0 or dev_opt == null) {
+        if (create_dev(selected.adapter, 0xb000, &dx12.IID_ID3D12Device, &dev_opt) < 0 or dev_opt == null) {
             return error.Dx12Unavailable;
         }
         const dev = dev_opt.?;
@@ -114,6 +122,7 @@ pub const PersistentDx12Runner = struct {
             .cl = cl,
             .fence = fence,
             .fence_event = fence_event,
+            .device_info = selected.info,
         };
     }
 
@@ -344,12 +353,7 @@ pub const PersistentDx12Runner = struct {
         @as(ExecListsFn, @ptrCast(@alignCast(self.queue.vtbl[10])))(self.queue, 1, &lists);
         if (@as(SignalFn, @ptrCast(@alignCast(self.queue.vtbl[14])))(self.queue, self.fence, target_val) < 0) return error.Dx12DispatchFailed;
 
-        const GetCompValFn = *const fn (*ComObj) callconv(.winapi) u64;
-        const SetEventFn = *const fn (*ComObj, u64, *anyopaque) callconv(.winapi) i32;
-        if (@as(GetCompValFn, @ptrCast(@alignCast(self.fence.vtbl[8])))(self.fence) < target_val) {
-            if (@as(SetEventFn, @ptrCast(@alignCast(self.fence.vtbl[9])))(self.fence, target_val, self.fence_event) < 0) return error.Dx12DispatchFailed;
-            _ = kernel32.WaitForSingleObject(self.fence_event, 5000);
-        }
+        try sync_identity.waitForFence(self.fence, target_val, self.fence_event, 5000);
 
         for (bufs) |br| {
             if (br.is_uav and br.host_slice.len > 0) {
@@ -357,10 +361,6 @@ pub const PersistentDx12Runner = struct {
             }
         }
 
-        var info = dx12.DeviceInfo{ .available = true, .vendor_id = 0x1002, .device_id = 0x73bf, .device_type = 2 };
-        const label = "DirectX 12 Persistent GPU";
-        info.name_len = label.len;
-        @memcpy(info.name_buf[0..label.len], label);
-        return info;
+        return self.device_info;
     }
 };

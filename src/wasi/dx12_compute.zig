@@ -6,6 +6,7 @@ const WgslExpr = ast.WgslExpr;
 const WgslStmt = ast.WgslStmt;
 const WgslDataType = ast.WgslDataType;
 const vulkan_compute = @import("vulkan_compute.zig");
+pub const sync_identity = @import("dx12_sync_identity.zig");
 
 pub const ComputeBinding = vulkan_compute.ComputeBinding;
 pub const DeviceInfo = vulkan_compute.DeviceInfo;
@@ -397,15 +398,16 @@ pub fn executeWgslCompute(
         pub extern "kernel32" fn LoadLibraryA(lpLibFileName: [*:0]const u8) callconv(.winapi) ?*anyopaque;
         pub extern "kernel32" fn FreeLibrary(hLibModule: *anyopaque) callconv(.winapi) i32;
         pub extern "kernel32" fn GetProcAddress(hModule: *anyopaque, lpProcName: [*:0]const u8) callconv(.winapi) ?*const anyopaque;
-        pub extern "kernel32" fn CreateEventA(lpEventAttributes: ?*anyopaque, bManualReset: i32, bInitialState: i32, lpName: ?[*:0]const u8) callconv(.winapi) ?*anyopaque;
-        pub extern "kernel32" fn WaitForSingleObject(hHandle: *anyopaque, dwMilliseconds: u32) callconv(.winapi) u32;
-        pub extern "kernel32" fn CloseHandle(hObject: *anyopaque) callconv(.winapi) i32;
     };
 
     const h_d3d12 = kernel32.LoadLibraryA("d3d12.dll") orelse return error.Dx12Unavailable;
     defer _ = kernel32.FreeLibrary(h_d3d12);
     const h_d3dc = kernel32.LoadLibraryA("d3dcompiler_47.dll") orelse return error.Dx12Unavailable;
     defer _ = kernel32.FreeLibrary(h_d3dc);
+    const h_dxgi = kernel32.LoadLibraryA("dxgi.dll");
+    defer if (h_dxgi) |h| {
+        _ = kernel32.FreeLibrary(h);
+    };
 
     const D3D12CreateDeviceFn = *const fn (?*anyopaque, u32, *const GUID, *?*ComObj) callconv(.winapi) i32;
     const D3D12SerializeRootSignatureFn = *const fn (*const D3D12_ROOT_SIGNATURE_DESC, u32, *?*ComObj, *?*ComObj) callconv(.winapi) i32;
@@ -415,8 +417,11 @@ pub fn executeWgslCompute(
     const ser_rs: D3D12SerializeRootSignatureFn = @ptrCast(@alignCast(kernel32.GetProcAddress(h_d3d12, "D3D12SerializeRootSignature") orelse return error.Dx12Unavailable));
     const d3d_compile: D3DCompileFn = @ptrCast(@alignCast(kernel32.GetProcAddress(h_d3dc, "D3DCompile") orelse return error.Dx12Unavailable));
 
+    const selected = sync_identity.selectDxgiAdapter(h_dxgi);
+    defer comRelease(selected.adapter);
+
     var dev_opt: ?*ComObj = null;
-    if (create_dev(null, 0xb000, &IID_ID3D12Device, &dev_opt) < 0 or dev_opt == null) return error.Dx12Unavailable;
+    if (create_dev(selected.adapter, 0xb000, &IID_ID3D12Device, &dev_opt) < 0 or dev_opt == null) return error.Dx12Unavailable;
     const dev = dev_opt.?;
     defer comRelease(dev);
 
@@ -598,14 +603,7 @@ pub fn executeWgslCompute(
     @as(ExecListsFn, @ptrCast(@alignCast(queue.vtbl[10])))(queue, 1, &lists);
     if (@as(SignalFn, @ptrCast(@alignCast(queue.vtbl[14])))(queue, fence, 1) < 0) return error.Dx12DispatchFailed;
 
-    const GetCompValFn = *const fn (*ComObj) callconv(.winapi) u64;
-    const SetEventFn = *const fn (*ComObj, u64, *anyopaque) callconv(.winapi) i32;
-    if (@as(GetCompValFn, @ptrCast(@alignCast(fence.vtbl[8])))(fence) < 1) {
-        const ev = kernel32.CreateEventA(null, 0, 0, null) orelse return error.Dx12DispatchFailed;
-        defer _ = kernel32.CloseHandle(ev);
-        if (@as(SetEventFn, @ptrCast(@alignCast(fence.vtbl[9])))(fence, 1, ev) < 0) return error.Dx12DispatchFailed;
-        _ = kernel32.WaitForSingleObject(ev, 5000);
-    }
+    try sync_identity.waitForFence(fence, 1, null, 5000);
 
     for (bufs) |br| {
         if (br.is_uav and br.host_slice.len > 0) {
@@ -613,9 +611,5 @@ pub fn executeWgslCompute(
         }
     }
 
-    var info = DeviceInfo{ .available = true, .vendor_id = 0x1002, .device_id = 0x73bf, .device_type = 2 };
-    const label = "DirectX 12 Hardware GPU";
-    info.name_len = label.len;
-    @memcpy(info.name_buf[0..label.len], label);
-    return info;
+    return selected.info;
 }

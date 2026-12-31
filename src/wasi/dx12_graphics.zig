@@ -3,13 +3,14 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const dx12 = @import("dx12_compute.zig");
+const sync_identity = @import("dx12_sync_identity.zig");
 const vk_gfx = @import("vulkan_graphics.zig");
 
 const ComObj = dx12.ComObj;
 const GUID = dx12.GUID;
 const comRelease = dx12.comRelease;
 
-pub const IID_IDXGIFactory1 = GUID{ .Data1 = 0x770aae78, .Data2 = 0xf26f, .Data3 = 0x4dba, .Data4 = .{ 0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87 } };
+pub const IID_IDXGIFactory1 = sync_identity.IID_IDXGIFactory1;
 pub const IID_ID3D12DescriptorHeap = GUID{ .Data1 = 0x8efb471d, .Data2 = 0x616c, .Data3 = 0x4f49, .Data4 = .{ 0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51 } };
 
 const DXGI_FORMAT_UNKNOWN: u32 = 0;
@@ -23,19 +24,6 @@ const D3D12_RESOURCE_STATE_COPY_SOURCE: u32 = 0x800;
 const D3D12_DESCRIPTOR_HEAP_TYPE_RTV: u32 = 2;
 const D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE: u32 = 3;
 const D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST: u32 = 4;
-
-const DXGI_ADAPTER_DESC1 = extern struct {
-    Description: [128]u16 = @splat(0),
-    VendorId: u32 = 0,
-    DeviceId: u32 = 0,
-    SubSysId: u32 = 0,
-    Revision: u32 = 0,
-    DedicatedVideoMemory: usize = 0,
-    DedicatedSystemMemory: usize = 0,
-    SharedSystemMemory: usize = 0,
-    AdapterLuid: extern struct { LowPart: u32 = 0, HighPart: i32 = 0 } = .{},
-    Flags: u32 = 0,
-};
 
 const D3D12_DESCRIPTOR_HEAP_DESC = extern struct {
     Type: u32,
@@ -184,83 +172,6 @@ const D3D12_GRAPHICS_PIPELINE_STATE_DESC = extern struct {
     Flags: u32 = 0,
 };
 
-const SelectedAdapter = struct {
-    adapter: ?*ComObj = null,
-    info: dx12.DeviceInfo = .{},
-};
-
-fn selectHardwareAdapter(h_dxgi: ?*anyopaque) SelectedAdapter {
-    var out = SelectedAdapter{};
-    const label_fallback = "DirectX 12 Hardware GPU";
-    out.info.available = true;
-    out.info.device_type = 2;
-    out.info.name_len = label_fallback.len;
-    @memcpy(out.info.name_buf[0..label_fallback.len], label_fallback);
-
-    const dxgi_mod = h_dxgi orelse return out;
-    const kernel32 = struct {
-        pub extern "kernel32" fn GetProcAddress(hModule: *anyopaque, lpProcName: [*:0]const u8) callconv(.winapi) ?*const anyopaque;
-    };
-    const CreateDXGIFactory1Fn = *const fn (*const GUID, *?*ComObj) callconv(.winapi) i32;
-    const create_factory: CreateDXGIFactory1Fn = @ptrCast(@alignCast(kernel32.GetProcAddress(dxgi_mod, "CreateDXGIFactory1") orelse return out));
-
-    var factory_opt: ?*ComObj = null;
-    if (create_factory(&IID_IDXGIFactory1, &factory_opt) < 0 or factory_opt == null) return out;
-    const factory = factory_opt.?;
-    defer comRelease(factory);
-
-    const EnumAdapters1Fn = *const fn (*ComObj, u32, *?*ComObj) callconv(.winapi) i32;
-    const GetDesc1Fn = *const fn (*ComObj, *DXGI_ADAPTER_DESC1) callconv(.winapi) i32;
-    const enum_fn: EnumAdapters1Fn = @ptrCast(@alignCast(factory.vtbl[12]));
-
-    var best_vram: usize = 0;
-    var best_is_hw = false;
-    var idx: u32 = 0;
-    while (idx < 16) : (idx += 1) {
-        var adp_opt: ?*ComObj = null;
-        if (enum_fn(factory, idx, &adp_opt) < 0 or adp_opt == null) break;
-        const adp = adp_opt.?;
-
-        var desc: DXGI_ADAPTER_DESC1 = .{};
-        const get_desc1: GetDesc1Fn = @ptrCast(@alignCast(adp.vtbl[10]));
-        if (get_desc1(adp, &desc) < 0) {
-            comRelease(adp);
-            continue;
-        }
-        const is_sw = (desc.Flags & 2) != 0;
-        const is_better = if (out.adapter == null)
-            true
-        else if (!is_sw and !best_is_hw)
-            true
-        else
-            (!is_sw and best_is_hw and desc.DedicatedVideoMemory > best_vram);
-
-        if (is_better) {
-            comRelease(out.adapter);
-            out.adapter = adp;
-            best_vram = desc.DedicatedVideoMemory;
-            best_is_hw = !is_sw;
-            out.info.vendor_id = desc.VendorId;
-            out.info.device_id = desc.DeviceId;
-            out.info.device_type = if (is_sw) 4 else 2;
-
-            var utf16_len: usize = 0;
-            while (utf16_len < desc.Description.len and desc.Description[utf16_len] != 0) : (utf16_len += 1) {}
-            if (utf16_len > 0) {
-                var utf8_buf: [256]u8 = @splat(0);
-                if (std.unicode.utf16LeToUtf8(&utf8_buf, desc.Description[0..utf16_len])) |n| {
-                    const copy_len = @min(n, out.info.name_buf.len);
-                    out.info.name_len = copy_len;
-                    @memcpy(out.info.name_buf[0..copy_len], utf8_buf[0..copy_len]);
-                } else |_| {}
-            }
-        } else {
-            comRelease(adp);
-        }
-    }
-    return out;
-}
-
 /// Emits HLSL vertex shader source matching the parsed WGSL vertex positions.
 pub fn emitVertexHlsl(
     allocator: std.mem.Allocator,
@@ -333,9 +244,6 @@ pub fn renderPassDx12(
         pub extern "kernel32" fn LoadLibraryA(lpLibFileName: [*:0]const u8) callconv(.winapi) ?*anyopaque;
         pub extern "kernel32" fn FreeLibrary(hLibModule: *anyopaque) callconv(.winapi) i32;
         pub extern "kernel32" fn GetProcAddress(hModule: *anyopaque, lpProcName: [*:0]const u8) callconv(.winapi) ?*const anyopaque;
-        pub extern "kernel32" fn CreateEventA(lpEventAttributes: ?*anyopaque, bManualReset: i32, bInitialState: i32, lpName: ?[*:0]const u8) callconv(.winapi) ?*anyopaque;
-        pub extern "kernel32" fn WaitForSingleObject(hHandle: *anyopaque, dwMilliseconds: u32) callconv(.winapi) u32;
-        pub extern "kernel32" fn CloseHandle(hObject: *anyopaque) callconv(.winapi) i32;
     };
 
     const h_d3d12 = kernel32.LoadLibraryA("d3d12.dll") orelse return error.Dx12Unavailable;
@@ -355,7 +263,7 @@ pub fn renderPassDx12(
     const ser_rs: D3D12SerializeRootSignatureFn = @ptrCast(@alignCast(kernel32.GetProcAddress(h_d3d12, "D3D12SerializeRootSignature") orelse return error.Dx12Unavailable));
     const d3d_compile: D3DCompileFn = @ptrCast(@alignCast(kernel32.GetProcAddress(h_d3dc, "D3DCompile") orelse return error.Dx12Unavailable));
 
-    const selected = selectHardwareAdapter(h_dxgi);
+    const selected = sync_identity.selectDxgiAdapter(h_dxgi);
     defer comRelease(selected.adapter);
 
     var dev_opt: ?*ComObj = null;
@@ -570,14 +478,7 @@ pub fn renderPassDx12(
         return error.Dx12DispatchFailed;
     }
 
-    if (@as(*const fn (*ComObj) callconv(.winapi) u64, @ptrCast(@alignCast(fence.vtbl[8])))(fence) < 1) {
-        const ev = kernel32.CreateEventA(null, 0, 0, null) orelse return error.Dx12DispatchFailed;
-        defer _ = kernel32.CloseHandle(ev);
-        if (@as(*const fn (*ComObj, u64, *anyopaque) callconv(.winapi) i32, @ptrCast(@alignCast(fence.vtbl[9])))(fence, 1, ev) < 0) {
-            return error.Dx12DispatchFailed;
-        }
-        _ = kernel32.WaitForSingleObject(ev, 5000);
-    }
+    try sync_identity.waitForFence(fence, 1, null, 5000);
 
     var mapped_ptr: ?*anyopaque = null;
     if (@as(*const fn (*ComObj, u32, ?*const anyopaque, *?*anyopaque) callconv(.winapi) i32, @ptrCast(@alignCast(rb_buf.vtbl[8])))(rb_buf, 0, null, &mapped_ptr) < 0 or mapped_ptr == null) {
