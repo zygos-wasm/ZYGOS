@@ -492,12 +492,25 @@ pub const WasiHttpEngine = struct {
 
         var chunk: [4096]u8 = undefined;
         while (true) {
-            const n = sock.read(&chunk) catch |err| {
-                if (raw_resp.items.len > 0 and err == error.TlsConnectionTruncated) break;
-                if (raw_resp.items.len > 0 and err == error.EndOfStream) break;
-                return err;
+            const n = if (sock.tls_conn == null) blk: {
+                const status = sock.readRawStatus(&chunk) catch |err| {
+                    if (raw_resp.items.len > 0 and err == error.EndOfStream) break;
+                    return err;
+                };
+                switch (status) {
+                    .eof => break,
+                    .would_block => return error.Timeout,
+                    .data => |count| break :blk count,
+                }
+            } else blk: {
+                const count = sock.read(&chunk) catch |err| {
+                    if (raw_resp.items.len > 0 and err == error.TlsConnectionTruncated) break;
+                    if (raw_resp.items.len > 0 and err == error.EndOfStream) break;
+                    return err;
+                };
+                if (count == 0) break;
+                break :blk count;
             };
-            if (n == 0) break;
             if (raw_resp.items.len + n > MAX_RESPONSE_BYTES) return error.ResponseTooLarge;
             try raw_resp.appendSlice(self.allocator, chunk[0..n]);
 

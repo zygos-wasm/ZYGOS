@@ -1,11 +1,118 @@
 //! webgpu_test.zig - WASI-WebGPU Zero-Copy host & engine test suite.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const zygos = @import("zygos");
 
 const vm = zygos.vm;
 const types = zygos.types;
 const webgpu = zygos.webgpu;
+
+const Dx12Path = enum {
+    hardware,
+    software_warp,
+    cpu_host_fallback,
+};
+
+const Dx12ProbeResult = struct {
+    path: Dx12Path,
+    name_buf: [256]u8 = @splat(0),
+    name_len: usize = 0,
+
+    fn name(self: *const Dx12ProbeResult) []const u8 {
+        if (self.name_len == 0) return "none";
+        return self.name_buf[0..self.name_len];
+    }
+};
+
+fn probeDx12AdapterPath(prefer_hardware: bool) Dx12ProbeResult {
+    var result = Dx12ProbeResult{ .path = .cpu_host_fallback };
+    if (comptime builtin.os.tag != .windows) return result;
+
+    const k32 = struct {
+        extern "kernel32" fn LoadLibraryA(lpLibFileName: [*:0]const u8) callconv(.winapi) ?*anyopaque;
+        extern "kernel32" fn FreeLibrary(hLibModule: *anyopaque) callconv(.winapi) i32;
+        extern "kernel32" fn GetProcAddress(hModule: *anyopaque, lpProcName: [*:0]const u8) callconv(.winapi) ?*const anyopaque;
+    };
+    const GUID = extern struct { Data1: u32, Data2: u16, Data3: u16, Data4: [8]u8 };
+    const ComObj = extern struct { vtbl: [*]*const anyopaque };
+    const DXGI_ADAPTER_DESC1 = extern struct {
+        Description: [128]u16 = @splat(0),
+        VendorId: u32 = 0,
+        DeviceId: u32 = 0,
+        SubSysId: u32 = 0,
+        Revision: u32 = 0,
+        DedicatedVideoMemory: usize = 0,
+        DedicatedSystemMemory: usize = 0,
+        SharedSystemMemory: usize = 0,
+        AdapterLuid: extern struct { LowPart: u32 = 0, HighPart: i32 = 0 } = .{},
+        Flags: u32 = 0,
+    };
+    const release = struct {
+        fn call(obj: *ComObj) void {
+            const f: *const fn (*ComObj) callconv(.winapi) u32 = @ptrCast(@alignCast(obj.vtbl[2]));
+            _ = f(obj);
+        }
+    }.call;
+
+    const h_d3d12 = k32.LoadLibraryA("d3d12.dll") orelse return result;
+    defer _ = k32.FreeLibrary(h_d3d12);
+    const h_d3dc = k32.LoadLibraryA("d3dcompiler_47.dll") orelse return result;
+    defer _ = k32.FreeLibrary(h_d3dc);
+    const h_dxgi = k32.LoadLibraryA("dxgi.dll") orelse return result;
+    defer _ = k32.FreeLibrary(h_dxgi);
+
+    const create_fac_ptr = k32.GetProcAddress(h_dxgi, "CreateDXGIFactory1") orelse return result;
+    const CreateFactoryFn = *const fn (*const GUID, *?*ComObj) callconv(.winapi) i32;
+    const create_fac: CreateFactoryFn = @ptrCast(@alignCast(create_fac_ptr));
+    const iid_factory1 = GUID{ .Data1 = 0x770aae78, .Data2 = 0xf26f, .Data3 = 0x4dba, .Data4 = .{ 0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87 } };
+
+    var fac_opt: ?*ComObj = null;
+    if (create_fac(&iid_factory1, &fac_opt) < 0 or fac_opt == null) return result;
+    const fac = fac_opt.?;
+    defer release(fac);
+
+    const EnumAdapters1Fn = *const fn (*ComObj, u32, *?*ComObj) callconv(.winapi) i32;
+    const GetDesc1Fn = *const fn (*ComObj, *DXGI_ADAPTER_DESC1) callconv(.winapi) i32;
+    const enum_fn: EnumAdapters1Fn = @ptrCast(@alignCast(fac.vtbl[12]));
+
+    var best_is_hw = false;
+    var best_vram: usize = 0;
+    var found = false;
+    const max_idx: u32 = if (prefer_hardware) 16 else 1;
+    var idx: u32 = 0;
+    while (idx < max_idx) : (idx += 1) {
+        var adp_opt: ?*ComObj = null;
+        if (enum_fn(fac, idx, &adp_opt) < 0 or adp_opt == null) break;
+        const adp = adp_opt.?;
+        defer release(adp);
+
+        var desc: DXGI_ADAPTER_DESC1 = .{};
+        const get_desc: GetDesc1Fn = @ptrCast(@alignCast(adp.vtbl[10]));
+        if (get_desc(adp, &desc) < 0) continue;
+
+        const is_sw = (desc.Flags & 2) != 0;
+        const is_better = !found or
+            (prefer_hardware and !is_sw and !best_is_hw) or
+            (prefer_hardware and !is_sw and best_is_hw and desc.DedicatedVideoMemory > best_vram);
+        if (is_better) {
+            found = true;
+            best_is_hw = !is_sw;
+            best_vram = desc.DedicatedVideoMemory;
+            result.path = if (is_sw) .software_warp else .hardware;
+            var ulen: usize = 0;
+            while (ulen < desc.Description.len and desc.Description[ulen] != 0) : (ulen += 1) {}
+            if (ulen > 0) {
+                if (std.unicode.utf16LeToUtf8(&result.name_buf, desc.Description[0..ulen])) |n| {
+                    result.name_len = n;
+                } else |_| {
+                    result.name_len = 0;
+                }
+            }
+        }
+    }
+    return result;
+}
 
 test "WebGPU Zero-Copy Host Functions: Full Compute Pipeline & Resource Borrow Safety" {
     if (comptime !zygos.has_native_jit) return error.SkipZigTest;
@@ -209,6 +316,7 @@ test "WasiWebGpuEngine: Real Buffer-Backed Dispatch & Invalid WGSL Error Propaga
 
 test "WasiWebGpuEngine: DirectX 12 Native Compute Shader Dispatch on Windows GPU" {
     const allocator = std.testing.allocator;
+    const dx12_probe = probeDx12AdapterPath(false);
     var engine = zygos.wasi.WasiWebGpuEngine.init(allocator, .directx12);
     defer engine.deinit();
 
@@ -238,14 +346,41 @@ test "WasiWebGpuEngine: DirectX 12 Native Compute Shader Dispatch on Windows GPU
 
     var out: [4]f32 = undefined;
     _ = try engine.readBuffer(buf_c, &out);
-    try std.testing.expectEqualSlices(f32, &.{ 13.0, 25.0, 37.0, 49.0 }, &out);
-    if (@import("builtin").os.tag == .windows and zygos.vulkan_compute.probeDevice().available) {
-        std.debug.print("\n[WebGPU-DX12-HW] Executed via {s} (dispatches={d})\n", .{
-            engine.hardwareDeviceName(),
-            engine.hw_gpu_dispatches.load(.acquire),
-        });
-        try std.testing.expect(engine.hw_gpu_dispatches.load(.acquire) >= 1);
+    const dispatches = engine.hw_gpu_dispatches.load(.acquire);
+    std.debug.print("\n[WebGPU-DX12-Compute] path={s} adapter={s} dispatches={d}\n", .{
+        @tagName(dx12_probe.path),
+        dx12_probe.name(),
+        dispatches,
+    });
+    if (dx12_probe.path != .cpu_host_fallback) {
+        try std.testing.expect(dispatches >= 1);
+    } else {
+        try std.testing.expectEqual(@as(usize, 0), dispatches);
     }
+    try std.testing.expectEqualSlices(f32, &.{ 13.0, 25.0, 37.0, 49.0 }, &out);
+
+    // Deterministic CPU software compute fallback verification (.null_backend)
+    var sw_engine = zygos.wasi.WasiWebGpuEngine.init(allocator, .null_backend);
+    defer sw_engine.deinit();
+    const sw_adapter = try sw_engine.requestAdapter(.{});
+    const sw_device = try sw_engine.requestDevice(sw_adapter, .{ .backend = .null_backend });
+    const sw_shader = try sw_engine.createShaderModule(sw_device, wgsl);
+    const sw_pipeline = try sw_engine.createComputePipeline(sw_device, sw_shader, "dx_saxpy");
+    const sw_a = try sw_engine.createBuffer(sw_device, &.{ 1.5, 2.5, 3.5, 4.5 });
+    const sw_b = try sw_engine.createBuffer(sw_device, &.{ 10.0, 20.0, 30.0, 40.0 });
+    const sw_c = try sw_engine.createBuffer(sw_device, &.{ 0.0, 0.0, 0.0, 0.0 });
+    try sw_engine.bindBuffer(0, sw_a);
+    try sw_engine.bindBuffer(1, sw_b);
+    try sw_engine.bindBuffer(2, sw_c);
+    try sw_engine.dispatchWorkgroupsAsync(sw_pipeline, 1, 1, 1);
+
+    var sw_out: [4]f32 = undefined;
+    _ = try sw_engine.readBuffer(sw_c, &sw_out);
+    std.debug.print("[WebGPU-DX12-Compute] path=cpu_software_fallback dispatches={d}\n", .{
+        sw_engine.hw_gpu_dispatches.load(.acquire),
+    });
+    try std.testing.expectEqual(@as(usize, 0), sw_engine.hw_gpu_dispatches.load(.acquire));
+    try std.testing.expectEqualSlices(f32, &.{ 13.0, 25.0, 37.0, 49.0 }, &sw_out);
 }
 
 test "WasiWebGpuEngine & Metal MSL: Shader Transpilation and Dispatch Parity" {
@@ -477,7 +612,6 @@ test "WasiWebGpuEngine: Non-Blocking submitDispatchAsync, waitSubmission, and Un
 
 test "WasiWebGpuEngine: Unified Persistent GPU Cache Parity (DX12 & Metal)" {
     const allocator = std.testing.allocator;
-    const builtin = @import("builtin");
 
     if (builtin.os.tag != .windows) {
         try std.testing.expectError(error.Dx12Unavailable, zygos.dx12_cache.PersistentDx12Runner.init(allocator));
@@ -630,7 +764,7 @@ test "WasiWebGpuEngine: Real Vulkan Graphics RenderPipeline, RenderPass Draw & R
 
 test "WasiWebGpuEngine: Real DirectX 12 Graphics RenderPipeline, RenderPass Draw & RGBA8 Readback" {
     const allocator = std.testing.allocator;
-    const builtin = @import("builtin");
+    const dx12_probe = probeDx12AdapterPath(true);
     const gfx_wgsl =
         \\@vertex
         \\fn vs_main(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4<f32> {
@@ -689,20 +823,21 @@ test "WasiWebGpuEngine: Real DirectX 12 Graphics RenderPipeline, RenderPass Draw
     try std.testing.expect(pixels[center_off + 2] >= 127 and pixels[center_off + 2] <= 128);
     try std.testing.expectEqual(@as(u8, 255), pixels[center_off + 3]);
 
-    if (builtin.os.tag == .windows and zygos.vulkan_compute.probeDevice().available) {
-        std.debug.print(
-            "\n[WebGPU-DX12-Gfx-HW] RenderPass RGBA8 64x64 device={s} center=({d},{d},{d},{d}) hw_renders={d}\n",
-            .{
-                engine.hardwareDeviceName(),
-                pixels[center_off + 0],
-                pixels[center_off + 1],
-                pixels[center_off + 2],
-                pixels[center_off + 3],
-                engine.graphics.hw_render_dispatches,
-            },
-        );
+    std.debug.print(
+        "\n[WebGPU-DX12-Gfx] path={s} adapter={s} center=({d},{d},{d},{d}) hw_renders={d}\n",
+        .{
+            @tagName(dx12_probe.path),
+            dx12_probe.name(),
+            pixels[center_off + 0],
+            pixels[center_off + 1],
+            pixels[center_off + 2],
+            pixels[center_off + 3],
+            engine.graphics.hw_render_dispatches,
+        },
+    );
+    if (dx12_probe.path != .cpu_host_fallback) {
         try std.testing.expect(engine.graphics.hw_render_dispatches >= 1);
-    } else if (builtin.os.tag != .windows) {
+    } else {
         try std.testing.expectEqual(@as(usize, 0), engine.graphics.hw_render_dispatches);
     }
 }
