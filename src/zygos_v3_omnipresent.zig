@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const zygos = @import("zygos.zig");
 const vm = zygos.vm;
+const hugepages = vm.virtual_mem.hugepages;
 const types = zygos.types;
 
 pub const cli_bindgen = @import("cli_bindgen.zig");
@@ -470,42 +471,58 @@ pub const PowerConsumptionAnalyzer = struct {
     }
 };
 
-/// 2MB aligned virtual memory allocator.
+/// Contiguous 2MB/1GB aligned allocator delegating to `vm/hugepages.zig`.
 pub const HugePageAllocator = struct {
-    pub const HUGEPAGE_2MB: usize = 2 * 1024 * 1024;
+    pub const HUGEPAGE_2MB: usize = hugepages.PAGE_SIZE_2MB;
+    pub const HUGEPAGE_1GB: usize = hugepages.PAGE_SIZE_1GB;
 
     pub const HugePageAllocation = struct {
-        raw: []u8,
+        contiguous: hugepages.ContiguousAllocation,
         data: []align(HUGEPAGE_2MB) u8,
 
+        pub fn state(self: HugePageAllocation) hugepages.HugePageState {
+            return self.contiguous.state;
+        }
+
+        pub fn release(self: *HugePageAllocation, allocator: std.mem.Allocator) void {
+            self.contiguous.deinit(allocator);
+            self.data = &.{};
+        }
+
         pub fn deinit(self: HugePageAllocation, allocator: std.mem.Allocator) void {
-            allocator.free(self.raw);
+            var copy = self;
+            copy.release(allocator);
         }
     };
 
     pub fn allocHugePages(allocator: std.mem.Allocator, size: usize) !HugePageAllocation {
-        const padded = std.math.add(usize, size, HUGEPAGE_2MB - 1) catch return error.OutOfMemory;
-        const aligned_size = padded & ~(HUGEPAGE_2MB - 1);
-        const alloc_size = if (aligned_size == 0) HUGEPAGE_2MB else aligned_size;
-        const total = std.math.add(usize, alloc_size, HUGEPAGE_2MB - 1) catch return error.OutOfMemory;
-        const raw = try allocator.alloc(u8, total);
-        errdefer allocator.free(raw);
+        return allocHugePagesWithPolicy(allocator, size, .{ .requested_tier = .huge_2mb });
+    }
 
-        const base = @intFromPtr(raw.ptr);
-        const aligned_addr = (base + HUGEPAGE_2MB - 1) & ~(HUGEPAGE_2MB - 1);
-        const aligned_ptr: [*]align(HUGEPAGE_2MB) u8 = @ptrFromInt(aligned_addr);
-        const data = aligned_ptr[0..alloc_size];
-        @memset(data, 0);
-
-        if (comptime builtin.os.tag == .linux) {
-            const MADV_HUGEPAGE: i32 = 14;
-            const rc = std.os.linux.syscall3(.madvise, aligned_addr, alloc_size, @as(usize, @intCast(MADV_HUGEPAGE)));
-            _ = std.os.linux.errno(rc);
-        }
-
+    pub fn allocHugePagesWithPolicy(
+        allocator: std.mem.Allocator,
+        size: usize,
+        policy: hugepages.HugePagePolicy,
+    ) !HugePageAllocation {
+        const contiguous = try hugepages.allocContiguous(allocator, size, policy);
+        const aligned_ptr: [*]align(HUGEPAGE_2MB) u8 = @alignCast(contiguous.ptr);
         return .{
-            .raw = raw,
-            .data = data,
+            .contiguous = contiguous,
+            .data = aligned_ptr[0..contiguous.len],
+        };
+    }
+
+    pub fn allocHugePagesWithOps(
+        allocator: std.mem.Allocator,
+        size: usize,
+        policy: hugepages.HugePagePolicy,
+        ops: hugepages.ContiguousOps,
+    ) !HugePageAllocation {
+        const contiguous = try hugepages.allocContiguousWithOps(allocator, size, policy, ops);
+        const aligned_ptr: [*]align(HUGEPAGE_2MB) u8 = @alignCast(contiguous.ptr);
+        return .{
+            .contiguous = contiguous,
+            .data = aligned_ptr[0..contiguous.len],
         };
     }
 };

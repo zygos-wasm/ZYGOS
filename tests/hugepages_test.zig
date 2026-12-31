@@ -432,3 +432,136 @@ test "promotion failure remaps PROT_NONE, rolls back batch, and clears bitmask" 
         }
     }
 }
+
+const MockContigCtx = struct {
+    allow_1gb: bool = false,
+    allow_2mb: bool = false,
+    free_count: usize = 0,
+    alloc_count: usize = 0,
+    const synthetic_base: [*]u8 = @ptrFromInt(hp.PAGE_SIZE_1GB);
+
+    fn allocFn(raw: ?*anyopaque, _: std.mem.Allocator, alloc_size: usize, policy: hp.HugePagePolicy) ?hp.ContiguousAttempt {
+        const self: *MockContigCtx = @ptrCast(@alignCast(raw.?));
+        self.alloc_count += 1;
+        if (policy.prefer_1gb_hugetlb and policy.requested_tier == .huge_1gb and self.allow_1gb) {
+            return .{
+                .ptr = synthetic_base,
+                .len = 2 * hp.PAGE_SIZE_1GB,
+                .tier = .huge_1gb,
+                .hugetlb_1gb = true,
+                .backing = .injected,
+            };
+        }
+        if (policy.prefer_2mb_hugetlb and policy.requested_tier != .none and self.allow_2mb) {
+            return .{
+                .ptr = synthetic_base,
+                .len = alloc_size,
+                .tier = .huge_2mb,
+                .hugetlb_2mb = true,
+                .backing = .injected,
+            };
+        }
+        return .{
+            .ptr = synthetic_base,
+            .len = alloc_size,
+            .tier = .none,
+            .backing = .injected,
+        };
+    }
+
+    fn freeFn(raw: ?*anyopaque, _: std.mem.Allocator, _: *hp.ContiguousAllocation) void {
+        const self: *MockContigCtx = @ptrCast(@alignCast(raw.?));
+        self.free_count += 1;
+    }
+
+    fn ops(self: *MockContigCtx) hp.ContiguousOps {
+        return .{ .alloc = allocFn, .free = freeFn, .ctx = self };
+    }
+};
+
+test "HugePageAllocator delegates to allocContiguous and clears bitmask on release" {
+    const allocator = std.testing.allocator;
+    const hpa = zygos.v3_omnipresent.HugePageAllocator;
+
+    const before_allocs = hp.contiguous_alloc_count.load(.monotonic);
+    var alloc = try hpa.allocHugePages(allocator, 1024 * 1024);
+    try std.testing.expectEqual(before_allocs + 1, hp.contiguous_alloc_count.load(.monotonic));
+    try std.testing.expectEqual(@as(usize, 0), @intFromPtr(alloc.data.ptr) % hp.PAGE_SIZE_2MB);
+    try std.testing.expectEqual(hp.PAGE_SIZE_2MB, alloc.data.len);
+    try std.testing.expectEqual(@as(u8, 0), alloc.data[0]);
+    alloc.data[0] = 0xC3;
+    alloc.data[alloc.data.len - 1] = 0x3C;
+    try std.testing.expectEqual(@as(u8, 0xC3), alloc.data[0]);
+    try std.testing.expectEqual(@as(u8, 0x3C), alloc.data[alloc.data.len - 1]);
+    try std.testing.expectEqual(hp.HugePageTier.huge_2mb, alloc.state().requested_tier);
+    try std.testing.expectEqual(@as(u8, 0), alloc.state().anyHugetlbBlocks());
+    alloc.release(allocator);
+    try std.testing.expectEqual(@as(usize, 0), alloc.data.len);
+    try std.testing.expectEqual(@as(u8, 0), alloc.state().anyHugetlbBlocks());
+
+    var opt2mb = try hpa.allocHugePagesWithPolicy(allocator, hp.PAGE_SIZE_2MB, .{
+        .requested_tier = .huge_2mb,
+        .prefer_2mb_hugetlb = true,
+    });
+    defer opt2mb.release(allocator);
+    try std.testing.expectEqual(before_allocs + 2, hp.contiguous_alloc_count.load(.monotonic));
+    try std.testing.expectEqual(@as(usize, 0), @intFromPtr(opt2mb.data.ptr) % hp.PAGE_SIZE_2MB);
+    if (!opt2mb.state().downgraded) {
+        try std.testing.expect(opt2mb.state().hugetlb_2mb_blocks != 0);
+    } else {
+        try std.testing.expectEqual(hp.DowngradeReason.hugetlb_pool_unavailable, opt2mb.state().downgrade_reason);
+        try std.testing.expectEqual(@as(u8, 0), opt2mb.state().anyHugetlbBlocks());
+    }
+    opt2mb.release(allocator);
+    try std.testing.expectEqual(@as(u8, 0), opt2mb.state().anyHugetlbBlocks());
+}
+
+test "allocHugePagesWithOps tracks 1gb and 2mb tiers and keeps bitmask coherent on release" {
+    const allocator = std.testing.allocator;
+    const hpa = zygos.v3_omnipresent.HugePageAllocator;
+    const before_downgrades = hp.tier_downgrade_count.load(.monotonic);
+
+    var ctx1 = MockContigCtx{ .allow_1gb = true };
+    var a1 = try hpa.allocHugePagesWithOps(allocator, hp.PAGE_SIZE_1GB, .{
+        .requested_tier = .huge_1gb,
+        .prefer_1gb_hugetlb = true,
+    }, ctx1.ops());
+    try std.testing.expectEqual(hp.HugePageTier.huge_1gb, a1.state().actual_tier);
+    try std.testing.expectEqual(@as(u8, 0b0000_0011), a1.state().hugetlb_1gb_blocks);
+    try std.testing.expectEqual(@as(u8, 0), a1.state().hugetlb_2mb_blocks);
+    try std.testing.expect(!a1.state().downgraded);
+    a1.release(allocator);
+    try std.testing.expectEqual(@as(usize, 1), ctx1.free_count);
+    try std.testing.expectEqual(@as(u8, 0), a1.state().hugetlb_1gb_blocks);
+    try std.testing.expectEqual(@as(u8, 0), a1.state().anyHugetlbBlocks());
+
+    var ctx2 = MockContigCtx{ .allow_1gb = false, .allow_2mb = true };
+    var a2 = try hpa.allocHugePagesWithOps(allocator, hp.PAGE_SIZE_2MB, .{
+        .requested_tier = .huge_1gb,
+        .prefer_1gb_hugetlb = true,
+        .prefer_2mb_hugetlb = true,
+    }, ctx2.ops());
+    try std.testing.expectEqual(hp.HugePageTier.huge_2mb, a2.state().actual_tier);
+    try std.testing.expectEqual(@as(u8, 0), a2.state().hugetlb_1gb_blocks);
+    try std.testing.expectEqual(@as(u8, 0b0000_0001), a2.state().hugetlb_2mb_blocks);
+    try std.testing.expect(a2.state().downgraded);
+    try std.testing.expectEqual(hp.DowngradeReason.hugetlb_pool_unavailable, a2.state().downgrade_reason);
+    try std.testing.expectEqual(before_downgrades + 1, hp.tier_downgrade_count.load(.monotonic));
+    a2.release(allocator);
+    try std.testing.expectEqual(@as(usize, 1), ctx2.free_count);
+    try std.testing.expectEqual(@as(u8, 0), a2.state().hugetlb_2mb_blocks);
+    try std.testing.expectEqual(@as(u8, 0), a2.state().anyHugetlbBlocks());
+
+    var ctx3 = MockContigCtx{ .allow_1gb = false, .allow_2mb = false };
+    var a3 = try hpa.allocHugePagesWithOps(allocator, hp.PAGE_SIZE_2MB, .{
+        .requested_tier = .huge_1gb,
+        .prefer_1gb_hugetlb = true,
+        .prefer_2mb_hugetlb = true,
+    }, ctx3.ops());
+    try std.testing.expectEqual(@as(u8, 0), a3.state().anyHugetlbBlocks());
+    try std.testing.expect(a3.state().downgraded);
+    try std.testing.expectEqual(hp.DowngradeReason.hugetlb_pool_unavailable, a3.state().downgrade_reason);
+    try std.testing.expectEqual(before_downgrades + 2, hp.tier_downgrade_count.load(.monotonic));
+    a3.release(allocator);
+    try std.testing.expectEqual(@as(usize, 1), ctx3.free_count);
+}
