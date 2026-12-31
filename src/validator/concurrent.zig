@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const types = @import("../types.zig");
 const errors = @import("../errors.zig");
 const module = @import("../module.zig");
@@ -149,24 +150,28 @@ pub const ValidatorThreadPool = struct {
             .func = worker_fn,
         };
 
-        const workers = try allocator.alloc(std.Thread, thread_count);
-        defer allocator.free(workers);
+        if (comptime builtin.single_threaded) {
+            shared.workerMain();
+        } else {
+            const workers = try allocator.alloc(std.Thread, thread_count);
+            defer allocator.free(workers);
 
-        var spawned: usize = 0;
-        for (0..thread_count) |_| {
-            if (std.Thread.spawn(.{}, WorkerShared.workerMain, .{&shared})) |t| {
-                workers[spawned] = t;
-                spawned += 1;
-            } else |_| {
-                break;
+            var spawned: usize = 0;
+            for (0..thread_count) |_| {
+                if (std.Thread.spawn(.{}, WorkerShared.workerMain, .{&shared})) |t| {
+                    workers[spawned] = t;
+                    spawned += 1;
+                } else |_| {
+                    break;
+                }
             }
-        }
 
-        // Calling thread participates in work draining so fallback to 0 spawned threads still finishes cleanly.
-        shared.workerMain();
+            // Calling thread participates in work draining so fallback to 0 spawned threads still finishes cleanly.
+            shared.workerMain();
 
-        for (workers[0..spawned]) |w| {
-            w.join();
+            for (workers[0..spawned]) |w| {
+                w.join();
+            }
         }
 
         if (shared.has_error.load(.acquire) != 0) {

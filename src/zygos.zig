@@ -101,8 +101,10 @@ pub const sync = struct {
 };
 
 comptime {
-    _ = ffi;
-    _ = wasm_c_api;
+    if (!builtin.cpu.arch.isWasm() or @import("root") == @This()) {
+        _ = ffi;
+        _ = wasm_c_api;
+    }
     _ = sync;
     if (builtin.is_test and !(builtin.cpu.arch.isWasm() and builtin.os.tag == .freestanding)) {
         _ = @import("cli_preinit.zig");

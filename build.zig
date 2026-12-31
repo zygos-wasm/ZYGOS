@@ -192,6 +192,21 @@ pub fn build(b: *std.Build) void {
     lib.step.dependOn(&run_abi_checker.step);
     b.installArtifact(lib);
 
+    if (target.result.cpu.arch.isWasm() and target.result.os.tag == .wasi) {
+        const wasi_consumer_exe = b.addExecutable(.{
+            .name = "wasi_consumer_probe",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/wasi_consumer_probe.zig"),
+                .target = target,
+                .optimize = optimize,
+            }),
+        });
+        wasi_consumer_exe.root_module.addImport("zygos", zygos_module);
+        const wasi_consumer_install = b.addInstallArtifact(wasi_consumer_exe, .{});
+        const wasi_consumer_step = b.step("wasm32-wasi-consumer-probe", "Compile Zig consumer probe importing zygos for wasm32-wasi");
+        wasi_consumer_step.dependOn(&wasi_consumer_install.step);
+    }
+
     if (!is_freestanding) {
         build_c_api.registerCApi(
             b,
