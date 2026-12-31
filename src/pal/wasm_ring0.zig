@@ -13,6 +13,8 @@ pub const WasmValue = decoder.WasmValue;
 pub const WasmError = decoder.WasmError;
 pub const readVarUint32 = decoder.readVarUint32;
 pub const readVarInt32 = decoder.readVarInt32;
+pub const readVarUint64 = decoder.readVarUint64;
+pub const readVarInt64 = decoder.readVarInt64;
 pub const MAX_STACK = decoder.MAX_STACK;
 pub const MAX_LOCALS = decoder.MAX_LOCALS;
 pub const WasmFunction = decoder.WasmFunction;
@@ -37,7 +39,7 @@ test "WasmVm arithmetic and local execution" {
     // Bytecode: local.get 0, i32.const 10, i32.add, end
     const code = [_]u8{ 0x00, 0x20, 0x00, 0x41, 0x0a, 0x6a, 0x0b };
     const res = try vm.executeFunction(&code, &.{.{ .i32 = 32 }});
-    try std.testing.expectEqual(@as(i32, 42), res.toI32());
+    try std.testing.expectEqual(@as(i32, 42), try res.asI32());
 }
 
 test "WasmVm module parsing and dispatchWasmHttp" {
@@ -92,7 +94,7 @@ test "WasmVm structured control flow loop and if/else" {
         0x0B,
     };
     const res = try vm.executeFunction(&loop_code, &.{.{ .i32 = 10 }});
-    try std.testing.expectEqual(@as(i32, 55), res.toI32());
+    try std.testing.expectEqual(@as(i32, 55), try res.asI32());
 }
 
 test "WasmVm linear memory load and store" {
@@ -109,7 +111,7 @@ test "WasmVm linear memory load and store" {
         0x0B, // end
     };
     const res = try vm.executeFunction(&mem_code, &.{});
-    try std.testing.expectEqual(@as(i32, 0x12345678), res.toI32());
+    try std.testing.expectEqual(@as(i32, 0x12345678), try res.asI32());
 }
 
 test "WasmVm call instruction between functions" {
@@ -134,5 +136,5 @@ test "WasmVm call instruction between functions" {
     vm.module = &module;
     const code = try module.getFunctionCode(0);
     const res = try vm.executeFunction(code, &.{.{ .i32 = 21 }});
-    try std.testing.expectEqual(@as(i32, 42), res.toI32());
+    try std.testing.expectEqual(@as(i32, 42), try res.asI32());
 }

@@ -47,7 +47,7 @@ pub fn dispatchWasmHttp(module_raw: []const u8, method: []const u8, path: []cons
         if (has_digits) param_val = parsed;
     }
     const result = vm.executeFunction(code, &.{.{ .i32 = param_val }}) catch WasmValue{ .i32 = -1 };
-    const res_i32 = result.toI32();
+    const res_i32 = result.asI32() catch -1;
 
     var body_buf: [128]u8 = undefined;
     var num_buf: [32]u8 = undefined;
