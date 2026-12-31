@@ -60,6 +60,49 @@ const WinKernel32 = if (builtin.os.tag == .windows) struct {
     extern "kernel32" fn WaitForSingleObject(hHandle: std.os.windows.HANDLE, dwMilliseconds: std.os.windows.DWORD) callconv(.winapi) std.os.windows.DWORD;
 } else struct {};
 
+pub const WAIT_OBJECT_0: u32 = 0x00000000;
+pub const WAIT_ABANDONED: u32 = 0x00000080;
+pub const WAIT_TIMEOUT: u32 = 0x00000102;
+pub const WAIT_FAILED: u32 = 0xFFFFFFFF;
+
+pub const WindowsWorkerWaitError = error{
+    TerminateThreadFailed,
+    WaitTimeout,
+    WaitFailed,
+};
+
+pub const WindowsTerminateOps = struct {
+    terminateThread: *const fn (?*anyopaque) bool,
+    waitForThread: *const fn (?*anyopaque, u32) u32,
+    ctx: ?*anyopaque = null,
+};
+
+/// Validates a Win32 WaitForSingleObject return code after requesting worker termination.
+/// Any return code other than WAIT_OBJECT_0 leaves the worker's lifetime unconfirmed.
+pub fn checkWindowsThreadWait(wait_rc: u32) WindowsWorkerWaitError!void {
+    if (wait_rc == WAIT_OBJECT_0) return;
+    if (wait_rc == WAIT_TIMEOUT) return error.WaitTimeout;
+    return error.WaitFailed;
+}
+
+/// Terminates a Windows sandbox worker and waits up to `timeout_ms` for exit confirmation.
+pub fn terminateWindowsWorkerWithOps(timeout_ms: u32, ops: WindowsTerminateOps) WindowsWorkerWaitError!void {
+    if (!ops.terminateThread(ops.ctx)) return error.TerminateThreadFailed;
+    const wait_rc = ops.waitForThread(ops.ctx, timeout_ms);
+    try checkWindowsThreadWait(wait_rc);
+}
+
+/// Returns true only when worker termination is confirmed by WAIT_OBJECT_0 and the worker
+/// did not already signal completion (so reclaiming its Context reference cannot UAF/double-free).
+pub fn shouldReleaseWorkerContextAfterTerminate(
+    completed_futex: *const std.atomic.Value(u32),
+    timeout_ms: u32,
+    ops: WindowsTerminateOps,
+) WindowsWorkerWaitError!bool {
+    try terminateWindowsWorkerWithOps(timeout_ms, ops);
+    return completed_futex.load(.acquire) == 0;
+}
+
 const PosixPthread = if (builtin.os.tag != .windows and builtin.os.tag != .freestanding and builtin.os.tag != .wasi and builtin.link_libc) struct {
     extern "c" fn pthread_cancel(thread: std.Thread.Handle) c_int;
     extern "c" fn pthread_setcancelstate(state: c_int, oldstate: ?*c_int) c_int;
@@ -250,10 +293,25 @@ pub fn runSandboxed(
                 if (comptime builtin.os.tag == .windows) {
                     if (!ctx.in_allocator.load(.acquire) and ctx.completed_futex.load(.acquire) == 0) {
                         const h = thread.getHandle();
-                        _ = WinKernel32.TerminateThread(h, 0);
-                        _ = WinKernel32.WaitForSingleObject(h, 500);
+                        const WinOps = struct {
+                            fn terminate(raw: ?*anyopaque) bool {
+                                return WinKernel32.TerminateThread(raw.?, 0) != .FALSE;
+                            }
+
+                            fn wait(raw: ?*anyopaque, ms: u32) u32 {
+                                return WinKernel32.WaitForSingleObject(raw.?, ms);
+                            }
+                        };
+                        const ops = WindowsTerminateOps{
+                            .terminateThread = WinOps.terminate,
+                            .waitForThread = WinOps.wait,
+                            .ctx = h,
+                        };
+                        const release_worker = shouldReleaseWorkerContextAfterTerminate(&ctx.completed_futex, 500, ops) catch false;
                         thread.detach();
-                        ctx.release();
+                        if (release_worker) {
+                            ctx.release();
+                        }
                     } else {
                         thread.detach();
                     }
