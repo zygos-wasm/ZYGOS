@@ -185,6 +185,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/lean4_proof_assistant_test.zig", .step_name = "lean4-proof-assistant-test", .step_desc = "Run Lean 4 Formal Verification & Proof Assistant tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/v3_omnipresent_release_test.zig", .step_name = "v3-omnipresent-release-test", .step_desc = "Run Omnipresent Release tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/bindgen_escaping_test.zig", .step_name = "bindgen-escaping-test", .step_desc = "Run bindgen output escaping and benign identity tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/bindgen_name_collision_test.zig", .step_name = "bindgen-collision-test", .step_desc = "Run bindgen template and duplicate name collision tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/real_world_enterprise_workloads_test.zig", .step_name = "real-world-workloads-test", .step_desc = "Run Enterprise Real-World Workload Test Suite", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/sandbox_zero_day_audit_test.zig", .step_name = "sandbox-zero-day-audit-test", .step_desc = "Run Confidential Computing Sandbox Audit & Zero-Day Escape Test Suite", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/enterprise_sdk_bindings_test.zig", .step_name = "enterprise-sdk-test", .step_desc = "Run Enterprise SDK & Multilanguage FFI Contract Validation Test Suite", .install_bin = false, .in_test_step = true },

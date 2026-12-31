@@ -5,6 +5,7 @@ const types = @import("types.zig");
 const wit_parser = @import("component/wit_parser.zig");
 const capability = @import("wasi/preview3/capability.zig");
 pub const escape = @import("cli_bindgen_escape.zig");
+pub const collisions = @import("cli_bindgen_collisions.zig");
 
 pub const LanguageTarget = capability.LanguageTarget;
 pub const BindingValType = capability.BindingValType;
@@ -20,6 +21,16 @@ pub fn generateBindingsFromWasm(
     wasm_bytes: []const u8,
     target: LanguageTarget,
     module_name: []const u8,
+) ![]u8 {
+    return try generateBindingsFromWasmWithDiagnostic(allocator, wasm_bytes, target, module_name, null);
+}
+
+pub fn generateBindingsFromWasmWithDiagnostic(
+    allocator: std.mem.Allocator,
+    wasm_bytes: []const u8,
+    target: LanguageTarget,
+    module_name: []const u8,
+    diag_out: ?*?collisions.CollisionDiagnostic,
 ) ![]u8 {
     var dec = decoder.Decoder.init(wasm_bytes);
     var mod = try dec.decode(allocator);
@@ -83,11 +94,11 @@ pub fn generateBindingsFromWasm(
         }
     }
 
-    return try LanguageBindingAdapter.generateFromInterface(target, .{
+    return try LanguageBindingAdapter.generateFromInterfaceWithDiagnostic(target, .{
         .module_name = module_name,
         .imports = import_funcs.items,
         .exports = export_funcs.items,
-    }, allocator);
+    }, allocator, diag_out);
 }
 
 pub fn generateBindingsFromWit(
@@ -96,12 +107,22 @@ pub fn generateBindingsFromWit(
     target: LanguageTarget,
     fallback_name: []const u8,
 ) ![]u8 {
+    return try generateBindingsFromWitWithDiagnostic(allocator, wit_source, target, fallback_name, null);
+}
+
+pub fn generateBindingsFromWitWithDiagnostic(
+    allocator: std.mem.Allocator,
+    wit_source: []const u8,
+    target: LanguageTarget,
+    fallback_name: []const u8,
+    diag_out: ?*?collisions.CollisionDiagnostic,
+) ![]u8 {
     var parsed = try wit_parser.parseWitFile(allocator, wit_source);
     defer parsed.deinit();
     if (parsed.name.len == 0) {
-        return try LanguageBindingAdapter.generateStubs(target, fallback_name, allocator);
+        return try LanguageBindingAdapter.generateStubsWithDiagnostic(target, fallback_name, allocator, diag_out);
     }
-    return try LanguageBindingAdapter.generateFromWit(target, &parsed, allocator);
+    return try LanguageBindingAdapter.generateFromWitWithDiagnostic(target, &parsed, allocator, diag_out);
 }
 
 fn buildBindingFunc(
@@ -187,10 +208,22 @@ pub fn runBindgenCli(allocator: std.mem.Allocator, io: std.Io, args: []const []c
         try data.appendSlice(allocator, chunk[0..n]);
     }
 
-    const generated = if (std.mem.endsWith(u8, in_p, ".wit"))
-        try generateBindingsFromWit(allocator, data.items, target, mod_name)
+    var collision_diag: ?collisions.CollisionDiagnostic = null;
+    defer if (collision_diag) |*d| d.deinit(allocator);
+    const generated = (if (std.mem.endsWith(u8, in_p, ".wit"))
+        generateBindingsFromWitWithDiagnostic(allocator, data.items, target, mod_name, &collision_diag)
     else
-        try generateBindingsFromWasm(allocator, data.items, target, mod_name);
+        generateBindingsFromWasmWithDiagnostic(allocator, data.items, target, mod_name, &collision_diag)) catch |err| {
+        if (err == error.BindgenNameCollision) {
+            if (collision_diag) |*d| {
+                if (d.formatMessage(allocator)) |msg| {
+                    defer allocator.free(msg);
+                    std.debug.print("[Error] {s}\n", .{msg});
+                } else |_| {}
+            }
+        }
+        return err;
+    };
     defer allocator.free(generated);
 
     if (out_path) |op| {
@@ -203,6 +236,7 @@ pub fn runBindgenCli(allocator: std.mem.Allocator, io: std.Io, args: []const []c
 }
 
 pub fn emitCBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_ident: []const u8, mod_upper: []const u8, iface: BindingInterface) !void {
+    try collisions.validateC(allocator, mod_ident, mod_upper, iface, null);
     try w.writeAll("/* ZYGOS Auto-Generated C/C++ Bindings for ");
     try escape.writeCBlockComment(w, iface.module_name);
     try w.print(
@@ -339,6 +373,7 @@ pub fn emitCBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_ident:
 }
 
 pub fn emitPythonBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_ident: []const u8, iface: BindingInterface) !void {
+    try collisions.validatePython(allocator, mod_ident, iface, null);
     try w.writeAll("# ZYGOS Auto-Generated Python ctypes Bindings for ");
     try escape.writeLineComment(w, iface.module_name);
     try w.writeAll(
@@ -436,6 +471,7 @@ pub fn emitPythonBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_i
 }
 
 pub fn emitRustBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_ident: []const u8, iface: BindingInterface) !void {
+    try collisions.validateRust(allocator, mod_ident, iface, null);
     try w.writeAll("// ZYGOS Auto-Generated Rust FFI Bindings for ");
     try escape.writeLineComment(w, iface.module_name);
     try w.writeAll("\npub mod ");
@@ -563,6 +599,7 @@ pub fn emitRustBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_ide
 }
 
 pub fn emitGoBindings(w: *std.Io.Writer, allocator: std.mem.Allocator, mod_ident: []const u8, iface: BindingInterface) !void {
+    try collisions.validateGo(allocator, mod_ident, iface, null);
     try w.writeAll("// ZYGOS Auto-Generated Go cgo Bindings for ");
     try escape.writeLineComment(w, iface.module_name);
     try w.writeAll("\npackage ");
