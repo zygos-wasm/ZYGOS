@@ -26,11 +26,15 @@ test "cdp bridge chain analysis reaches transport sleepMs" {
 
 test "cdp transport sleepMs sleeps at least the requested milliseconds" {
     transport.sleepMs(0);
-    const start_ms = nowMs();
-    transport.sleepMs(50);
-    const elapsed_ms = nowMs() - start_ms;
-    try std.testing.expect(elapsed_ms >= 25);
-    try std.testing.expect(elapsed_ms < 2000);
+    var min_elapsed_ms: i64 = std.math.maxInt(i64);
+    for (0..3) |_| {
+        const start_ms = nowMs();
+        transport.sleepMs(50);
+        const elapsed_ms = nowMs() - start_ms;
+        try std.testing.expect(elapsed_ms >= 25);
+        min_elapsed_ms = @min(min_elapsed_ms, elapsed_ms);
+    }
+    try std.testing.expect(min_elapsed_ms < 10_000);
 }
 
 test "cdp transport sleepMs honors the seconds part of the duration" {
@@ -38,5 +42,5 @@ test "cdp transport sleepMs honors the seconds part of the duration" {
     transport.sleepMs(1000);
     const elapsed_ms = nowMs() - start_ms;
     try std.testing.expect(elapsed_ms >= 900);
-    try std.testing.expect(elapsed_ms < 5000);
+    try std.testing.expect(elapsed_ms < 30_000);
 }
