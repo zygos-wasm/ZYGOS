@@ -9,7 +9,7 @@
 
 **ZYGOS** is a modular, high-performance, and secure WebAssembly (WASM) runtime written from scratch in Zig. Engineered for embedding into system applications, game engines, and cloud-native sandboxed environments, ZYGOS offers a minimal memory footprint, a secure sandbox, and comprehensive debugging capabilities.
 
-> **Why ZYGOS?** Unlike monolithic runtimes, ZYGOS is written entirely in Zig — **the core interpreter and two-tier JIT engine are 100% LLVM-independent**, enabling deployment on bare-metal, microcontrollers, embedded systems, and WASM-in-WASM environments with zero external C/Rust dependencies (`1.945 MiB` / `2,039,808 B` `zygos.dll`, `5.478 MiB` / `5,744,128 B` standalone `zygos.exe` CLI on Windows x64 built with `zig build -Doptimize=ReleaseFast`). For server workloads requiring static compilation, an **optional Tier-3 LLVM AOT backend** can be enabled at build time (`-Dllvm=true`).
+> **Why ZYGOS?** Unlike monolithic runtimes, ZYGOS is written entirely in Zig — **the core interpreter and two-tier JIT engine are 100% LLVM-independent**, enabling deployment on bare-metal, microcontrollers, embedded systems, and WASM-in-WASM environments with zero external C/Rust dependencies (`2.049 MiB` / `2,148,864 B` `zygos.dll`, `6.251 MiB` / `6,555,136 B` standalone `zygos.exe` CLI on Windows x64 built with `zig build -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseFast`; on Linux x86_64 `ReleaseSmall`, `3.398 MiB` / `3,563,040 B` `zygos` CLI and `1.014 MiB` / `1,063,296 B` `libzygos.so`, measured at commit `3b16d82` with Zig `0.17.1`). For server workloads requiring static compilation, an **optional Tier-3 LLVM AOT backend** can be enabled at build time (`-Dllvm=true`).
 
 > **Status: under active development.** ZYGOS is pre-1.0. We audit our own 859-item master plan as the work lands: the current audit (2026-12-23) verifies **567 items as fully implemented and connected**, 19 as built but not yet wired end-to-end, and the remainder as partial or pending; the count moves as items close. The W3C WebAssembly spec suite runs green (19,367 assertions executed, 19,367 passing, 0 failures, 0 module load/instantiate errors, module failure gate OK with an empty known-failure list, measured 2026-12-14) and the test suite passes 422/422 steps and 1931/1939 tests (`zig build test`, measured 2026-12-25) with no failures; the 8 tests not run are skips. Every performance number in this README was reproduced by running it on the stated machine; anything not yet measured is not claimed.
 
@@ -190,10 +190,10 @@ A rigorous engineering evaluation recognizes that runtimes are tailored to disti
 
 | Engineering Dimension | **ZYGOS (Pure Zig)** | **Wasmtime (Cranelift/Rust)** | Rationale |
 |---|---|---|---|
-| **Static Binary Footprint** | **5.478 MiB** CLI (`5,744,128` B `zygos.exe`) / **1.945 MiB** DLL (`2,039,808` B `zygos.dll`) / **9.844 MiB** static lib (`10,322,348` B) in `ReleaseFast` Windows x64 | External Rust/Cranelift toolchain dependency | Measured from `zig build -Doptimize=ReleaseFast --summary all` artifacts ([benchmarks/logs/2026-12-08-benchmarks.log](benchmarks/logs/2026-12-08-benchmarks.log)) |
+| **Artifact Footprint** | Windows x64 `ReleaseFast`: **6.251 MiB** CLI (`6,555,136 B` `zygos.exe`) / **2.049 MiB** DLL (`2,148,864 B` `zygos.dll`) / **10.835 MiB** static lib (`11,361,748 B` `zygos_static.lib`); Linux x86_64 `ReleaseSmall`: **3.398 MiB** CLI (`3,563,040 B` `zygos`) / **1.014 MiB** shared lib (`1,063,296 B` `libzygos.so`) / **1.901 MiB** static lib (`1,993,558 B` `libzygos.a`) | External Rust/Cranelift toolchain dependency | Measured at commit `3b16d82` with Zig `0.17.1` (`ReleaseFast` on Linux ELF retains DWARF symbols unless stripped) |
 | **Cold Start Latency** | **28.45 µs** (41 B in-proc) / **1,256.00 µs** (29.5 KB in-proc) / **151.095 ms** (10 MiB) / **58.11 ms** CLI (`zygos run`) | **51.49 ms** CLI (`wasmtime run`) | Fast in-process decoder/instantiation; CLI subprocess latency currently slightly behind or tied with Wasmtime |
 | **Peak Loop Throughput** | **6.032 ms / 1M iters** (`144.38 M iters/sec` in `heavy-bench`) | **0.337 ms / 1M iters** marginal (Cranelift `-O3`) | Inline `lock add` PGO branch counters (unconditional when these numbers were measured; opt-in and off by default since 2026-12-13) + stack-frame locals/safepoints explain the measured JIT loop overhead (tracked in [BENCHMARKS.md](BENCHMARKS.md)) |
-| **Embedded / No-OS Target** | **Supported** (`16,852 B` `zygos_freestanding.wasm`, PAL) | Not Supported (Requires OS threads/MMU) | ZYGOS compiles to bare-metal and WASM-in-WASM targets |
+| **Embedded / No-OS Target** | **Supported** (`16,891 B` `zygos_freestanding.wasm` module; `125,748 B` `libzygos_freestanding.a` static lib via `zig build freestanding-wasm`, `ReleaseSmall`) | Not Supported (Requires OS threads/MMU) | ZYGOS compiles to bare-metal and WASM-in-WASM targets |
 | **Formal Verification** | **Lean 4 Proofs & Z3 SMT** | VeriWasm (external tool) | Lean 4 theorem definitions/kernel harness and SMT-LIB2 equivalence exporter |
 | **Interactive Debugging** | **Embedded TCP GDB RSP Server** | External unwinder / CLI | Native GDB/LLDB remote debugging server |
 
@@ -204,7 +204,7 @@ A rigorous engineering evaluation recognizes that runtimes are tailored to disti
 | Feature | **ZYGOS** | Wasmtime | Wasmer | wasm3 |
 |---|:---:|:---:|:---:|:---:|
 | Implementation Language | Zig 0.17.1 | Rust | Rust | C |
-| Zero External Dependencies | Yes (`5.478 MiB` `zygos.exe`) | No | No | Yes |
+| Zero External Dependencies | Yes (`6.251 MiB` `zygos.exe` Win x64 `ReleaseFast`; `3.398 MiB` `zygos` Linux x86_64 `ReleaseSmall`) | No | No | Yes |
 | W3C WebAssembly Core 2.0/3.0 | Yes (`19,367/19,367` executed assertions across `97` manifests) | Yes | Yes | Partial |
 | WasmFX (Native Fibers) | Yes (callee-saved x86_64/ARM64) | Partial | No | No |
 | Wasm Threads (Shared Memory) | Yes (`@cmpxchgStrong`, WaitOnAddress/futex) | Yes | Yes | No |
@@ -219,7 +219,7 @@ A rigorous engineering evaluation recognizes that runtimes are tailored to disti
 | Snapshotting (Memory CoW) | Yes (VirtualAlloc/mmap) | Partial | No | No |
 | OCI / Containerd | Native OCI lifecycle CLI | Via runwasi | Via runwasi | No |
 | Embedded (no-OS / bare-metal) | Yes (PAL abstraction) | No | No | Yes |
-| Static library size | `9.844 MiB` (`10,322,348 B` `zygos_static.lib`, Windows `ReleaseFast`) | — | — | — |
+| Static library size | `10.835 MiB` (`11,361,748 B` `zygos_static.lib`, Windows x64 `ReleaseFast`) / `1.901 MiB` (`1,993,558 B` `libzygos.a`, Linux x86_64 `ReleaseSmall`) / `1.293 MiB` (`1,356,320 B` `libzygos.a`, Linux x86_64 `ReleaseSmall -Dpure-interpreter=true`) | — | — | — |
 | C FFI (zero-copy) | Yes | Yes | Yes | Yes |
 
 ---

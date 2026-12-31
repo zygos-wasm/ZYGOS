@@ -89,7 +89,7 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
 
     const wasm_freestanding_minimal = b.option(bool, "wasm-freestanding-minimal", "Build minimal freestanding WASM profile without JIT/AOT and optimized for 64KB page") orelse false;
-    const pure_interpreter = wasm_freestanding_minimal or (b.option(bool, "pure-interpreter", "Disable JIT and AOT compiler tiers for a tiny binary footprint (<150KB)") orelse false);
+    const pure_interpreter = wasm_freestanding_minimal or (b.option(bool, "pure-interpreter", "Disable JIT and AOT compiler tiers for a smaller interpreter-only binary (Linux x86_64 ReleaseSmall: ~2.61 MiB CLI, ~1.29 MiB static lib, ~715 KiB shared lib)") orelse false);
     const link_llvm = if (pure_interpreter) false else (b.option(bool, "llvm", "Link against system LLVM library for AOT compilation") orelse false);
 
     const DispatchStrategy = enum { direct_threaded, switch_loop };

@@ -84,15 +84,41 @@ Measured across `n = 3` runs each (`heavy_cloud_disadvantage_bench.exe`, `sightg
 
 ## 5. Build Artifacts (`ReleaseFast`) & Spec Conformance (`ReleaseSafe`)
 
-### Artifact Sizes (`zig build -Doptimize=ReleaseFast --summary all`)
+### Artifact Sizes
+
+Measured at commit `3b16d82` with Zig `0.17.1`.
+
+#### Windows x64 (`zig build -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseFast --summary all`)
 
 | Artifact | Exact Bytes | Binary Size (`MiB`) | Decimal Size (`MB`) |
 |---|---:|---:|---:|
-| `zig-out/bin/zygos.dll` | `2,039,808` | `1.945 MiB` | `2.04 MB` |
-| `zig-out/bin/zygos.exe` | `5,744,128` | `5.478 MiB` | `5.744 MB` |
-| `zig-out/lib/zygos_static.lib` | `10,322,348` | `9.844 MiB` | `10.322 MB` |
-| `zig-out/lib/zygos.lib` (import lib) | `20,284` | `0.019 MiB` | `0.02 MB` |
-| `zig-out/bin/zygos_freestanding.wasm` | `16,852` | `0.016 MiB` | `0.017 MB` |
+| `zig-out/bin/zygos.dll` | `2,148,864` | `2.049 MiB` | `2.149 MB` |
+| `zig-out/bin/zygos.exe` | `6,555,136` | `6.251 MiB` | `6.555 MB` |
+| `zig-out/lib/zygos_static.lib` | `11,361,748` | `10.835 MiB` | `11.362 MB` |
+| `zig-out/lib/zygos.lib` (import lib) | `20,528` | `0.020 MiB` | `0.021 MB` |
+
+#### Linux x86_64 (`zig build -Doptimize=ReleaseSmall --summary all`)
+
+| Artifact | Exact Bytes | Binary Size (`MiB`) | Decimal Size (`MB`) |
+|---|---:|---:|---:|
+| `zig-out/bin/zygos` | `3,563,040` | `3.398 MiB` | `3.563 MB` |
+| `zig-out/lib/libzygos.so` | `1,063,296` | `1.014 MiB` | `1.063 MB` |
+| `zig-out/lib/libzygos.a` | `1,993,558` | `1.901 MiB` | `1.994 MB` |
+
+With `-Dpure-interpreter=true`:
+
+| Artifact | Exact Bytes | Binary Size (`MiB`) | Decimal Size (`MB`) |
+|---|---:|---:|---:|
+| `zig-out/bin/zygos` | `2,738,904` | `2.612 MiB` | `2.739 MB` |
+| `zig-out/lib/libzygos.so` | `731,776` | `0.698 MiB` | `0.732 MB` |
+| `zig-out/lib/libzygos.a` | `1,356,320` | `1.293 MiB` | `1.356 MB` |
+
+#### Freestanding (`zig build freestanding-wasm`, `wasm32-freestanding`, `ReleaseSmall`)
+
+| Artifact | Exact Bytes | Binary Size (`MiB`) | Decimal Size (`MB`) |
+|---|---:|---:|---:|
+| `zig-out/bin/zygos_freestanding.wasm` | `16,891` | `0.016 MiB` | `0.017 MB` |
+| `zig-out/lib/libzygos_freestanding.a` | `125,748` | `0.120 MiB` | `0.126 MB` |
 
 ### Conformance (W3C Official Spec Testsuite — Uncached `ReleaseSafe` Run)
 
