@@ -260,8 +260,9 @@ pub fn emitPrefixOp(
                     }
                 },
                 10 => { // memory.copy
-                    _ = try dec.readByte();
-                    _ = try dec.readByte();
+                    const dst_mem_idx = try dec.readVarUint(u32);
+                    const src_mem_idx = try dec.readVarUint(u32);
+                    if (dst_mem_idx != 0 or src_mem_idx != 0) return error.UnsupportedOpcode;
                     if (vstack.items.len >= 3) {
                         const len = vstack.pop().?;
                         const src_addr = vstack.pop().?;
@@ -276,7 +277,8 @@ pub fn emitPrefixOp(
                     }
                 },
                 11 => { // memory.fill
-                    _ = try dec.readByte();
+                    const dst_mem_idx = try dec.readVarUint(u32);
+                    if (dst_mem_idx != 0) return error.UnsupportedOpcode;
                     if (vstack.items.len >= 3) {
                         const len = vstack.pop().?;
                         const val = vstack.pop().?;
@@ -563,8 +565,9 @@ pub fn emitPrefixOp(
             switch (sub_op) {
                 0x00 => { // memory.atomic.notify
                     const align_val = try dec.readVarUint(u32);
-                    const offset = try dec.readVarUint(u32);
-                    _ = align_val;
+                    const mem_idx: u32 = if ((align_val & 0x40) != 0) try dec.readVarUint(u32) else 0;
+                    const offset = try dec.readVarUint(u64);
+                    if (mem_idx != 0) return error.UnsupportedOpcode;
                     if (vstack.items.len >= 2) {
                         const count = vstack.pop().?;
                         const address = vstack.pop().?;
@@ -582,8 +585,9 @@ pub fn emitPrefixOp(
                 },
                 0x01 => { // memory.atomic.wait32
                     const align_val = try dec.readVarUint(u32);
-                    const offset = try dec.readVarUint(u32);
-                    _ = align_val;
+                    const mem_idx: u32 = if ((align_val & 0x40) != 0) try dec.readVarUint(u32) else 0;
+                    const offset = try dec.readVarUint(u64);
+                    if (mem_idx != 0 or offset > std.math.maxInt(u32)) return error.UnsupportedOpcode;
                     if (vstack.items.len >= 3) {
                         const timeout = vstack.pop().?;
                         const expected = vstack.pop().?;
@@ -596,7 +600,7 @@ pub fn emitPrefixOp(
                             .src1 = .{ .vreg = address },
                             .src2 = .{ .vreg = expected },
                             .extra = timeout,
-                            .alignment = offset,
+                            .alignment = @intCast(offset),
                         });
                         try vstack.append(dst);
                     }

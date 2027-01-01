@@ -120,6 +120,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/i8x16_shuffle_jit_test.zig", .step_name = "i8x16-shuffle-jit-test", .step_desc = "Run i8x16.shuffle JIT presence and value tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/x86_encoder_prefix_order_test.zig", .step_name = "x86-encoder-prefix-order-test", .step_desc = "Run x86-64 encoder legacy-prefix order tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/jit_bce_test.zig", .step_name = "bce-test", .step_desc = "Run Static Bounds Check Elimination tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/jit_multi_memory_bce_test.zig", .step_name = "multi-memory-bce-test", .step_desc = "Run multi-memory SSA and BCE regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/cluster_fuzz_harness.zig", .step_name = "cluster-fuzz-test", .step_desc = "Run Cluster Fuzz Harness tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/fuzz_regression_replay.zig", .step_name = "fuzz-replay-test", .step_desc = "Run Fuzz Regression Replay tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/deterministic_replay_test.zig", .step_name = "replay-test", .step_desc = "Run Deterministic Replay tests", .install_bin = false, .in_test_step = true },
