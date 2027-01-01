@@ -463,38 +463,45 @@ test "Adversarial BCE Loop: Rejects Wraparound Step, Unknown Signed Lower Bound,
 test "Static BCE Benchmark Loop: Zero Bounds Check Overhead in Counted Memory Sweep" {
     const allocator = std.testing.allocator;
 
-    var cfg = ControlFlowGraph.init(allocator);
-    defer cfg.deinit();
-
-    const entry = try cfg.newBlock();
-    const header = try cfg.newBlock();
-    const exit_blk = try cfg.newBlock();
-    try cfg.addEdge(entry, header);
-    try cfg.addEdge(header, header);
-    try cfg.addEdge(header, exit_blk);
-
-    try cfg.getBlock(entry).instructions.append(.{ .op = .const_i32, .dst = .{ .vreg = 1 }, .src1 = .{ .imm_i32 = 0 } });
-    try cfg.getBlock(entry).instructions.append(.{ .op = .jump, .extra = header });
-
-    const b_header = cfg.getBlock(header);
-    b_header.is_loop_header = true;
-    try b_header.instructions.append(.{ .op = .phi, .dst = .{ .vreg = 2 }, .src1 = .{ .vreg = 1 }, .src2 = .{ .vreg = 4 } });
-    try b_header.instructions.append(.{ .op = .i32_load, .dst = .{ .vreg = 3 }, .src1 = .{ .vreg = 2 }, .extra = 0 });
-    try b_header.instructions.append(.{ .op = .i32_add, .dst = .{ .vreg = 4 }, .src1 = .{ .vreg = 2 }, .src2 = .{ .imm_i32 = 4 } });
-    try b_header.instructions.append(.{ .op = .i32_lt_u, .dst = .{ .vreg = 5 }, .src1 = .{ .vreg = 4 }, .src2 = .{ .imm_i32 = 4096 } });
-    try b_header.instructions.append(.{ .op = .branch_if, .src1 = .{ .vreg = 5 }, .extra = header });
-    b_header.terminator = .branch;
-    b_header.successors = .{ header, exit_blk };
-
-    var min_ns: u64 = std.math.maxInt(u64);
+    // The pass mutates the CFG it runs on, so each timed round
+    // builds a fresh one, and the bound is asserted on the best
+    // round -- the same shape as the other latency checks in the
+    // suite. The pass itself measures ~145 us quiet and up to
+    // ~256 us with every core busy, against a 50 ms bound: a
+    // single-shot timing fails only if the thread is descheduled
+    // for the whole bound inside that one window, while a pass
+    // that genuinely regressed past the bound fails every round.
+    var min_elapsed_ns: u64 = std.math.maxInt(u64);
     for (0..5) |_| {
-        b_header.instructions.items[1].skip_bounds_check = false;
+        var cfg = ControlFlowGraph.init(allocator);
+        defer cfg.deinit();
+
+        const entry = try cfg.newBlock();
+        const header = try cfg.newBlock();
+        const exit_blk = try cfg.newBlock();
+        try cfg.addEdge(entry, header);
+        try cfg.addEdge(header, header);
+        try cfg.addEdge(header, exit_blk);
+
+        try cfg.getBlock(entry).instructions.append(.{ .op = .const_i32, .dst = .{ .vreg = 1 }, .src1 = .{ .imm_i32 = 0 } });
+        try cfg.getBlock(entry).instructions.append(.{ .op = .jump, .extra = header });
+
+        const b_header = cfg.getBlock(header);
+        b_header.is_loop_header = true;
+        try b_header.instructions.append(.{ .op = .phi, .dst = .{ .vreg = 2 }, .src1 = .{ .vreg = 1 }, .src2 = .{ .vreg = 4 } });
+        try b_header.instructions.append(.{ .op = .i32_load, .dst = .{ .vreg = 3 }, .src1 = .{ .vreg = 2 }, .extra = 0 });
+        try b_header.instructions.append(.{ .op = .i32_add, .dst = .{ .vreg = 4 }, .src1 = .{ .vreg = 2 }, .src2 = .{ .imm_i32 = 4 } });
+        try b_header.instructions.append(.{ .op = .i32_lt_u, .dst = .{ .vreg = 5 }, .src1 = .{ .vreg = 4 }, .src2 = .{ .imm_i32 = 4096 } });
+        try b_header.instructions.append(.{ .op = .branch_if, .src1 = .{ .vreg = 5 }, .extra = header });
+        b_header.terminator = .branch;
+        b_header.successors = .{ header, exit_blk };
+
         const t0 = zygos.telemetry.getNsTimestamp();
         const eliminated = try bce.eliminateBoundsChecksStatic(allocator, &cfg, 65536);
         const elapsed_ns = zygos.telemetry.getNsTimestamp() -| t0;
         try std.testing.expectEqual(@as(usize, 1), eliminated);
         try std.testing.expectEqual(true, b_header.instructions.items[1].skip_bounds_check);
-        min_ns = @min(min_ns, elapsed_ns);
+        min_elapsed_ns = @min(min_elapsed_ns, elapsed_ns);
     }
-    try std.testing.expect(min_ns < 500_000_000);
+    try std.testing.expect(min_elapsed_ns < 50_000_000);
 }

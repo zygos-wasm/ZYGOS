@@ -6,6 +6,10 @@ pub const TestEntry = struct {
     step_desc: ?[]const u8 = null,
     install_bin: bool = false,
     in_test_step: bool = true,
+    /// Per-entry optimize mode. Null follows the build-wide mode; an
+    /// entry whose measured cost belongs to optimized code pins its
+    /// own mode so the default gate build keeps it on that path.
+    optimize_override: ?std.builtin.OptimizeMode = null,
 };
 
 pub const test_suite_entries = [_]TestEntry{
@@ -200,6 +204,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/tenant_quota_isolation_test.zig", .step_name = "tenant-quota-test", .step_desc = "Run Granular Tenant Quota & Process Isolation (cgroups v2 / Job Objects) tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/unikernel_test.zig", .step_name = "unikernel-test", .step_desc = "Run Bare-Metal Unikernel Ring 0, UEFI Bootloader & VirtIO-Net tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/zkwasm_stark_test.zig", .step_name = "zkwasm-test", .step_desc = "Run zkWASM Goldilocks STARK & FRI Zero-Knowledge Proof tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/zkwasm_scaling_test.zig", .step_name = "zkwasm-scaling-test", .step_desc = "Run zkWASM STARK proof-size scaling tests in an optimized build", .install_bin = false, .in_test_step = true, .optimize_override = .ReleaseSafe },
     .{ .file = "tests/zkwasm_soundness_test.zig", .step_name = "zkwasm-soundness-test", .step_desc = "Run zkWASM adversarial soundness regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/neuro_jit_test.zig", .step_name = "neuro-jit-test", .step_desc = "Run Neuro-Symbolic JIT (GNN INT8, E-Graph, Ext-TSP, DB Workload) tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/tail_call_test.zig", .step_name = "tail-call-test", .step_desc = "Run Wasm tail-call (return_call / return_call_indirect) tests", .install_bin = false, .in_test_step = true },
@@ -233,7 +238,7 @@ pub fn registerTests(
             .root_module = b.createModule(.{
                 .root_source_file = b.path(entry.file),
                 .target = target,
-                .optimize = optimize,
+                .optimize = entry.optimize_override orelse optimize,
                 .strip = if (strip_tests) true else null,
             }),
             .filters = test_filters,

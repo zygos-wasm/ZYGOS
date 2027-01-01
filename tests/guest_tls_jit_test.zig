@@ -259,8 +259,20 @@ fn dummyGate(
 // probe through the dispatcher on the worker's own OS thread. The helper
 // behind the compiled probe must resolve the worker's thread, exactly as
 // the interpreter's own tls_base read in the same worker does.
+//
+// With parties > 1 the gate is also a barrier: the first worker to
+// arrive waits inside the gate until every party has arrived, so while
+// any of them is reading its block through the compiled probe, all of
+// them are alive and holding their blocks at the same time. A test that
+// wants to assert the workers' blocks are distinct needs that overlap;
+// without it, a worker that exits first has its block recycled to the
+// next one (the allocator's designed behavior) and any fixed pair of
+// addresses is a guess about the schedule, not a fact.
 const GateCtx = struct {
     disp: *disp_jit.JitDispatcher,
+    parties: u32 = 2,
+    arrived: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    barrier_failed: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
     fn gate(
         userdata: ?*anyopaque,
@@ -272,6 +284,22 @@ const GateCtx = struct {
         _ = alloc;
         _ = args;
         const self: *@This() = @ptrCast(@alignCast(userdata.?));
+        if (self.parties > 1) {
+            const seen = self.arrived.fetchAdd(1, .acq_rel) + 1;
+            if (seen < self.parties) {
+                // Bounded spin, the same shape as the waits in the
+                // tests below. Expiry does not deadlock the worker:
+                // it records the failure and reads its block anyway,
+                // and the host side asserts the barrier held.
+                var spins: usize = 0;
+                while (self.arrived.load(.acquire) < self.parties and spins < 50_000_000) : (spins += 1) {
+                    std.atomic.spinLoopHint();
+                }
+                if (self.arrived.load(.acquire) < self.parties) {
+                    self.barrier_failed.store(true, .release);
+                }
+            }
+        }
         const value = self.disp.invoke(store, 1, &.{}) catch return error.RuntimePanic;
         results[0] = .{ .i32 = @intCast(value) };
     }
@@ -339,19 +367,135 @@ test "guest TLS JIT - spawned workers read their own block through compiled code
     }
     try std.testing.expectEqual(@as(i32, 0), store.thread_manager.active_count.load(.acquire));
 
-    // The arena grew to two pages and both blocks carry the template.
-    try std.testing.expectEqual(@as(usize, 131072), data.len);
-    try std.testing.expectEqualSlices(u8, &.{ 0xAA, 0xBB, 0xCC, 0xDD }, data[65536..65540]);
-    try std.testing.expectEqualSlices(u8, &.{ 0xAA, 0xBB, 0xCC, 0xDD }, data[65600..65604]);
+    // The gate barrier held: both workers were inside the gate at the
+    // same time, so both blocks were allocated simultaneously.
+    try std.testing.expect(!gate_ctx.barrier_failed.load(.acquire));
+    try std.testing.expectEqual(@as(u32, 2), gate_ctx.arrived.load(.acquire));
 
-    // Main context: the static base. Workers: their own blocks, and the
-    // value that arrived through the compiled probe equals the value the
-    // interpreter read in the same worker.
+    // Main context: the static base.
     try std.testing.expectEqual(@as(u32, 1024), readWord(data, 2096));
-    try std.testing.expectEqual(@as(u32, 65536), readWord(data, 2048));
-    try std.testing.expectEqual(@as(u32, 65600), readWord(data, 2052));
-    try std.testing.expectEqual(@as(u32, 65536), readWord(data, 2064));
-    try std.testing.expectEqual(@as(u32, 65600), readWord(data, 2068));
+
+    // Per worker: the value that arrived through the compiled probe
+    // equals the base the interpreter read in that same worker, and
+    // the template is present at that base. No address is presumed:
+    // each worker is checked against its own recorded base.
+    const base_0 = readWord(data, 2048);
+    const base_1 = readWord(data, 2052);
+    try std.testing.expectEqual(base_0, readWord(data, 2064));
+    try std.testing.expectEqual(base_1, readWord(data, 2068));
+    try std.testing.expectEqualSlices(u8, &.{ 0xAA, 0xBB, 0xCC, 0xDD }, data[base_0..][0..4]);
+    try std.testing.expectEqualSlices(u8, &.{ 0xAA, 0xBB, 0xCC, 0xDD }, data[base_1..][0..4]);
+
+    // The blocks are distinct. This is only asserted now, under the
+    // barrier: the two workers were alive at the same time, so neither
+    // block could have been recycled from the other. Two live blocks
+    // of 64 bytes also force the arena to its second page.
+    try std.testing.expect(base_0 != base_1);
+    try std.testing.expectEqual(@as(usize, 131072), data.len);
+}
+
+// ---------------------------------------------------------------------------
+// Module A2: module A with a different entry shape. Same memory, TLS
+// declaration, template, probe and worker, but "main" has type
+// (i32) -> i32 and spawns exactly one worker, with the argument it was
+// invoked with. The host can therefore run the two workers strictly
+// one after another, draining the thread manager in between: the
+// interleaving under which the allocator hands the second worker the
+// block the first one released.
+// ---------------------------------------------------------------------------
+const tls_a2_wasm = [_]u8{
+    0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x0E, 0x03, 0x60, 0x00, 0x01, 0x7F, 0x60,
+    0x01, 0x7F, 0x00, 0x60, 0x01, 0x7F, 0x01, 0x7F,
+    0x02, 0x0C, 0x01, 0x03, 0x65, 0x6E, 0x76, 0x04,
+    0x67, 0x61, 0x74, 0x65, 0x00, 0x00, 0x03, 0x04,
+    0x03, 0x00, 0x01, 0x02, 0x05, 0x04, 0x01, 0x03,
+    0x01, 0x04, 0x06, 0x12, 0x03, 0x7F, 0x00, 0x41,
+    0xC0, 0x00, 0x0B, 0x7F, 0x00, 0x41, 0x10, 0x0B,
+    0x7F, 0x00, 0x41, 0x80, 0x08, 0x0B, 0x07, 0x38,
+    0x05, 0x05, 0x70, 0x72, 0x6F, 0x62, 0x65, 0x00,
+    0x01, 0x04, 0x6D, 0x61, 0x69, 0x6E, 0x00, 0x03,
+    0x0A, 0x5F, 0x5F, 0x74, 0x6C, 0x73, 0x5F, 0x73,
+    0x69, 0x7A, 0x65, 0x03, 0x00, 0x0B, 0x5F, 0x5F,
+    0x74, 0x6C, 0x73, 0x5F, 0x61, 0x6C, 0x69, 0x67,
+    0x6E, 0x03, 0x01, 0x0A, 0x5F, 0x5F, 0x74, 0x6C,
+    0x73, 0x5F, 0x62, 0x61, 0x73, 0x65, 0x03, 0x02,
+    0x0A, 0x5A, 0x03, 0x04, 0x00, 0xFE, 0x51, 0x0B,
+    0x39, 0x01, 0x01, 0x7F, 0xFE, 0x51, 0x21, 0x01,
+    0x41, 0x80, 0x10, 0x20, 0x00, 0x41, 0x04, 0x6C,
+    0x6A, 0x20, 0x01, 0xFE, 0x17, 0x02, 0x00, 0x10,
+    0x00, 0x21, 0x01, 0x41, 0x90, 0x10, 0x20, 0x00,
+    0x41, 0x04, 0x6C, 0x6A, 0x20, 0x01, 0xFE, 0x17,
+    0x02, 0x00, 0x41, 0xA0, 0x10, 0x20, 0x00, 0x41,
+    0x04, 0x6C, 0x6A, 0x41, 0x01, 0xFE, 0x17, 0x02,
+    0x00, 0x0B, 0x19, 0x01, 0x01, 0x7F, 0xFE, 0x51,
+    0x21, 0x01, 0x41, 0xB0, 0x10, 0x20, 0x01, 0xFE,
+    0x17, 0x02, 0x00, 0x20, 0x00, 0xFE, 0x50, 0x02,
+    0x1A, 0x41, 0x00, 0x0B, 0x0B, 0x0B, 0x01, 0x00,
+    0x41, 0x80, 0x08, 0x0B, 0x04, 0xAA, 0xBB, 0xCC,
+    0xDD,
+};
+
+test "guest TLS JIT - workers spawned one at a time read their own block through compiled code" {
+    if (builtin.cpu.arch != .x86_64) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+
+    var mod = try zygos.parseAndValidate(allocator, &tls_a2_wasm);
+    defer mod.deinit();
+    var store = zygos.Store.init(allocator);
+    defer store.deinit();
+
+    const disp = try disp_jit.compileModuleJit(allocator, &mod, false);
+    defer {
+        if (disp.decRef()) {
+            disp.deinit();
+            allocator.destroy(disp);
+        }
+    }
+    try std.testing.expect(isCompiled(disp, 1));
+
+    // One worker in flight at a time: the gate must not wait for a
+    // second arrival in this test.
+    var gate_ctx = GateCtx{ .disp = disp, .parties = 1 };
+    var linker = zygos.Linker.init(allocator);
+    defer linker.deinit();
+    const gate_ft = types.FuncType{ .params = &.{}, .results = &.{.i32} };
+    const gate_addr = try zygos.vm.createHostFunction(allocator, &store, gate_ft, GateCtx.gate, &gate_ctx);
+    try linker.define("env", "gate", .{ .func = gate_addr });
+
+    const inst = try zygos.instantiate(allocator, &store, &mod, &linker);
+    defer inst.deinit();
+    store.active_instance = inst;
+    disp.attachToStore(&store);
+    defer disp.detachFromStore(&store);
+
+    // Spawn worker 0 alone and let it exit completely before worker 1
+    // is spawned. The allocator is then free to hand worker 1 the
+    // block worker 0 released (and does, by design); the assertions
+    // only ask that each worker's gate value matches the base that
+    // same worker recorded, with the template present at that base.
+    // The memory slice is re-read every round: growing the arena can
+    // replace the buffer behind it.
+    for (0..2) |round| {
+        const arg: i32 = @intCast(round);
+        const res = try inst.invokeFunctionName(allocator, &store, "main", &.{.{ .i32 = arg }});
+        defer allocator.free(res);
+        try std.testing.expectEqual(@as(i32, 0), res[0].i32);
+
+        var spins: usize = 0;
+        while (store.thread_manager.active_count.load(.acquire) != 0 and spins < 50_000_000) : (spins += 1) {
+            std.atomic.spinLoopHint();
+        }
+        try std.testing.expectEqual(@as(i32, 0), store.thread_manager.active_count.load(.acquire));
+
+        const data = store.mems.items[inst.mem_addrs[0]].data;
+        const base = readWord(data, 2048 + round * 4);
+        try std.testing.expect(base != 0);
+        try std.testing.expectEqual(@as(u32, 1), readFlag(data, 2080 + round * 4));
+        try std.testing.expectEqual(base, readWord(data, 2064 + round * 4));
+        try std.testing.expectEqualSlices(u8, &.{ 0xAA, 0xBB, 0xCC, 0xDD }, data[base..][0..4]);
+        try std.testing.expectEqual(@as(u32, 1024), readWord(data, 2096));
+    }
 }
 
 test "guest TLS JIT - memory64 probe returns the full 64-bit static base" {
