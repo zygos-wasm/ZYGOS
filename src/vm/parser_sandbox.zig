@@ -354,6 +354,60 @@ pub fn runSandboxed(
     }
 }
 
+pub const PosixWaitOutcome = union(enum) {
+    reaped: i32,
+    interrupted,
+    failed,
+};
+
+pub const PosixReapOps = struct {
+    waitOnce: *const fn (?*anyopaque, i32, *i32) PosixWaitOutcome,
+    ctx: ?*anyopaque = null,
+};
+
+/// Reaps a terminated POSIX child process, retrying on EINTR until collected
+/// or failing loudly if the wait fails or returns an unexpected child PID.
+pub fn reapPosixChildWithOps(pid: i32, status: *i32, ops: PosixReapOps) error{SandboxWaitFailed}!void {
+    while (true) {
+        switch (ops.waitOnce(ops.ctx, pid, status)) {
+            .interrupted => continue,
+            .reaped => |w| {
+                if (w == pid) return;
+                return error.SandboxWaitFailed;
+            },
+            .failed => return error.SandboxWaitFailed,
+        }
+    }
+}
+
+/// Blocking waitpid wrapper with EINTR retry for reclaiming forked OOP sandbox workers.
+pub fn reapPosixChild(pid: i32, status: *i32) error{SandboxWaitFailed}!void {
+    if (comptime builtin.os.tag != .linux and builtin.os.tag != .macos) {
+        return error.SandboxWaitFailed;
+    }
+
+    const PosixOps = struct {
+        fn waitOnce(_: ?*anyopaque, target_pid: i32, out_status: *i32) PosixWaitOutcome {
+            if (comptime builtin.link_libc) {
+                const w = std.c.waitpid(target_pid, out_status, 0);
+                if (w < 0) {
+                    const err: std.posix.E = @fromBackingInt(@intCast(std.c._errno().*));
+                    if (err == .INTR) return .interrupted;
+                    return .failed;
+                }
+                return .{ .reaped = w };
+            } else {
+                const raw = std.os.linux.waitpid(target_pid, @ptrCast(out_status), 0);
+                const err = std.os.linux.errno(raw);
+                if (err == .INTR) return .interrupted;
+                if (err != .SUCCESS) return .failed;
+                return .{ .reaped = @as(i32, @bitCast(@as(u32, @truncate(raw)))) };
+            }
+        }
+    };
+    return reapPosixChildWithOps(pid, status, .{ .waitOnce = PosixOps.waitOnce });
+}
+
 /// Out-of-Process (OOP) Sandbox Manager for Untrusted Bytecode Parsing & Decoding.
 /// Enforces process-level isolation with restricted Job Objects (Windows) or fork/exec (Linux),
 /// ensuring segmentation faults, stack overflows, or memory corruption in the parser NEVER crash the host.
@@ -534,11 +588,7 @@ pub const OopSandboxManager = struct {
 
                     if (time_helpers.getMilliTimestamp() - start_t > self.timeout_ms) {
                         _ = std.posix.kill(pid, std.posix.SIG.KILL) catch {};
-                        if (comptime builtin.link_libc) {
-                            _ = std.c.waitpid(pid, &status, 0);
-                        } else {
-                            _ = std.os.linux.waitpid(pid, @ptrCast(&status), 0);
-                        }
+                        try reapPosixChild(pid, &status);
                         return error.SandboxTimeout;
                     }
                     futex_helpers.timedWait(shared_futex, 0, 5);
