@@ -278,10 +278,18 @@ test "Phase 23 - EpochManager background thread increments epoch" {
 
     const initial = mgr.getEpochPtr().*;
 
-    // Wait 25ms — should see at least 1 increment
-    sleepMs(25);
-
+    // Poll for the background thread's first increment instead of
+    // sleeping a fixed span and hoping the tick landed inside it:
+    // the period is 5 ms, but under load the thread's first run
+    // can be delayed past any fixed guess.
+    var waited_ms: usize = 0;
+    while (mgr.getEpochPtr().* <= initial and waited_ms < 5000) : (waited_ms += 5) {
+        sleepMs(5);
+    }
     const after = mgr.getEpochPtr().*;
+    if (after <= initial) {
+        std.debug.print("[phase23] epoch did not advance within 5000 ms (initial={d})\n", .{initial});
+    }
     try std.testing.expect(after > initial);
     try std.testing.expect(after >= 1);
 }
