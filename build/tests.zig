@@ -143,6 +143,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/bg_jit_test.zig", .step_name = "bg-jit-test", .step_desc = "Run Background JIT Compilation tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/tier3_bridge_uaf_test.zig", .step_name = "tier3-bridge-uaf-test", .step_desc = "Run Tier-3 bridge VmContext memory ownership tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/webgpu_test.zig", .step_name = "webgpu-test", .step_desc = "Run WASI-WebGPU Zero-Copy Bridge tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/dx12_fence_identity_test.zig", .step_name = "dx12-fence-identity-test", .step_desc = "Run DX12 fence wait error propagation and DXGI adapter identity tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/phase30_test.zig", .step_name = "exec-concurrency-test", .step_desc = "Run tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/tlab_lockfree_stress_test.zig", .step_name = "tlab-test", .step_desc = "Run TLAB Lock-Free Stress tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/lockfree_concurrency_test.zig", .step_name = "lockfree-test", .step_desc = "Run Lock-Free Concurrency & Futex tests", .install_bin = false, .in_test_step = true },
