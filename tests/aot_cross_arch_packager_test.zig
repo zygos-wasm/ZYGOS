@@ -95,8 +95,17 @@ test "packageWasmExecutable refuses silent raw fallback and creates no artifact"
 
     const empty_path = try tmpFilePath(allocator, &tmp, "empty.elf");
     defer allocator.free(empty_path);
+    // The x86_64 target is producible only on x86_64 hosts: there the
+    // request reaches packaging and the missing entry decides. On any
+    // other host the packager refuses the request itself with
+    // TargetArchitectureMismatch before entry resolution. Both are hard
+    // refusals and neither may create an artifact.
+    const empty_expected: anyerror = if (builtin.cpu.arch == .x86_64)
+        error.NoEntryFunction
+    else
+        error.TargetArchitectureMismatch;
     try std.testing.expectError(
-        error.NoEntryFunction,
+        empty_expected,
         v3.StandaloneAotCompiler.packageWasmExecutable(allocator, &empty_wasm, empty_path, null, .elf64_x86_64),
     );
     try std.testing.expectError(
