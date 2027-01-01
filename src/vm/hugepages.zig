@@ -108,14 +108,16 @@ pub const HugePageState = struct {
     }
 
     pub fn hugetlb1GbByteCount(self: HugePageState) usize {
-        return @as(usize, @popCount(self.hugetlb_1gb_blocks)) * PAGE_SIZE_1GB;
+        const bytes: u64 = @as(u64, @popCount(self.hugetlb_1gb_blocks)) * @as(u64, PAGE_SIZE_1GB);
+        return @intCast(@min(bytes, @as(u64, std.math.maxInt(usize))));
     }
 
     /// Whole untouched 1 GiB blocks crossed while growing from `old_committed`
     /// to `new_size`. Returns 0 unless `prefer_1gb_hugetlb` is explicitly set.
     pub fn promotable1GbBlockMask(self: HugePageState, old_committed: usize, new_size: usize) u8 {
         if (!self.prefer_1gb_hugetlb or new_size <= old_committed) return 0;
-        const max_addr = MAX_1GB_BLOCKS * PAGE_SIZE_1GB;
+        const max_addr_u64: u64 = @as(u64, MAX_1GB_BLOCKS) * @as(u64, PAGE_SIZE_1GB);
+        const max_addr: usize = @intCast(@min(max_addr_u64, @as(u64, std.math.maxInt(usize))));
         if (old_committed >= max_addr) return 0;
         if (old_committed > std.math.maxInt(usize) - (PAGE_SIZE_1GB - 1)) return 0;
         const first_addr = std.mem.alignForward(usize, old_committed, PAGE_SIZE_1GB);
@@ -143,10 +145,11 @@ pub const HugePageState = struct {
         var offset: usize = 0;
         var block_idx: usize = 0;
         while (offset < committed_size) {
-            const next = if (block_idx < MAX_1GB_BLOCKS)
-                @min(committed_size, (block_idx + 1) * PAGE_SIZE_1GB)
-            else
-                committed_size;
+            const next = if (block_idx < MAX_1GB_BLOCKS) blk: {
+                const block_end_u64: u64 = @as(u64, block_idx + 1) * @as(u64, PAGE_SIZE_1GB);
+                const block_end: usize = @intCast(@min(block_end_u64, @as(u64, std.math.maxInt(usize))));
+                break :blk @min(committed_size, block_end);
+            } else committed_size;
             const is_hugetlb = (block_idx < MAX_1GB_BLOCKS) and self.isHugetlbBlock(block_idx);
             if (!is_hugetlb) {
                 if (span_start == null) span_start = offset;
@@ -393,13 +396,12 @@ pub fn promote1GbBlocksWithOps(
 fn linuxMmapFixed(addr: usize, len: usize, prot: u32, extra_flags: u32) bool {
     if (comptime builtin.os.tag != .linux) return false;
     const base_flags: u32 = @bitCast(std.os.linux.MAP{ .TYPE = .PRIVATE, .ANONYMOUS = true, .FIXED = true });
-    const rc = std.os.linux.syscall6(
-        .mmap,
-        addr,
+    const rc = std.os.linux.mmap(
+        @ptrFromInt(addr),
         len,
-        prot,
-        base_flags | extra_flags,
-        @bitCast(@as(isize, -1)),
+        @bitCast(prot),
+        @bitCast(base_flags | extra_flags),
+        -1,
         0,
     );
     return std.os.linux.errno(rc) == .SUCCESS and rc == addr;
