@@ -565,3 +565,42 @@ test "allocHugePagesWithOps tracks 1gb and 2mb tiers and keeps bitmask coherent 
     a3.release(allocator);
     try std.testing.expectEqual(@as(usize, 1), ctx3.free_count);
 }
+
+test "spanResetStrategy selects zeroing anonymous remap on macOS and non-Linux POSIX" {
+    try std.testing.expectEqual(hp.SpanResetStrategy.madvise_dontneed, hp.spanResetStrategy(.linux));
+    try std.testing.expectEqual(hp.SpanResetStrategy.noop, hp.spanResetStrategy(.windows));
+    try std.testing.expectEqual(hp.SpanResetStrategy.remap_anonymous_zero, hp.spanResetStrategy(.macos));
+    try std.testing.expectEqual(hp.SpanResetStrategy.remap_anonymous_zero, hp.spanResetStrategy(.freebsd));
+    try std.testing.expectEqual(hp.SpanResetStrategy.remap_anonymous_zero, hp.spanResetStrategy(.openbsd));
+}
+
+test "remapAnonymousZero clears written 0xA5 bytes back to zero" {
+    if (comptime builtin.os.tag == .windows) {
+        var buf: [64 * 1024]u8 = undefined;
+        @memset(&buf, 0xA5);
+        buf[buf.len - 1] = 0x5A;
+        hp.remapAnonymousZero(&buf, 0, buf.len);
+        try std.testing.expectEqual(@as(u8, 0), buf[0]);
+        try std.testing.expectEqual(@as(u8, 0), buf[buf.len - 1]);
+        return;
+    }
+
+    const len: usize = 64 * 1024;
+    const mapped = try std.posix.mmap(
+        null,
+        len * 2,
+        .{ .READ = true, .WRITE = true },
+        .{ .TYPE = .PRIVATE, .ANONYMOUS = true },
+        -1,
+        0,
+    );
+    defer std.posix.munmap(mapped);
+
+    mapped[0] = 0xA5;
+    mapped[len - 1] = 0x5A;
+    mapped[len] = 0xC3;
+    hp.remapAnonymousZero(mapped.ptr, 0, len);
+    try std.testing.expectEqual(@as(u8, 0), mapped[0]);
+    try std.testing.expectEqual(@as(u8, 0), mapped[len - 1]);
+    try std.testing.expectEqual(@as(u8, 0xC3), mapped[len]);
+}
