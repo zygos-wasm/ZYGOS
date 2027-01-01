@@ -23,6 +23,7 @@ const winsock = if (builtin.os.tag == .windows) struct {
     extern "ws2_32" fn recv(s: usize, buf: [*]u8, len: i32, flags: i32) callconv(.winapi) i32;
     extern "ws2_32" fn closesocket(s: usize) callconv(.winapi) i32;
     extern "ws2_32" fn setsockopt(s: usize, level: i32, optname: i32, optval: [*]const u8, optlen: i32) callconv(.winapi) i32;
+    extern "ws2_32" fn WSAGetLastError() callconv(.winapi) i32;
 } else struct {};
 
 fn closeSocket(fd: usize) void {
@@ -57,19 +58,160 @@ fn sendRawBytes(fd: usize, data: []const u8) !void {
     }
 }
 
-fn recvByte(fd: usize) !u8 {
+const RecvByteResult = union(enum) {
+    byte: u8,
+    peer_closed,
+    intr,
+    timeout,
+    fatal,
+};
+
+fn recvByteRaw(fd: usize) RecvByteResult {
     var b: [1]u8 = undefined;
     if (comptime builtin.os.tag == .windows) {
         const n = winsock.recv(fd, &b, 1, 0);
-        if (n <= 0) return error.RecvFailed;
+        if (n > 0) return .{ .byte = b[0] };
+        if (n == 0) return .peer_closed;
+        const wsa_err = winsock.WSAGetLastError();
+        if (wsa_err == 10004) return .intr;
+        if (wsa_err == 10060 or wsa_err == 10035) return .timeout;
+        return .fatal;
     } else {
         const c = struct {
             pub extern "c" fn recv(sockfd: c_int, b: [*]u8, len: usize, flags: c_int) isize;
         };
         const n = c.recv(@intCast(fd), &b, 1, 0);
-        if (n <= 0) return error.RecvFailed;
+        if (n > 0) return .{ .byte = b[0] };
+        if (n == 0) return .peer_closed;
+        const errno_val = std.c._errno().*;
+        if (errno_val == @backingInt(std.posix.E.INTR)) return .intr;
+        if (errno_val == @backingInt(std.posix.E.AGAIN)) return .timeout;
+        if (comptime @hasField(std.posix.E, "WOULDBLOCK")) {
+            if (errno_val == @backingInt(std.posix.E.WOULDBLOCK)) return .timeout;
+        }
+        return .fatal;
     }
-    return b[0];
+}
+
+fn recvByte(fd: usize) !u8 {
+    while (true) {
+        switch (recvByteRaw(fd)) {
+            .byte => |ch| return ch,
+            .intr => continue,
+            .peer_closed, .timeout, .fatal => return error.RecvFailed,
+        }
+    }
+}
+
+fn sleepMsBackoff(ms: u32) void {
+    if (comptime builtin.os.tag == .windows) {
+        const k32 = struct {
+            extern "kernel32" fn Sleep(dwMilliseconds: u32) callconv(.winapi) void;
+        };
+        k32.Sleep(ms);
+    } else {
+        const c = struct {
+            const Timespec = extern struct { sec: isize, nsec: isize };
+            extern "c" fn nanosleep(req: *const Timespec, rem: ?*Timespec) c_int;
+        };
+        const req = c.Timespec{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) };
+        _ = c.nanosleep(&req, null);
+    }
+}
+
+fn recvByteWithState(fd: usize, gdb_server: ?*gdb.GdbState, max_wait_ms: u64) !u8 {
+    const start_ns = zygos.telemetry.getNsTimestamp();
+    const max_wait_ns = max_wait_ms * 1_000_000;
+    var backoff_ms: u32 = 5;
+    while (true) {
+        switch (recvByteRaw(fd)) {
+            .byte => |ch| return ch,
+            .intr => continue,
+            .peer_closed, .fatal => return error.RecvFailed,
+            .timeout => {
+                if (gdb_server) |srv| {
+                    if (!srv.running.load(.acquire)) return error.RecvFailed;
+                }
+                if (zygos.telemetry.getNsTimestamp() -| start_ns >= max_wait_ns) {
+                    return error.RecvFailed;
+                }
+                sleepMsBackoff(backoff_ms);
+                backoff_ms = @min(backoff_ms * 2, 50);
+            },
+        }
+    }
+}
+
+fn recvGdbPacketRest(fd: usize, out_buf: []u8, gdb_server: ?*gdb.GdbState, max_wait_ms: u64) ![]const u8 {
+    var len: usize = 0;
+    var calc_sum: u8 = 0;
+    while (true) {
+        const b = try recvByteWithState(fd, gdb_server, max_wait_ms);
+        if (b == '#') break;
+        calc_sum +%= b;
+        if (len >= out_buf.len) return error.BufferTooSmall;
+        out_buf[len] = b;
+        len += 1;
+    }
+    const c_hi = try recvByteWithState(fd, gdb_server, max_wait_ms);
+    const c_lo = try recvByteWithState(fd, gdb_server, max_wait_ms);
+    const expected_sum = try std.fmt.parseInt(u8, &[_]u8{ c_hi, c_lo }, 16);
+    try std.testing.expectEqual(calc_sum, expected_sum);
+    try sendRawBytes(fd, "+");
+    return out_buf[0..len];
+}
+
+fn recvGdbPacketWithState(
+    fd: usize,
+    out_buf: []u8,
+    expect_ack: bool,
+    gdb_server: ?*gdb.GdbState,
+    max_wait_ms: u64,
+) ![]const u8 {
+    if (expect_ack) {
+        while (true) {
+            const ack = try recvByteWithState(fd, gdb_server, max_wait_ms);
+            if (ack == '+') break;
+            if (ack == '-') return error.NackReceived;
+        }
+    }
+    while (true) {
+        if ((try recvByteWithState(fd, gdb_server, max_wait_ms)) == '$') break;
+    }
+    return recvGdbPacketRest(fd, out_buf, gdb_server, max_wait_ms);
+}
+
+fn pollGdbPacketUntilWorkerDone(
+    fd: usize,
+    out_buf: []u8,
+    gdb_server: *gdb.GdbState,
+    worker_completed: *const std.atomic.Value(bool),
+    max_wait_ms: u64,
+) !?[]const u8 {
+    setRecvTimeout(fd, 200);
+    defer setRecvTimeout(fd, 10000);
+    const start_ns = zygos.telemetry.getNsTimestamp();
+    const max_wait_ns = max_wait_ms * 1_000_000;
+    var backoff_ms: u32 = 5;
+    while (true) {
+        switch (recvByteRaw(fd)) {
+            .byte => |ch| {
+                if (ch == '$') {
+                    setRecvTimeout(fd, 10000);
+                    return try recvGdbPacketRest(fd, out_buf, gdb_server, max_wait_ms);
+                }
+            },
+            .intr => continue,
+            .peer_closed, .fatal => return error.RecvFailed,
+            .timeout => {
+                if (worker_completed.load(.acquire)) return null;
+                if (!gdb_server.running.load(.acquire)) return error.RecvFailed;
+                if (zygos.telemetry.getNsTimestamp() -| start_ns >= max_wait_ns) return null;
+                sleepMsBackoff(backoff_ms);
+                backoff_ms = @min(backoff_ms * 2, 50);
+            },
+        }
+    }
 }
 
 fn sendGdbPacket(fd: usize, payload: []const u8) !void {
@@ -1251,7 +1393,7 @@ test "Native software breakpoint on JIT code stops in the JIT, resumes and remov
     const client_fd = try connectLoopbackGdbClient(gdb_server.port);
     defer closeSocket(client_fd);
     var pkt_buf: [2048]u8 = undefined;
-    try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
+    try std.testing.expectEqualStrings("S05", try recvGdbPacketWithState(client_fd, &pkt_buf, false, gdb_server, 30_000));
     setRecvTimeout(client_fd, 10000);
 
     zygos.traps.initTraps();
@@ -1279,7 +1421,7 @@ test "Native software breakpoint on JIT code stops in the JIT, resumes and remov
     var cmd_buf: [64]u8 = undefined;
     const z0_cmd = try std.fmt.bufPrint(&cmd_buf, "Z0,{x},1", .{native_addr});
     try sendGdbPacket(client_fd, z0_cmd);
-    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    try std.testing.expectEqualStrings("OK", try recvGdbPacketWithState(client_fd, &pkt_buf, true, gdb_server, 30_000));
 
     // First hit: wait for the stop packet or for the invocation to finish.
     // On a tree without the native route the worker completes with no stop.
@@ -1293,20 +1435,11 @@ test "Native software breakpoint on JIT code stops in the JIT, resumes and remov
         // the parked thread.
         if (stop1 != null) {
             sendGdbPacket(client_fd, "c") catch {};
-            _ = recvByte(client_fd) catch {};
+            _ = recvByteWithState(client_fd, gdb_server, 5_000) catch {};
         }
         t1.join();
     };
-    setRecvTimeout(client_fd, 200);
-    var poll_slices: usize = 0;
-    while (poll_slices < 50) : (poll_slices += 1) {
-        if (recvGdbPacket(client_fd, &pkt_buf, false)) |pkt| {
-            stop1 = pkt;
-            break;
-        } else |_| {}
-        if (worker1.completed.load(.acquire)) break;
-    }
-    setRecvTimeout(client_fd, 10000);
+    stop1 = try pollGdbPacketUntilWorkerDone(client_fd, &pkt_buf, gdb_server, &worker1.completed, 30_000);
     // True on both trees at this point: the function is compiled, baseline.
     try std.testing.expectEqual(@as(usize, 1), disp.compiled_funcs.items.len);
     try std.testing.expectEqual(zygos.jit.impl.JitTier.baseline, disp.compiled_funcs.items[0].tier);
@@ -1318,7 +1451,7 @@ test "Native software breakpoint on JIT code stops in the JIT, resumes and remov
     // While parked at the breakpoint its original byte is already restored.
     try std.testing.expectEqual(orig_byte, code_ptr[0]);
     try sendGdbPacket(client_fd, "c");
-    try std.testing.expectEqual(@as(u8, '+'), try recvByte(client_fd));
+    try std.testing.expectEqual(@as(u8, '+'), try recvByteWithState(client_fd, gdb_server, 30_000));
     t1.join();
     joined1 = true;
     try std.testing.expect(worker1.completed.load(.acquire));
@@ -1336,14 +1469,14 @@ test "Native software breakpoint on JIT code stops in the JIT, resumes and remov
         // Same resume-before-join cleanup as the first hit.
         if (stop2 != null) {
             sendGdbPacket(client_fd, "c") catch {};
-            _ = recvByte(client_fd) catch {};
+            _ = recvByteWithState(client_fd, gdb_server, 5_000) catch {};
         }
         t2.join();
     };
-    stop2 = try recvGdbPacket(client_fd, &pkt_buf, false);
+    stop2 = try recvGdbPacketWithState(client_fd, &pkt_buf, false, gdb_server, 30_000);
     try std.testing.expect(std.mem.startsWith(u8, stop2.?, "T05"));
     try sendGdbPacket(client_fd, "c");
-    try std.testing.expectEqual(@as(u8, '+'), try recvByte(client_fd));
+    try std.testing.expectEqual(@as(u8, '+'), try recvByteWithState(client_fd, gdb_server, 30_000));
     t2.join();
     joined2 = true;
     try std.testing.expect(worker2.completed.load(.acquire));
@@ -1353,15 +1486,15 @@ test "Native software breakpoint on JIT code stops in the JIT, resumes and remov
     // z0 restores the original byte; a later invocation runs without a stop.
     const z0_rm = try std.fmt.bufPrint(&cmd_buf, "z0,{x},1", .{native_addr});
     try sendGdbPacket(client_fd, z0_rm);
-    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    try std.testing.expectEqualStrings("OK", try recvGdbPacketWithState(client_fd, &pkt_buf, true, gdb_server, 30_000));
     try std.testing.expectEqual(orig_byte, code_ptr[0]);
 
     var worker3 = InvokeWorker{ .disp = &disp, .store = &store };
     const t3 = try std.Thread.spawn(.{}, InvokeWorker.run, .{&worker3});
     var joined3 = false;
     defer if (!joined3) t3.join();
-    var spins: usize = 0;
-    while (!worker3.completed.load(.acquire) and spins < 500_000) : (spins += 1) {
+    const w3_start_ns = zygos.telemetry.getNsTimestamp();
+    while (!worker3.completed.load(.acquire) and (zygos.telemetry.getNsTimestamp() -| w3_start_ns) < 30_000_000_000) {
         std.Thread.yield() catch {};
     }
     try std.testing.expect(worker3.completed.load(.acquire));
@@ -1371,9 +1504,10 @@ test "Native software breakpoint on JIT code stops in the JIT, resumes and remov
     try std.testing.expectEqual(@as(i64, 37), worker3.result);
     setRecvTimeout(client_fd, 300);
     try std.testing.expectError(error.RecvFailed, recvByte(client_fd));
+    setRecvTimeout(client_fd, 10000);
 
     try sendGdbPacket(client_fd, "D");
-    try std.testing.expectEqualStrings("OK", try recvGdbPacket(client_fd, &pkt_buf, true));
+    try std.testing.expectEqualStrings("OK", try recvGdbPacketWithState(client_fd, &pkt_buf, true, gdb_server, 30_000));
 }
 
 test "Native breakpoint retires when slab code is discarded and the address is reused (189)" {
@@ -1516,7 +1650,7 @@ test "Native stop publishes the stopped thread's real register context (189)" {
     const client_fd = try connectLoopbackGdbClient(gdb_server.port);
     defer closeSocket(client_fd);
     var pkt_buf: [2048]u8 = undefined;
-    try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
+    try std.testing.expectEqualStrings("S05", try recvGdbPacketWithState(client_fd, &pkt_buf, false, gdb_server, 30_000));
     setRecvTimeout(client_fd, 10000);
 
     zygos.traps.initTraps();
@@ -1704,7 +1838,7 @@ test "Native m/M route serves JIT code memory and guards the write side (189)" {
     const client_fd = try connectLoopbackGdbClient(gdb_server.port);
     defer closeSocket(client_fd);
     var pkt_buf: [2048]u8 = undefined;
-    try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
+    try std.testing.expectEqualStrings("S05", try recvGdbPacketWithState(client_fd, &pkt_buf, false, gdb_server, 30_000));
     setRecvTimeout(client_fd, 10000);
 
     zygos.traps.initTraps();
@@ -1939,7 +2073,7 @@ test "Hardware points planted through the server arm the executing thread and fi
     const client_fd = try connectLoopbackGdbClient(gdb_server.port);
     defer closeSocket(client_fd);
     var pkt_buf: [2048]u8 = undefined;
-    try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
+    try std.testing.expectEqualStrings("S05", try recvGdbPacketWithState(client_fd, &pkt_buf, false, gdb_server, 30_000));
     setRecvTimeout(client_fd, 10000);
 
     zygos.traps.initTraps();
@@ -2102,7 +2236,7 @@ test "Hardware arming is per thread: a stale executing thread keeps the software
     const client_fd = try connectLoopbackGdbClient(gdb_server.port);
     defer closeSocket(client_fd);
     var pkt_buf: [2048]u8 = undefined;
-    try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
+    try std.testing.expectEqualStrings("S05", try recvGdbPacketWithState(client_fd, &pkt_buf, false, gdb_server, 30_000));
     setRecvTimeout(client_fd, 10000);
 
     const Probe = struct {
@@ -2335,7 +2469,7 @@ test "T11-U10: Z1 hardware execution point fires where debug registers cannot se
     const client_fd = try connectLoopbackGdbClient(gdb_server.port);
     defer closeSocket(client_fd);
     var pkt_buf: [2048]u8 = undefined;
-    try std.testing.expectEqualStrings("S05", try recvGdbPacket(client_fd, &pkt_buf, false));
+    try std.testing.expectEqualStrings("S05", try recvGdbPacketWithState(client_fd, &pkt_buf, false, gdb_server, 30_000));
     setRecvTimeout(client_fd, 10000);
 
     zygos.traps.initTraps();

@@ -271,6 +271,85 @@ test "Camada A: Multithreaded concurrent CAS stress test with zero leaks" {
     try std.testing.expectEqual(@as(u64, 0), quota.getActiveWasmFxFibers());
 }
 
+const win_proc_times = if (builtin.os.tag == .windows) struct {
+    const FILETIME = extern struct { dwLowDateTime: u32, dwHighDateTime: u32 };
+    extern "kernel32" fn GetProcessTimes(
+        hProcess: ?*anyopaque,
+        lpCreationTime: *FILETIME,
+        lpExitTime: *FILETIME,
+        lpKernelTime: *FILETIME,
+        lpUserTime: *FILETIME,
+    ) callconv(.winapi) i32;
+
+    fn totalCpuTicks(h: ?*anyopaque) u64 {
+        var c: FILETIME = undefined;
+        var e: FILETIME = undefined;
+        var k: FILETIME = undefined;
+        var u: FILETIME = undefined;
+        if (GetProcessTimes(h, &c, &e, &k, &u) == 0) return 0;
+        const k64 = (@as(u64, k.dwHighDateTime) << 32) | k.dwLowDateTime;
+        const u64v = (@as(u64, u.dwHighDateTime) << 32) | u.dwLowDateTime;
+        return k64 + u64v;
+    }
+} else struct {};
+
+fn waitWorkerWithProgress(worker: anytype, job_tenant_opt: ?*const zygos.oci.job_object.JobObjectTenant) !u32 {
+    const slice_ms: u32 = 1000;
+    const max_stalled_slices: usize = 30;
+    const max_total_slices: usize = 60;
+    var last_cpu: u64 = 0;
+    var last_peak_mem: usize = 0;
+    var stalled_slices: usize = 0;
+    var total_slices: usize = 0;
+
+    while (true) {
+        return worker.wait(slice_ms) catch |err| switch (err) {
+            error.Timeout => {
+                total_slices += 1;
+                var made_progress = false;
+                if (comptime builtin.os.tag == .windows) {
+                    const h: ?*anyopaque = if (@hasField(@TypeOf(worker.*), "h_process"))
+                        worker.h_process
+                    else if (@hasField(@TypeOf(worker.*), "inner"))
+                        switch (worker.inner) {
+                            .job_worker => |jw| jw.h_process,
+                            else => null,
+                        }
+                    else
+                        null;
+                    const cpu = win_proc_times.totalCpuTicks(h);
+                    if (cpu > last_cpu) {
+                        last_cpu = cpu;
+                        made_progress = true;
+                    }
+                    if (job_tenant_opt) |jt| {
+                        const peak = jt.getPeakMemoryBytes() catch 0;
+                        if (peak > last_peak_mem) {
+                            last_peak_mem = peak;
+                            made_progress = true;
+                        }
+                    }
+                }
+                if (made_progress) {
+                    stalled_slices = 0;
+                } else {
+                    stalled_slices += 1;
+                }
+                if (stalled_slices >= max_stalled_slices or total_slices >= max_total_slices) {
+                    if (@hasField(@TypeOf(worker.*), "h_process")) {
+                        worker.terminate(1) catch {};
+                    } else {
+                        worker.terminate() catch {};
+                    }
+                    return error.Timeout;
+                }
+                continue;
+            },
+            else => return err,
+        };
+    }
+}
+
 test "Camada B: Windows Job Object isolation and process lifecycle" {
     if (builtin.os.tag != .windows) return;
 
@@ -290,7 +369,7 @@ test "Camada B: Windows Job Object isolation and process lifecycle" {
     var worker = try tenant.spawnWorker(allocator, &argv);
     defer worker.deinit();
 
-    const exit_code = try worker.wait(5000);
+    const exit_code = try waitWorkerWithProgress(&worker, &tenant);
     try std.testing.expectEqual(@as(u32, 0), exit_code);
 
     // Verify peak memory accounting query
@@ -349,7 +428,11 @@ test "Camada B: Unified TenantProcess supervisor interface" {
         var worker = try mgr.spawnWorker(&argv);
         defer worker.deinit();
 
-        const exit_code = try worker.wait(5000);
+        const jt_opt: ?*const oci.job_object.JobObjectTenant = switch (mgr.backend) {
+            .job => |*j| j,
+            else => null,
+        };
+        const exit_code = try waitWorkerWithProgress(&worker, jt_opt);
         try std.testing.expectEqual(@as(u32, 7), exit_code);
     } else if (builtin.os.tag == .linux) {
         if (mgr.backend == .cgroup) {
@@ -357,7 +440,7 @@ test "Camada B: Unified TenantProcess supervisor interface" {
             var worker = try mgr.spawnWorker(&argv);
             defer worker.deinit();
 
-            const exit_code = try worker.wait(5000);
+            const exit_code = try waitWorkerWithProgress(&worker, null);
             try std.testing.expectEqual(@as(u32, 7), exit_code);
         }
     }

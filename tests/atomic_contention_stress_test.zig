@@ -86,11 +86,15 @@ test "Atomic Contention - 64-Thread Shared Memory Wait/Notify and Concurrent Gro
 
     var waiters_ready = std.atomic.Value(usize).init(0);
     var waiters_woken = std.atomic.Value(usize).init(0);
+    var notified_at_ns = std.atomic.Value(u64).init(0);
+    var notifier_done = std.atomic.Value(bool).init(false);
 
     const WaitContext = struct {
         mem_inst: *zygos.vm.MemoryInstance,
         waiters_ready: *std.atomic.Value(usize),
         waiters_woken: *std.atomic.Value(usize),
+        notified_at_ns: *std.atomic.Value(u64),
+        notifier_done: *std.atomic.Value(bool),
         id: usize,
 
         fn run(ctx: *@This()) void {
@@ -102,11 +106,33 @@ test "Atomic Contention - 64-Thread Shared Memory Wait/Notify and Concurrent Gro
                 @atomicStore(i32, target_ptr, 1, .seq_cst);
 
                 _ = atomic_ops.notifyMemory(ctx.mem_inst, WAIT_ADDR, @as(i32, @intCast(thread_count))) catch unreachable;
+                ctx.notified_at_ns.store(zygos.telemetry.getNsTimestamp(), .release);
+                ctx.notifier_done.store(true, .release);
             } else {
                 _ = ctx.waiters_ready.fetchAdd(1, .release);
-                const wait_res = atomic_ops.waitMemory(ctx.mem_inst, WAIT_ADDR, @as(i32, 0), 5_000_000_000) catch 0;
-                if (wait_res == 0 or wait_res == 1) {
-                    _ = ctx.waiters_woken.fetchAdd(1, .monotonic);
+                const slice_ns: i64 = 500_000_000;
+                const post_notify_grace_ns: u64 = 500_000_000;
+                var last_progress: usize = 0;
+                var stall_slices: usize = 0;
+                while (true) {
+                    const wait_res = atomic_ops.waitMemory(ctx.mem_inst, WAIT_ADDR, @as(i32, 0), slice_ns) catch break;
+                    if (wait_res == 0 or wait_res == 1) {
+                        _ = ctx.waiters_woken.fetchAdd(1, .monotonic);
+                        return;
+                    }
+                    // Slice timed out (2): fail if a post-notify wakeup was genuinely missed.
+                    const n_ts = ctx.notified_at_ns.load(.acquire);
+                    if (n_ts != 0 and zygos.telemetry.getNsTimestamp() > n_ts + post_notify_grace_ns) {
+                        return;
+                    }
+                    const progress = ctx.waiters_ready.load(.acquire) + ctx.waiters_woken.load(.acquire);
+                    if (progress > last_progress) {
+                        last_progress = progress;
+                        stall_slices = 0;
+                    } else {
+                        stall_slices += 1;
+                        if (stall_slices >= 60) return;
+                    }
                 }
             }
         }
@@ -120,6 +146,8 @@ test "Atomic Contention - 64-Thread Shared Memory Wait/Notify and Concurrent Gro
             .mem_inst = &mem,
             .waiters_ready = &waiters_ready,
             .waiters_woken = &waiters_woken,
+            .notified_at_ns = &notified_at_ns,
+            .notifier_done = &notifier_done,
             .id = t,
         };
         threads[t] = try std.Thread.spawn(.{}, WaitContext.run, .{&contexts[t]});

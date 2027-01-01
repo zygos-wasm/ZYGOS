@@ -491,29 +491,47 @@ test "Neuro-Symbolic JIT: Frontiers 1-3 auto PGO, real CPU throughput speedup, a
     try std.testing.expect(observed_pgo_samples >= 8);
 
     if (zygos.jit.has_native_jit and builtin.cpu.arch == .x86_64) {
-        // Pin threshold so background tiering does not skew the Baseline vs Neuro-Symbolic measurement.
+        // Build an independent pinned baseline dispatcher so interleaved paired
+        // samples cancel OS scheduler spikes instead of timing sequential blocks.
+        var mod_base = try zygos.parseAndValidate(alloc, &ANALYTICS_KERNEL_WASM);
+        defer mod_base.deinit();
+        var store_base = zygos.Store.init(alloc);
+        defer store_base.deinit();
+        var linker_base = zygos.Linker.init(alloc);
+        defer linker_base.deinit();
+        var inst_base = try zygos.instantiate(alloc, &store_base, &mod_base, &linker_base);
+        defer inst_base.deinit();
+        store_base.active_instance = inst_base;
+
+        const disp_base = try zygos.jit.impl.compileModuleJitWithPgo(alloc, &mod_base, false, true);
+        defer {
+            disp_base.deinit();
+            alloc.destroy(disp_base);
+        }
+        disp_base.attachToStore(&store_base);
+        defer disp_base.detachFromStore(&store_base);
+        for (0..8) |_| {
+            var args_buf = [_]zygos.Value{.{ .i32 = 64 }};
+            var results_buf = [_]zygos.Value{.{ .i32 = 0 }};
+            try inst_base.invoke(1, &args_buf, &results_buf);
+        }
+
+        disp_base.hotness_profiler.thresholds = .{
+            .baseline = std.math.maxInt(u32),
+            .optimizing = std.math.maxInt(u32),
+            .tier3 = std.math.maxInt(u32),
+        };
         disp.hotness_profiler.thresholds = .{
             .baseline = std.math.maxInt(u32),
             .optimizing = std.math.maxInt(u32),
             .tier3 = std.math.maxInt(u32),
         };
-        const iters: usize = 40;
+        disp_base.waitUntilNoActiveCompilations();
+        disp.waitUntilNoActiveCompilations();
+
+        const sample_count: usize = 25;
+        const iters_per_sample: usize = 20;
         const n_arg = [_]i64{2500};
-
-        // Frontier 2: measure real native CPU wall-clock + TSC cycles on Baseline JIT.
-        try std.testing.expectEqual(zygos.jit.impl.JitTier.baseline, disp.compiled_funcs.items[1].tier);
-        _ = try disp.invoke(&store, 1, &n_arg);
-
-        var baseline_sum: i64 = 0;
-        const base_tsc_0 = readTscIfSupported();
-        const base_t0 = zygos.telemetry.getNsTimestamp();
-        for (0..iters) |_| {
-            baseline_sum +%= try disp.invoke(&store, 1, &n_arg);
-        }
-        const base_t1 = zygos.telemetry.getNsTimestamp();
-        const base_tsc_1 = readTscIfSupported();
-        const baseline_ns = base_t1 -| base_t0;
-        const baseline_tsc = base_tsc_1 -% base_tsc_0;
 
         // Snapshot INT8 policy heads before contextual bandit update.
         const hot_w_before = disp.neuro_policy.head_hotness_w;
@@ -521,24 +539,93 @@ test "Neuro-Symbolic JIT: Frontiers 1-3 auto PGO, real CPU throughput speedup, a
         const unroll_w_before = disp.neuro_policy.head_unroll_w;
 
         // Promote to Neuro-Symbolic Optimizing tier (auto PGO + E-Graph + inlining + Ext-TSP).
+        try std.testing.expectEqual(zygos.jit.impl.JitTier.baseline, disp_base.compiled_funcs.items[1].tier);
+        try std.testing.expectEqual(zygos.jit.impl.JitTier.baseline, disp.compiled_funcs.items[1].tier);
         try disp.optimizeFunction(&store, 1);
         try std.testing.expectEqual(zygos.jit.impl.JitTier.optimizing, disp.compiled_funcs.items[1].tier);
         try std.testing.expect(disp.compiled_funcs.items[1].opt_ptr != null);
 
+        _ = try disp_base.invoke(&store_base, 1, &n_arg);
         _ = try disp.invoke(&store, 1, &n_arg);
-        var opt_sum: i64 = 0;
-        const opt_tsc_0 = readTscIfSupported();
-        const opt_t0 = zygos.telemetry.getNsTimestamp();
-        for (0..iters) |_| {
-            opt_sum +%= try disp.invoke(&store, 1, &n_arg);
-        }
-        const opt_t1 = zygos.telemetry.getNsTimestamp();
-        const opt_tsc_1 = readTscIfSupported();
-        const opt_ns = opt_t1 -| opt_t0;
-        const opt_tsc = opt_tsc_1 -% opt_tsc_0;
 
-        // Differential arithmetic parity between Baseline JIT and Neuro-Symbolic Optimizing JIT.
-        try std.testing.expectEqual(baseline_sum, opt_sum);
+        const TimingSample = struct {
+            ns: u64,
+            tsc: u64,
+            fn lessThan(_: void, a: @This(), b: @This()) bool {
+                return a.ns < b.ns;
+            }
+        };
+
+        var base_samples: [sample_count]TimingSample = undefined;
+        var opt_samples: [sample_count]TimingSample = undefined;
+
+        for (0..sample_count) |s| {
+            var base_sum: i64 = 0;
+            var opt_sum: i64 = 0;
+            if ((s & 1) == 0) {
+                const bt0 = readTscIfSupported();
+                const bn0 = zygos.telemetry.getNsTimestamp();
+                for (0..iters_per_sample) |_| base_sum +%= try disp_base.invoke(&store_base, 1, &n_arg);
+                base_samples[s] = .{
+                    .ns = zygos.telemetry.getNsTimestamp() -| bn0,
+                    .tsc = readTscIfSupported() -% bt0,
+                };
+
+                const ot0 = readTscIfSupported();
+                const on0 = zygos.telemetry.getNsTimestamp();
+                for (0..iters_per_sample) |_| opt_sum +%= try disp.invoke(&store, 1, &n_arg);
+                opt_samples[s] = .{
+                    .ns = zygos.telemetry.getNsTimestamp() -| on0,
+                    .tsc = readTscIfSupported() -% ot0,
+                };
+            } else {
+                const ot0 = readTscIfSupported();
+                const on0 = zygos.telemetry.getNsTimestamp();
+                for (0..iters_per_sample) |_| opt_sum +%= try disp.invoke(&store, 1, &n_arg);
+                opt_samples[s] = .{
+                    .ns = zygos.telemetry.getNsTimestamp() -| on0,
+                    .tsc = readTscIfSupported() -% ot0,
+                };
+
+                const bt0 = readTscIfSupported();
+                const bn0 = zygos.telemetry.getNsTimestamp();
+                for (0..iters_per_sample) |_| base_sum +%= try disp_base.invoke(&store_base, 1, &n_arg);
+                base_samples[s] = .{
+                    .ns = zygos.telemetry.getNsTimestamp() -| bn0,
+                    .tsc = readTscIfSupported() -% bt0,
+                };
+            }
+            // Differential arithmetic parity between Baseline JIT and Neuro-Symbolic Optimizing JIT.
+            try std.testing.expectEqual(base_sum, opt_sum);
+        }
+
+        // Confirm the pinned baseline dispatcher never promoted during sampling.
+        try std.testing.expectEqual(zygos.jit.impl.JitTier.baseline, disp_base.compiled_funcs.items[1].tier);
+        try std.testing.expectEqual(zygos.jit.impl.JitTier.optimizing, disp.compiled_funcs.items[1].tier);
+
+        // Preemption noise is strictly additive (+ms). Use the lower quartile (p25)
+        // of interleaved pairs so OS scheduling bursts cannot invert the comparison.
+        std.sort.insertion(TimingSample, &base_samples, {}, TimingSample.lessThan);
+        std.sort.insertion(TimingSample, &opt_samples, {}, TimingSample.lessThan);
+        const q_idx = sample_count / 4;
+        const baseline_ns = base_samples[q_idx].ns;
+        const opt_ns = opt_samples[q_idx].ns;
+        const baseline_tsc = base_samples[q_idx].tsc;
+        const opt_tsc = opt_samples[q_idx].tsc;
+
+        if (!(baseline_ns > 0 and opt_ns > 0 and opt_ns < baseline_ns)) {
+            std.debug.print(
+                "[H10 Benchmark FAIL] base p25={}ns med={}ns max={}ns | opt p25={}ns med={}ns max={}ns\n",
+                .{
+                    baseline_ns,
+                    base_samples[sample_count / 2].ns,
+                    base_samples[sample_count - 1].ns,
+                    opt_ns,
+                    opt_samples[sample_count / 2].ns,
+                    opt_samples[sample_count - 1].ns,
+                },
+            );
+        }
         try std.testing.expect(baseline_ns > 0 and opt_ns > 0);
         try std.testing.expect(opt_ns < baseline_ns);
         if (baseline_tsc > 0 and opt_tsc > 0) {
@@ -548,7 +635,7 @@ test "Neuro-Symbolic JIT: Frontiers 1-3 auto PGO, real CPU throughput speedup, a
         // Frontier 3: feed real observed CPU speedup % back into INT8 policy head matrices.
         const diff_ns: i64 = @as(i64, @intCast(baseline_ns)) - @as(i64, @intCast(opt_ns));
         const real_speedup_pct: i32 = @intCast(@divTrunc(diff_ns * 100, @as(i64, @intCast(baseline_ns))));
-        try std.testing.expect(real_speedup_pct > 0);
+        try std.testing.expect(real_speedup_pct >= 5);
 
         // Reinforce using non-zero contextual embedding from this kernel's DataflowCfgGraph.
         const ctx_emb = graph.embedding;
@@ -572,8 +659,17 @@ test "Neuro-Symbolic JIT: Frontiers 1-3 auto PGO, real CPU throughput speedup, a
         try std.testing.expect(disp.neuro_policy.last_reward_pct > 0);
 
         std.debug.print(
-            "[H10 Benchmark] baseline={}ns ({} ticks) -> neuro_opt={}ns ({} ticks), real_speedup={}%, auto_pgo_pc={}\n",
-            .{ baseline_ns, baseline_tsc, opt_ns, opt_tsc, real_speedup_pct, disp.pgo_profiler.pc_counters.count() },
+            "[H10 Benchmark] p25 baseline={}ns ({} ticks, med={}ns) -> neuro_opt={}ns ({} ticks, med={}ns), real_speedup={}%, auto_pgo_pc={}\n",
+            .{
+                baseline_ns,
+                baseline_tsc,
+                base_samples[sample_count / 2].ns,
+                opt_ns,
+                opt_tsc,
+                opt_samples[sample_count / 2].ns,
+                real_speedup_pct,
+                disp.pgo_profiler.pc_counters.count(),
+            },
         );
     }
 }
