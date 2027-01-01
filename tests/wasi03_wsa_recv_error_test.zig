@@ -75,7 +75,7 @@ fn loopbackReadWindows(mode: ServerMode, timeout_ms: u32) !ReadStatus {
     const win = struct {
         extern "kernel32" fn Sleep(ms: u32) callconv(.winapi) void;
 
-        fn serve(listener: *AsyncSocket, how: ServerMode) void {
+        fn serve(listener: *AsyncSocket, how: ServerMode, arm_failed: *std.atomic.Value(bool)) void {
             var conn: ?*AsyncSocket = null;
             var waited_ms: u32 = 0;
             while (waited_ms < 5000) : (waited_ms += 5) {
@@ -89,9 +89,20 @@ fn loopbackReadWindows(mode: ServerMode, timeout_ms: u32) !ReadStatus {
                 .silent => Sleep(2000),
                 .reset => {
                     // SO_LINGER with a zero interval makes the close
-                    // abortive, so the stack answers with RST, not FIN.
+                    // abortive, so the stack answers with RST, not
+                    // FIN. With the abortive close armed, the only
+                    // outcome the blocking client read can produce
+                    // is the reset error: EOF would need a FIN the
+                    // abortive close never sends, and would_block
+                    // would need the reset to never arrive. If the
+                    // option cannot be set, the close is graceful
+                    // instead and the scenario is a different one,
+                    // so the failure is recorded for the caller
+                    // instead of being swallowed.
                     const linger = [4]u8{ 1, 0, 0, 0 };
-                    accepted.setSocketOption(os.SOL_SOCKET, 0x0080, &linger) catch {};
+                    accepted.setSocketOption(os.SOL_SOCKET, 0x0080, &linger) catch {
+                        arm_failed.store(true, .release);
+                    };
                 },
                 .close => {},
             }
@@ -112,7 +123,8 @@ fn loopbackReadWindows(mode: ServerMode, timeout_ms: u32) !ReadStatus {
     }
     const port = std.mem.bigToNative(u16, addr.sin_port);
 
-    const thread = try std.Thread.spawn(.{}, win.serve, .{ listener, mode });
+    var arm_failed = std.atomic.Value(bool).init(false);
+    const thread = try std.Thread.spawn(.{}, win.serve, .{ listener, mode, &arm_failed });
     defer thread.join();
 
     const client = try AsyncSocket.init(allocator, .tcp);
@@ -121,5 +133,12 @@ fn loopbackReadWindows(mode: ServerMode, timeout_ms: u32) !ReadStatus {
     try client.setBlocking(true);
     try client.setTimeouts(timeout_ms);
     var buf: [64]u8 = undefined;
-    return client.readRawStatus(&buf);
+    const status = client.readRawStatus(&buf);
+    // The server records an arming failure before it closes the
+    // socket, and the read above completes only after that close
+    // (or after the timeout), so the flag is settled by now. A
+    // staging failure is reported as itself, not as whatever the
+    // unarmed scenario happened to read as.
+    if (arm_failed.load(.acquire)) return error.LoopbackSetupFailed;
+    return status;
 }

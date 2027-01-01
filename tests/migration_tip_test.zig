@@ -275,13 +275,76 @@ test "CLI migration key parsing requires exactly 64 hex chars" {
     ));
 }
 
+const TempSocketDir = struct {
+    tmp: ?std.testing.TmpDir = null,
+    mkdtemp_buf: [108]u8 = @splat(0),
+    has_mkdtemp: bool = false,
+    sock_buf: [107]u8 = @splat(0),
+    sock_len: usize = 0,
+
+    extern "c" fn mkdtemp(template: [*:0]u8) ?[*:0]u8;
+
+    fn create() !TempSocketDir {
+        var self = TempSocketDir{};
+        if (comptime builtin.os.tag == .linux) {
+            const env_names = [_][*:0]const u8{ "XDG_RUNTIME_DIR", "TMPDIR" };
+            for (env_names) |name| {
+                const raw = std.c.getenv(name) orelse continue;
+                var base: []const u8 = std.mem.span(raw);
+                while (base.len > 0 and base[base.len - 1] == '/') {
+                    base = base[0 .. base.len - 1];
+                }
+                if (base.len == 0) continue;
+                const tmpl = std.fmt.bufPrint(self.mkdtemp_buf[0 .. self.mkdtemp_buf.len - 1], "{s}/zygos-XXXXXX", .{base}) catch continue;
+                self.mkdtemp_buf[tmpl.len] = 0;
+                if (tmpl.len + "/c.sock".len >= 108) continue;
+                if (mkdtemp(@ptrCast(&self.mkdtemp_buf)) == null) continue;
+                self.has_mkdtemp = true;
+                errdefer _ = std.c.rmdir(@ptrCast(&self.mkdtemp_buf));
+                const sock = try std.fmt.bufPrint(&self.sock_buf, "{s}/c.sock", .{tmpl});
+                self.sock_len = sock.len;
+                return self;
+            }
+        }
+        var tmp = std.testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const dir_len = try tmp.dir.realPath(std.testing.io, &dir_buf);
+        const sock = try std.fmt.bufPrint(&self.sock_buf, "{s}/c.sock", .{dir_buf[0..dir_len]});
+        self.sock_len = sock.len;
+        self.tmp = tmp;
+        return self;
+    }
+
+    fn path(self: *const TempSocketDir) []const u8 {
+        return self.sock_buf[0..self.sock_len];
+    }
+
+    fn deinit(self: *TempSocketDir) void {
+        unlinkQuiet(self.path());
+        if (comptime builtin.os.tag == .linux) {
+            if (self.has_mkdtemp) {
+                _ = std.c.rmdir(@ptrCast(&self.mkdtemp_buf));
+                self.has_mkdtemp = false;
+            }
+        }
+        if (self.tmp) |*t| {
+            t.cleanup();
+            self.tmp = null;
+        }
+    }
+};
+
 test "path channel carries the handshake and the connection count" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const channel_mod = zygos.vm.live_migration.migration_channel;
     const session_mod = zygos.vm.live_migration.migration_session;
 
-    const path = "/tmp/zygos-u5-tip-channel.sock";
+    var sock_dir = try TempSocketDir.create();
+    defer sock_dir.deinit();
+    const path = sock_dir.path();
+    try std.testing.expect(path.len < 108);
     unlinkQuiet(path);
     defer unlinkQuiet(path);
 
@@ -436,7 +499,12 @@ test "reconnect path moves socket state to a new connection" {
     @memcpy(client.read_buf[0..7], "STATE42");
     _ = try src_fx.pushSocket(allocator, client, true);
 
-    const path = "/tmp/zygos-u5-reconnect.bin";
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(std.testing.io, &dir_buf);
+    const path = try std.fs.path.join(allocator, &.{ dir_buf[0..dir_len], "reconnect.bin" });
+    defer allocator.free(path);
     unlinkQuiet(path);
     defer unlinkQuiet(path);
 

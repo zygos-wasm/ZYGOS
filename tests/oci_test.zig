@@ -266,15 +266,24 @@ test "OCI Integration - Daemon IPC loop communication" {
         daemon_joined = true;
     };
 
-    // Give daemon thread a brief moment to bind and create the port/token files
+    // Wait for the daemon thread to bind and create the port file.
+    // The poll is the synchronization; if the file never appears,
+    // the staging failed and the test says so here instead of
+    // failing later inside the first IPC request.
     var port_path_buf: [512]u8 = undefined;
     const port_path = try std.fmt.bufPrint(&port_path_buf, "{s}/daemon.port", .{test_state_dir});
+    var port_ready = false;
     var retries: usize = 0;
     while (retries < 20) : (retries += 1) {
         oci.sleepMs(50);
         std.Io.Dir.cwd().access(std.Options.debug_io, port_path, .{}) catch continue;
+        port_ready = true;
         break;
     }
+    if (!port_ready) {
+        std.debug.print("[oci-test] daemon port file did not appear within 1000 ms: {s}\n", .{port_path});
+    }
+    try std.testing.expect(port_ready);
 
     // Now send IPC requests to the daemon!
     // 1. Create container
@@ -298,16 +307,22 @@ test "OCI Integration - Daemon IPC loop communication" {
 
     // 4. Query state after start
     {
+        var stopped = false;
         var st_retries: usize = 0;
         while (st_retries < 20) : (st_retries += 1) {
             const resp = try mgr.sendIpcRequest("state", "container_ipc_123", null, null);
             defer resp.deinit();
             if (std.mem.eql(u8, resp.value.state.?.status, "stopped")) {
                 try std.testing.expectEqual(@as(i32, 0), resp.value.state.?.exit_code.?);
+                stopped = true;
                 break;
             }
             oci.sleepMs(50);
         }
+        if (!stopped) {
+            std.debug.print("[oci-test] container_ipc_123 did not reach stopped within 1000 ms of polling\n", .{});
+        }
+        try std.testing.expect(stopped);
     }
 
     // 5. Query metrics
@@ -467,7 +482,14 @@ test "OCI Integration - POSIX SIGTERM active store interruption and OciManager.k
         try std.testing.expectEqual(@as(isize, 1), n_read);
         try std.testing.expectEqual(@as(u8, 'R'), ready_byte[0]);
 
-        oci.sleepMs(15);
+        // No settling delay before the signal: everything the
+        // signal needs is already armed when 'R' arrives. The child
+        // registered the POSIX handlers and its store and set the
+        // epoch deadline before writing the byte, and the handler
+        // only zeroes the store's epoch deadline atomically, so a
+        // SIGTERM delivered from here on is latched in that atomic
+        // whether or not the guest has entered its loop yet; the
+        // first epoch check trips on it either way.
         try std.testing.expectEqual(@as(c_int, 0), std.c.kill(child_pid, std.c.SIG.TERM));
 
         var status: i32 = 0;
@@ -534,13 +556,19 @@ test "OCI Integration - POSIX SIGTERM active store interruption and OciManager.k
     const port_path = try std.fmt.bufPrint(&port_path_buf, "{s}/daemon.port", .{test_state_dir});
     var token_path_buf: [512]u8 = undefined;
     const token_path = try std.fmt.bufPrint(&token_path_buf, "{s}/daemon.token", .{test_state_dir});
+    var files_ready = false;
     var retries: usize = 0;
     while (retries < 200) : (retries += 1) {
         oci.sleepMs(25);
         std.Io.Dir.cwd().access(std.Options.debug_io, port_path, .{}) catch continue;
         std.Io.Dir.cwd().access(std.Options.debug_io, token_path, .{}) catch continue;
+        files_ready = true;
         break;
     }
+    if (!files_ready) {
+        std.debug.print("[oci-test] daemon port/token files did not appear within 5000 ms: {s}\n", .{port_path});
+    }
+    try std.testing.expect(files_ready);
 
     const port_str = try std.Io.Dir.cwd().readFileAlloc(std.Options.debug_io, port_path, allocator, std.Io.Limit.limited(64));
     defer allocator.free(port_str);
@@ -561,7 +589,24 @@ test "OCI Integration - POSIX SIGTERM active store interruption and OciManager.k
             const resp = try mgr.sendIpcRequest("start", "container_kill_1", null, null);
             resp.deinit();
         }
-        oci.sleepMs(40);
+        // Wait until the daemon reports the container running
+        // before killing it, instead of assuming a fixed delay
+        // covers the start.
+        var running = false;
+        var run_tries: usize = 0;
+        while (run_tries < 40) : (run_tries += 1) {
+            const resp = try mgr.sendIpcRequest("state", "container_kill_1", null, null);
+            defer resp.deinit();
+            if (std.mem.eql(u8, resp.value.state.?.status, "running")) {
+                running = true;
+                break;
+            }
+            oci.sleepMs(25);
+        }
+        if (!running) {
+            std.debug.print("[oci-test] container_kill_1 did not reach running within 1000 ms of polling\n", .{});
+        }
+        try std.testing.expect(running);
         {
             const resp = try mgr.sendIpcRequest("kill", "container_kill_1", null, "SIGTERM");
             defer resp.deinit();
@@ -815,13 +860,19 @@ test "OCI Runtime Spec v1.0 - State JSON Schema, Validation Guards, Lifecycle Tr
 
     const port_path = test_state_dir ++ "/daemon.port";
     const token_path = test_state_dir ++ "/daemon.token";
+    var files_ready = false;
     var tries: usize = 0;
     while (tries < 200) : (tries += 1) {
         oci.sleepMs(25);
         std.Io.Dir.cwd().access(std.Options.debug_io, port_path, .{}) catch continue;
         std.Io.Dir.cwd().access(std.Options.debug_io, token_path, .{}) catch continue;
+        files_ready = true;
         break;
     }
+    if (!files_ready) {
+        std.debug.print("[oci-test] daemon port/token files did not appear within 5000 ms: {s}\n", .{port_path});
+    }
+    try std.testing.expect(files_ready);
     const port_str = try std.Io.Dir.cwd().readFileAlloc(std.Options.debug_io, port_path, allocator, std.Io.Limit.limited(64));
     defer allocator.free(port_str);
 

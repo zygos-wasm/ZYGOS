@@ -278,10 +278,18 @@ test "Phase 23 - EpochManager background thread increments epoch" {
 
     const initial = mgr.getEpochPtr().*;
 
-    // Wait 25ms — should see at least 1 increment
-    sleepMs(25);
-
+    // Poll for the background thread's first increment instead of
+    // sleeping a fixed span and hoping the tick landed inside it:
+    // the period is 5 ms, but under load the thread's first run
+    // can be delayed past any fixed guess.
+    var waited_ms: usize = 0;
+    while (mgr.getEpochPtr().* <= initial and waited_ms < 5000) : (waited_ms += 5) {
+        sleepMs(5);
+    }
     const after = mgr.getEpochPtr().*;
+    if (after <= initial) {
+        std.debug.print("[phase23] epoch did not advance within 5000 ms (initial={d})\n", .{initial});
+    }
     try std.testing.expect(after > initial);
     try std.testing.expect(after >= 1);
 }
@@ -419,13 +427,14 @@ test "Phase 23 - EpochManager OOB signal interrupts blocked host thread" {
             null,
         );
 
-        if (res == 0) {
-            // Completed immediately
-        } else {
-            const err = c.GetLastError();
-            if (err == 997) { // ERROR_IO_PENDING
-                _ = c.WaitForSingleObject(event, 500);
+        if (res != 0 and c.GetLastError() == 997) { // ERROR_IO_PENDING
+            const wait_timeout: u32 = 0x00000102;
+            var wait_rc: u32 = wait_timeout;
+            for (0..30) |_| {
+                wait_rc = c.WaitForSingleObject(event, 500);
+                if (wait_rc != wait_timeout) break;
             }
+            try std.testing.expectEqual(@as(u32, 0), wait_rc);
         }
 
         var transferred: u32 = 0;
@@ -441,10 +450,6 @@ test "Phase 23 - EpochManager OOB signal interrupts blocked host thread" {
         try std.testing.expect(err == .INTR or err == .SUCCESS);
     }
 }
-
-// ----------------------------------------------------------------------
-
-// ----------------------------------------------------------------------
 
 test "Phase 23 - interpreter returns EpochDeadlineExceeded when epoch expires" {
     const allocator = std.testing.allocator;
