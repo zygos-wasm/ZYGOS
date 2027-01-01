@@ -323,6 +323,7 @@ pub const MachInstrKind = enum {
     ref_func_helper,
     ref_as_non_null_helper,
     lfence,
+    mfence,
     dmb_ish,
     csdb,
     isb,

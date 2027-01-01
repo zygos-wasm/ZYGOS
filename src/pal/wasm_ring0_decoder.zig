@@ -12,15 +12,42 @@ pub const WasmValType = enum(u8) {
 
 pub const WasmValue = union(enum) {
     i32: i32,
-    i64: i64,
+    i64: i64 align(16),
+    f32: f32,
+    f64: f64,
 
-    pub fn toI32(self: WasmValue) i32 {
+    pub fn asI32(self: WasmValue) WasmError!i32 {
         return switch (self) {
             .i32 => |v| v,
-            .i64 => |v| @truncate(v),
+            else => error.TypeMismatch,
+        };
+    }
+
+    pub fn asI64(self: WasmValue) WasmError!i64 {
+        return switch (self) {
+            .i64 => |v| v,
+            else => error.TypeMismatch,
+        };
+    }
+
+    pub fn asF32(self: WasmValue) WasmError!f32 {
+        return switch (self) {
+            .f32 => |v| v,
+            else => error.TypeMismatch,
+        };
+    }
+
+    pub fn asF64(self: WasmValue) WasmError!f64 {
+        return switch (self) {
+            .f64 => |v| v,
+            else => error.TypeMismatch,
         };
     }
 };
+
+comptime {
+    if (@sizeOf(WasmValue) != 16) @compileError("WasmValue must remain 16 bytes");
+}
 
 pub const WasmError = error{
     InvalidMagic,
@@ -36,6 +63,11 @@ pub const WasmError = error{
     MemoryOutOfBounds,
     Trap,
     UnsupportedOpcode,
+    TypeMismatch,
+    IndirectCallTypeMismatch,
+    UndefinedElement,
+    InvalidModule,
+    InvalidConversionToInteger,
 };
 
 pub fn readVarUint32(bytes: []const u8, pos: *usize) !u32 {
@@ -76,24 +108,44 @@ pub fn readVarInt32(bytes: []const u8, pos: *usize) !i32 {
     return error.TruncatedSection;
 }
 
-pub fn readVarInt64(bytes: []const u8, pos: *usize) !i64 {
-    var result: i64 = 0;
+pub fn readVarUint64(bytes: []const u8, pos: *usize) !u64 {
+    var result: u64 = 0;
     var shift: u7 = 0;
-    var byte: u8 = 0;
     while (pos.* < bytes.len) {
-        byte = bytes[pos.*];
+        const byte = bytes[pos.*];
         pos.* += 1;
-        if (shift < 64) {
-            result |= @as(i64, byte & 0x7F) << @as(u6, @truncate(shift));
-        }
-        shift += 7;
-        if ((byte & 0x80) == 0) {
-            if (shift < 64 and (byte & 0x40) != 0) {
-                result |= ~@as(i64, 0) << @as(u6, @truncate(shift));
-            }
+        if (shift == 63) {
+            if (byte > 0x01) return error.MalformedLeb128;
+            result |= @as(u64, byte) << 63;
             return result;
         }
-        if (shift >= 70) return error.MalformedLeb128;
+        result |= @as(u64, byte & 0x7F) << @as(u6, @intCast(shift));
+        if ((byte & 0x80) == 0) return result;
+        shift += 7;
+    }
+    return error.TruncatedSection;
+}
+
+pub fn readVarInt64(bytes: []const u8, pos: *usize) !i64 {
+    var result: u64 = 0;
+    var shift: u7 = 0;
+    while (pos.* < bytes.len) {
+        const byte = bytes[pos.*];
+        pos.* += 1;
+        if (shift == 63) {
+            // Only 0x00 and 0x7F are valid sign-extended terminating bytes at bit 63.
+            if (byte != 0x00 and byte != 0x7F) return error.MalformedLeb128;
+            if (byte == 0x7F) result |= @as(u64, 1) << 63;
+            return @bitCast(result);
+        }
+        result |= @as(u64, byte & 0x7F) << @as(u6, @intCast(shift));
+        shift += 7;
+        if ((byte & 0x80) == 0) {
+            if ((byte & 0x40) != 0) {
+                result |= ~@as(u64, 0) << @as(u6, @intCast(shift));
+            }
+            return @bitCast(result);
+        }
     }
     return error.TruncatedSection;
 }
@@ -245,8 +297,15 @@ pub const WasmModule = struct {
     }
 
     pub const FunctionSignature = struct {
-        params: u32,
-        results: u32,
+        params: u32 = 0,
+        results: u32 = 0,
+        param_types: []const u8 = &.{},
+        result_types: []const u8 = &.{},
+
+        pub fn eql(self: FunctionSignature, other: FunctionSignature) bool {
+            return std.mem.eql(u8, self.param_types, other.param_types) and
+                std.mem.eql(u8, self.result_types, other.result_types);
+        }
     };
 
     pub fn getTypeSignatureByIndex(self: *const WasmModule, type_idx: u32) !FunctionSignature {
@@ -266,11 +325,18 @@ pub const WasmModule = struct {
                     pos += 1;
                     const p_cnt = try readVarUint32(self.raw, &pos);
                     if (p_cnt > sec_end - pos) return error.TruncatedSection;
+                    const p_types = self.raw[pos .. pos + p_cnt];
                     pos += p_cnt;
                     const r_cnt = try readVarUint32(self.raw, &pos);
                     if (r_cnt > sec_end - pos) return error.TruncatedSection;
+                    const r_types = self.raw[pos .. pos + r_cnt];
                     pos += r_cnt;
-                    if (i == type_idx) return .{ .params = p_cnt, .results = r_cnt };
+                    if (i == type_idx) return .{
+                        .params = p_cnt,
+                        .results = r_cnt,
+                        .param_types = p_types,
+                        .result_types = r_types,
+                    };
                 }
             }
             pos = sec_end;

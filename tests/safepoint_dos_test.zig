@@ -323,8 +323,10 @@ test "Anti-DoS: JIT Tier 2 br_table loop interrupted deterministically" {
     if (comptime !zygos.has_native_jit) return error.SkipZigTest;
     const allocator = std.testing.allocator;
 
-    var epoch_mgr = vm.epoch.EpochManager.init(2);
-    try epoch_mgr.start();
+    // Drive epoch advancement deterministically once execution progress is observed
+    // so load on the timer thread cannot let the Tier 2 br_table deopt->interp->OSR
+    // path recurse until the default thread stack overflows.
+    var epoch_mgr = vm.epoch.EpochManager.init(100);
     defer epoch_mgr.deinit();
 
     var store = vm.Store.init(allocator);
@@ -361,7 +363,35 @@ test "Anti-DoS: JIT Tier 2 br_table loop interrupted deterministically" {
 
     try dispatcher.optimizeFunction(&store, 0);
 
-    var args: [0]i64 = .{};
-    const err = dispatcher.invoke(&store, 0, &args);
-    try std.testing.expectError(error.EpochDeadlineExceeded, err);
+    const Worker = struct {
+        store_ptr: *vm.Store,
+        disp_ptr: *zygos.jit.impl.JitDispatcher,
+        done: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+        err_out: ?anyerror = null,
+
+        fn run(self: *@This()) void {
+            var args: [0]i64 = .{};
+            if (self.disp_ptr.invoke(self.store_ptr, 0, &args)) |_| {
+                self.err_out = null;
+            } else |e| {
+                self.err_out = e;
+            }
+            self.done.store(true, .release);
+        }
+    };
+
+    var worker = Worker{ .store_ptr = &store, .disp_ptr = dispatcher };
+    const thread = try std.Thread.spawn(.{ .stack_size = 8 * 1024 * 1024 }, Worker.run, .{&worker});
+
+    const wait_start_ns = zygos.telemetry.getNsTimestamp();
+    const max_wait_ns: u64 = 30_000_000_000;
+    while (!worker.done.load(.acquire) and store.metrics.instr_count.load(.acquire) < 1) {
+        if (zygos.telemetry.getNsTimestamp() -| wait_start_ns >= max_wait_ns) break;
+        std.Thread.yield() catch {};
+    }
+    epoch_mgr.stepEpoch();
+
+    thread.join();
+    try std.testing.expect(store.metrics.instr_count.load(.acquire) >= 1);
+    try std.testing.expectEqual(@as(?anyerror, error.EpochDeadlineExceeded), worker.err_out);
 }

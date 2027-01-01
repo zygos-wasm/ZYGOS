@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+pub const hugepages = @import("hugepages.zig");
 
 extern "kernel32" fn VirtualAlloc(
     lpAddress: ?*anyopaque,
@@ -74,6 +75,7 @@ pub const VirtualMemory = struct {
     backing_handle: ?*anyopaque = null,
     owns_backing_handle: bool = false,
     sandbox: ?@import("hardware_sandbox.zig").HardwareSandbox = null,
+    hugepage_state: hugepages.HugePageState = .{},
     /// True when this memory runs without a hardware protection key because
     /// key allocation failed at init (Linux only; see init). The memory is
     /// still guarded by MMU page protections, but the downgrade is named
@@ -121,45 +123,12 @@ pub const VirtualMemory = struct {
     pub const RESERVATION_SIZE = 8 * 1024 * 1024 * 1024;
 
     pub fn init(allocator: std.mem.Allocator) !VirtualMemory {
-        var base: [*]u8 = undefined;
+        return initWithPolicy(allocator, .{});
+    }
 
-        if (builtin.os.tag == .windows) {
-            // On Windows: reserve 8GB virtual address space with PROT_NONE
-            const res = VirtualAlloc(
-                null,
-                RESERVATION_SIZE,
-                MEM_RESERVE,
-                PAGE_NOACCESS,
-            );
-            if (res == null) return error.SystemResources;
-            base = @as([*]u8, @ptrCast(res));
-        } else {
-            const posix = std.posix;
-            // 2MB alignment for Linux Huge Pages
-            const huge_page_size = 2 * 1024 * 1024;
-            const res = try posix.mmap(
-                null,
-                RESERVATION_SIZE + huge_page_size,
-                .{},
-                .{ .TYPE = .PRIVATE, .ANONYMOUS = true },
-                -1,
-                0,
-            );
-            const raw_base = @as(usize, @intFromPtr(res.ptr));
-            const aligned_base = std.mem.alignForward(usize, raw_base, huge_page_size);
-            const prefix_size = aligned_base - raw_base;
-            const suffix_size = huge_page_size - prefix_size;
-
-            if (prefix_size > 0) {
-                posix.munmap(res[0..prefix_size]);
-            }
-            if (suffix_size > 0) {
-                const suffix_ptr = @as([*]align(std.heap.page_size_min) u8, @ptrFromInt(aligned_base + RESERVATION_SIZE));
-                posix.munmap(suffix_ptr[0..suffix_size]);
-            }
-
-            base = @as([*]u8, @ptrFromInt(aligned_base));
-        }
+    pub fn initWithPolicy(allocator: std.mem.Allocator, policy: hugepages.HugePagePolicy) !VirtualMemory {
+        const reservation = try hugepages.reserveAligned(RESERVATION_SIZE, policy);
+        const base = reservation.base_ptr;
 
         var sandbox = @import("hardware_sandbox.zig").HardwareSandbox.init(allocator);
         var keyless_fallback = false;
@@ -188,6 +157,7 @@ pub const VirtualMemory = struct {
             .committed_size = 0,
             .allocator = allocator,
             .sandbox = sandbox,
+            .hugepage_state = reservation.state,
             .keyless_fallback = keyless_fallback,
             .is_pinned = false,
             .registered_rings = @splat(-1),

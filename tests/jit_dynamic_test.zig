@@ -1375,28 +1375,45 @@ test "JIT Throughput: JitInliner direct call vs unoptimized baseline loop" {
     try std.testing.expectEqual(zygos.jit.impl.JitTier.optimizing, disp_opt.compiled_funcs.items[1].tier);
 
     const n: i64 = 50_000;
-    const rounds: usize = 5;
+    const expected_sum: i64 = @divExact(n * (n - 1), 2) * 3 + n * 7;
+    const rounds: usize = 15;
     _ = try disp_base.invoke(&store_base, 1, &.{100});
     _ = try disp_opt.invoke(&store_opt, 1, &.{100});
 
-    var base_sum: i64 = 0;
-    const t0 = zygos.telemetry.getNsTimestamp();
-    for (0..rounds) |_| {
-        base_sum = try disp_base.invoke(&store_base, 1, &.{n});
-    }
-    const base_ns = (zygos.telemetry.getNsTimestamp() -| t0) / rounds;
+    var base_samples: [rounds]u64 = undefined;
+    var opt_samples: [rounds]u64 = undefined;
+    for (0..rounds) |r| {
+        var base_sum: i64 = 0;
+        var opt_sum: i64 = 0;
+        if ((r & 1) == 0) {
+            const t0 = zygos.telemetry.getNsTimestamp();
+            base_sum = try disp_base.invoke(&store_base, 1, &.{n});
+            base_samples[r] = zygos.telemetry.getNsTimestamp() -| t0;
 
-    var opt_sum: i64 = 0;
-    const t1 = zygos.telemetry.getNsTimestamp();
-    for (0..rounds) |_| {
-        opt_sum = try disp_opt.invoke(&store_opt, 1, &.{n});
-    }
-    const opt_ns = (zygos.telemetry.getNsTimestamp() -| t1) / rounds;
+            const t1 = zygos.telemetry.getNsTimestamp();
+            opt_sum = try disp_opt.invoke(&store_opt, 1, &.{n});
+            opt_samples[r] = zygos.telemetry.getNsTimestamp() -| t1;
+        } else {
+            const t1 = zygos.telemetry.getNsTimestamp();
+            opt_sum = try disp_opt.invoke(&store_opt, 1, &.{n});
+            opt_samples[r] = zygos.telemetry.getNsTimestamp() -| t1;
 
-    try std.testing.expectEqual(base_sum, opt_sum);
-    try std.testing.expectEqual(@as(i64, @divExact(n * (n - 1), 2) * 3 + n * 7), opt_sum);
-    try std.testing.expect(opt_ns <= base_ns);
-    std.debug.print("  [Inliner Throughput] Baseline: {d} ns/round | Optimizing+Inliner: {d} ns/round\n", .{ base_ns, opt_ns });
+            const t0 = zygos.telemetry.getNsTimestamp();
+            base_sum = try disp_base.invoke(&store_base, 1, &.{n});
+            base_samples[r] = zygos.telemetry.getNsTimestamp() -| t0;
+        }
+        try std.testing.expectEqual(base_sum, opt_sum);
+        try std.testing.expectEqual(expected_sum, opt_sum);
+    }
+
+    std.sort.insertion(u64, &base_samples, {}, std.sort.asc(u64));
+    std.sort.insertion(u64, &opt_samples, {}, std.sort.asc(u64));
+    const base_ns = base_samples[rounds / 2];
+    const opt_ns = opt_samples[rounds / 2];
+
+    try std.testing.expect(opt_ns < base_ns);
+    try std.testing.expect(opt_ns * 10 < base_ns * 9);
+    std.debug.print("  [Inliner Throughput] Baseline med: {d} ns/round | Optimizing+Inliner med: {d} ns/round\n", .{ base_ns, opt_ns });
 }
 
 test "JIT Throughput: PIC call_indirect warm fast-path vs slow-path miss" {
@@ -1421,38 +1438,71 @@ test "JIT Throughput: PIC call_indirect warm fast-path vs slow-path miss" {
     try h.initInPlace(allocator, &pic_bench_wasm);
     defer h.deinit();
 
-    // Cold slow-path measurement (invalidating IC before each single-call invocation)
-    const cold_iters: usize = 500;
+    // Interleaved paired cold/warm samples eliminate single-block preemption spikes.
+    const samples: usize = 9;
+    const cold_iters_per_sample: usize = 64;
+    const n: i64 = 10_000;
+    const expected_warm: i64 = @divExact(n * (n + 1), 2);
     const caches = @as([*]zygos.jit.impl.InlineCacheEntry, @ptrCast(@alignCast(h.store.jit_inline_caches.?)))[0..h.store.jit_inline_caches_len];
-    const t0 = zygos.telemetry.getNsTimestamp();
-    for (0..cold_iters) |_| {
-        for (caches) |*entry| {
-            for (&entry.targets) |*t| {
-                @atomicStore(u32, &t.callee_idx, std.math.maxInt(u32), .release);
-                t.callee_ptr = null;
-            }
-        }
-        try std.testing.expectEqual(@as(i64, 1), try h.disp.invoke(&h.store, 1, &.{1}));
-    }
-    const cold_ns_per_call = (zygos.telemetry.getNsTimestamp() -| t0) / cold_iters;
-
-    // Warm PIC fast-path measurement inside tight loop
-    const n: i64 = 50_000;
     _ = try h.disp.invoke(&h.store, 1, &.{100});
-    const hits_before = h.store.metrics.jit_ic_hits.load(.monotonic);
-    const t1 = zygos.telemetry.getNsTimestamp();
-    const warm_res = try h.disp.invoke(&h.store, 1, &.{n});
-    const warm_ns_total = zygos.telemetry.getNsTimestamp() -| t1;
-    const hits_after = h.store.metrics.jit_ic_hits.load(.monotonic);
 
-    try std.testing.expectEqual(@as(i64, @divExact(n * (n + 1), 2)), warm_res);
-    try std.testing.expect(hits_after > hits_before);
-    const warm_ns_per_call = warm_ns_total / @as(u64, @intCast(n));
+    var cold_samples: [samples]u64 = undefined;
+    var warm_samples: [samples]u64 = undefined;
+    var total_hits: u64 = 0;
+    for (0..samples) |s| {
+        const measureCold = struct {
+            fn run(hh: *JitWasmHarness, cs: []zygos.jit.impl.InlineCacheEntry) !u64 {
+                const t0 = zygos.telemetry.getNsTimestamp();
+                for (0..cold_iters_per_sample) |_| {
+                    for (cs) |*entry| {
+                        for (&entry.targets) |*t| {
+                            @atomicStore(u32, &t.callee_idx, std.math.maxInt(u32), .release);
+                            t.callee_ptr = null;
+                        }
+                    }
+                    try std.testing.expectEqual(@as(i64, 1), try hh.disp.invoke(&hh.store, 1, &.{1}));
+                }
+                return (zygos.telemetry.getNsTimestamp() -| t0) / cold_iters_per_sample;
+            }
+        }.run;
+
+        if ((s & 1) == 0) {
+            cold_samples[s] = try measureCold(&h, caches);
+            _ = try h.disp.invoke(&h.store, 1, &.{100});
+            const hits_before = h.store.metrics.jit_ic_hits.load(.monotonic);
+            const t1 = zygos.telemetry.getNsTimestamp();
+            const warm_res = try h.disp.invoke(&h.store, 1, &.{n});
+            const warm_ns_total = zygos.telemetry.getNsTimestamp() -| t1;
+            const hits_after = h.store.metrics.jit_ic_hits.load(.monotonic);
+            try std.testing.expectEqual(expected_warm, warm_res);
+            try std.testing.expect(hits_after > hits_before);
+            total_hits += hits_after - hits_before;
+            warm_samples[s] = warm_ns_total / @as(u64, @intCast(n));
+        } else {
+            _ = try h.disp.invoke(&h.store, 1, &.{100});
+            const hits_before = h.store.metrics.jit_ic_hits.load(.monotonic);
+            const t1 = zygos.telemetry.getNsTimestamp();
+            const warm_res = try h.disp.invoke(&h.store, 1, &.{n});
+            const warm_ns_total = zygos.telemetry.getNsTimestamp() -| t1;
+            const hits_after = h.store.metrics.jit_ic_hits.load(.monotonic);
+            try std.testing.expectEqual(expected_warm, warm_res);
+            try std.testing.expect(hits_after > hits_before);
+            total_hits += hits_after - hits_before;
+            warm_samples[s] = warm_ns_total / @as(u64, @intCast(n));
+            cold_samples[s] = try measureCold(&h, caches);
+        }
+    }
+
+    std.sort.insertion(u64, &cold_samples, {}, std.sort.asc(u64));
+    std.sort.insertion(u64, &warm_samples, {}, std.sort.asc(u64));
+    const cold_ns_per_call = cold_samples[samples / 2];
+    const warm_ns_per_call = warm_samples[samples / 2];
+
     try std.testing.expect(warm_ns_per_call < cold_ns_per_call);
-    std.debug.print("  [PIC call_indirect Throughput] Cold miss: {d} ns/call | Warm PIC hit: {d} ns/call (hits={d})\n", .{
+    std.debug.print("  [PIC call_indirect Throughput] Cold miss med: {d} ns/call | Warm PIC hit med: {d} ns/call (hits={d})\n", .{
         cold_ns_per_call,
         warm_ns_per_call,
-        hits_after - hits_before,
+        total_hits,
     });
 }
 

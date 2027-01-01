@@ -69,7 +69,7 @@ fn evalExport(wasm_bytes: []const u8, name: []const u8, args: []const WasmValue)
     defer vm_instance.module = null;
     @memset(&vm_instance.memory, 0);
     const res = try vm_instance.executeFunction(code, args);
-    return res.toI32();
+    return try res.asI32();
 }
 
 // Module 1: i32 arithmetic (add, mul, div_s)

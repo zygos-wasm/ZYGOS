@@ -115,6 +115,7 @@ pub fn registerJavaBridge(
     optimize: std.builtin.OptimizeMode,
     shared_lib: *std.Build.Step.Compile,
     shared_install: *std.Build.Step.InstallArtifact,
+    host_release_strip: bool,
     test_step: *std.Build.Step,
 ) void {
     const jdk = detectJdk(b) orelse {
@@ -129,6 +130,7 @@ pub fn registerJavaBridge(
         .root_module = b.createModule(.{
             .target = target,
             .optimize = optimize,
+            .strip = if (host_release_strip) true else null,
         }),
     });
     jni_lib.root_module.addCSourceFiles(.{

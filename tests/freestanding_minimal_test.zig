@@ -424,7 +424,7 @@ test "Freestanding Entry WASM Execution: Linear Memory & Trap Handling" {
     try std.testing.expectEqual(@as(usize, 0xDEAD_BEEF), last_isr.fault_address);
 }
 
-test "Freestanding Minimal Binary Size & Static Footprint < 90KB (92160 bytes)" {
+test "Freestanding WASM Module Size < 90 KiB (92160 bytes)" {
     const fe = zygos.pal.freestanding_entry;
     const wasm_pal = zygos.pal.wasm32_freestanding.Wasm32FreestandingPAL;
     const max_bytes: usize = 92160;

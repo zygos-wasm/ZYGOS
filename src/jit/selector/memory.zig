@@ -737,7 +737,9 @@ pub fn selectMemoryX64WithSib(
             return true;
         },
         .atomic_fence => {
-            // Elided on x86 according to host TSO memory consistency guarantees.
+            // Wasm atomic.fence is sequentially consistent (including StoreLoad),
+            // which x86-TSO does not enforce without an explicit full barrier.
+            try output.append(.{ .kind = .mfence });
             return true;
         },
         else => return false,
