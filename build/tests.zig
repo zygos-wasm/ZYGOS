@@ -56,6 +56,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/coverage_entry_test.zig", .step_name = "coverage-entry-test", .step_desc = "Run JIT coverage entry instrumentation tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/coverage_cross_arch_test.zig", .step_name = "coverage-cross-arch-test", .step_desc = "Run JIT coverage entry instrumentation tests for aarch64 and riscv64", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/aot_arm64_cross_arch_test.zig", .step_name = "aot-arm64-cross-arch-test", .step_desc = "Run AOT cross-architecture battery against the interpreter oracle", .install_bin = true, .in_test_step = true },
+    .{ .file = "tests/aot_cross_arch_packager_test.zig", .step_name = "aot-cross-arch-packager-test", .step_desc = "Run AOT cross-arch packager honesty and AArch64 ELF emission tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/aot_cmp_semantics_test.zig", .step_name = "aot-cmp-semantics-test", .step_desc = "Run AOT integer comparison semantics tests against the interpreter oracle", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/aot_abi_invoke_test.zig", .step_name = "aot-abi-invoke-test", .step_desc = "Run AOT naive-entry ABI marshalling tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/aot_multi_memory_containment_test.zig", .step_name = "aot-multi-memory-containment-test", .step_desc = "Run AOT multi-memory containment tests", .install_bin = false, .in_test_step = true },
@@ -185,6 +186,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/lean4_proof_assistant_test.zig", .step_name = "lean4-proof-assistant-test", .step_desc = "Run Lean 4 Formal Verification & Proof Assistant tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/v3_omnipresent_release_test.zig", .step_name = "v3-omnipresent-release-test", .step_desc = "Run Omnipresent Release tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/bindgen_escaping_test.zig", .step_name = "bindgen-escaping-test", .step_desc = "Run bindgen output escaping and benign identity tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/bindgen_name_collision_test.zig", .step_name = "bindgen-collision-test", .step_desc = "Run bindgen template and duplicate name collision tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/real_world_enterprise_workloads_test.zig", .step_name = "real-world-workloads-test", .step_desc = "Run Enterprise Real-World Workload Test Suite", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/sandbox_zero_day_audit_test.zig", .step_name = "sandbox-zero-day-audit-test", .step_desc = "Run Confidential Computing Sandbox Audit & Zero-Day Escape Test Suite", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/enterprise_sdk_bindings_test.zig", .step_name = "enterprise-sdk-test", .step_desc = "Run Enterprise SDK & Multilanguage FFI Contract Validation Test Suite", .install_bin = false, .in_test_step = true },
@@ -207,6 +209,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/host_ceiling_test.zig", .step_name = "host-ceiling-test", .step_desc = "Run host memory ceiling tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/oom_fuzz.zig", .step_name = "oom-fuzz-test", .step_desc = "Run OOM allocation failure fuzz tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/parse_thread_stack_test.zig", .step_name = "parse-thread-stack-test", .step_desc = "Run parallel decode stack cap tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/x86_atomic_fence_codegen_test.zig", .step_name = "x86-atomic-fence-codegen-test", .step_desc = "Run x86_64 atomic.fence MFENCE codegen byte tests", .install_bin = false, .in_test_step = true },
 };
 
 pub fn registerTests(

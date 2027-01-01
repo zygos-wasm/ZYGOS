@@ -117,7 +117,6 @@ pub const traps_mod = @import("vm/traps.zig");
 pub const traps = traps_mod;
 pub const bounds_check = @import("vm/bounds_check.zig");
 pub const BoundsChecker = bounds_check.BoundsChecker;
-pub const barrier = @import("vm/barrier.zig");
 pub const cpu = @import("vm/cpu.zig");
 pub const allocator = @import("vm/allocator.zig");
 pub const threads = @import("vm/threads.zig");
