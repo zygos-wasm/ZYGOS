@@ -1379,24 +1379,34 @@ test "JIT Throughput: JitInliner direct call vs unoptimized baseline loop" {
     _ = try disp_base.invoke(&store_base, 1, &.{100});
     _ = try disp_opt.invoke(&store_opt, 1, &.{100});
 
-    var base_sum: i64 = 0;
-    const t0 = zygos.telemetry.getNsTimestamp();
+    // Rounds are timed individually and compared on the best round.
+    // The previous form timed one total for all rounds and divided,
+    // so a single scheduling spike inside the optimized rounds
+    // raised their average past the baseline average even though the
+    // optimized code was faster in every individual round
+    // (reproduced on a fully loaded bench: 3 of 10 runs failed,
+    // with per-round costs of ~410 us baseline against ~175 us
+    // optimized in the passing runs). The best round prices the
+    // code itself, because contention only ever adds time; the
+    // measured best-round gap is wider than 2x, quiet and loaded.
+    // The arithmetic result of every round is checked exactly.
+    const expected: i64 = @divExact(n * (n - 1), 2) * 3 + n * 7;
+    var base_min_ns: u64 = std.math.maxInt(u64);
     for (0..rounds) |_| {
-        base_sum = try disp_base.invoke(&store_base, 1, &.{n});
+        const t0 = zygos.telemetry.getNsTimestamp();
+        const round_sum = try disp_base.invoke(&store_base, 1, &.{n});
+        base_min_ns = @min(base_min_ns, zygos.telemetry.getNsTimestamp() -| t0);
+        try std.testing.expectEqual(expected, round_sum);
     }
-    const base_ns = (zygos.telemetry.getNsTimestamp() -| t0) / rounds;
-
-    var opt_sum: i64 = 0;
-    const t1 = zygos.telemetry.getNsTimestamp();
+    var opt_min_ns: u64 = std.math.maxInt(u64);
     for (0..rounds) |_| {
-        opt_sum = try disp_opt.invoke(&store_opt, 1, &.{n});
+        const t1 = zygos.telemetry.getNsTimestamp();
+        const round_sum = try disp_opt.invoke(&store_opt, 1, &.{n});
+        opt_min_ns = @min(opt_min_ns, zygos.telemetry.getNsTimestamp() -| t1);
+        try std.testing.expectEqual(expected, round_sum);
     }
-    const opt_ns = (zygos.telemetry.getNsTimestamp() -| t1) / rounds;
-
-    try std.testing.expectEqual(base_sum, opt_sum);
-    try std.testing.expectEqual(@as(i64, @divExact(n * (n - 1), 2) * 3 + n * 7), opt_sum);
-    try std.testing.expect(opt_ns <= base_ns);
-    std.debug.print("  [Inliner Throughput] Baseline: {d} ns/round | Optimizing+Inliner: {d} ns/round\n", .{ base_ns, opt_ns });
+    try std.testing.expect(opt_min_ns <= base_min_ns);
+    std.debug.print("  [Inliner Throughput] Baseline: {d} ns/round (best of {d}) | Optimizing+Inliner: {d} ns/round (best of {d})\n", .{ base_min_ns, rounds, opt_min_ns, rounds });
 }
 
 test "JIT Throughput: PIC call_indirect warm fast-path vs slow-path miss" {

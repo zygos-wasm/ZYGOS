@@ -206,7 +206,35 @@ test "Wiring wave 1 - Package 2: real guest deadlock is detected through the int
     };
     defer ctx1.table.deinit();
     const t1 = try std.Thread.spawn(.{}, WaitContext.enter, .{&ctx1});
-    sleepMs(300);
+
+    // Wait until thread 1 has registered its wait in the detector
+    // graph (or has already exited) instead of assuming a fixed
+    // delay is enough for it to get there. The registration is the
+    // exact state the detector acts on when thread 2 closes the
+    // cycle below; the graph mutex is the same one the detector's
+    // own updates take.
+    {
+        var waited_ms: usize = 0;
+        var staged = false;
+        while (waited_ms < 5000) : (waited_ms += 5) {
+            if (ctx1.finished.load(.acquire)) {
+                staged = true;
+                break;
+            }
+            while (!graph.mutex.tryLock()) std.atomic.spinLoopHint();
+            const waiting = graph.waiters.get(1);
+            graph.mutex.unlock();
+            if (waiting != null) {
+                staged = true;
+                break;
+            }
+            sleepMs(5);
+        }
+        if (!staged) {
+            std.debug.print("[wiring-wave1] thread 1 registered no wait within 5000 ms (finished={})\n", .{ctx1.finished.load(.acquire)});
+        }
+        try std.testing.expect(staged);
+    }
 
     // Thread 2 waits on thread 1's address: the cycle closes and the detector reports it.
     var ctx2 = WaitContext{
