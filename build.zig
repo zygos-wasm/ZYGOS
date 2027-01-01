@@ -262,8 +262,6 @@ pub fn build(b: *std.Build) void {
             // before.
             fuzz_target_lib.root_module.fuzz = true;
         }
-        b.installArtifact(fuzz_target_lib);
-
         const fuzz_target_install = b.addInstallArtifact(fuzz_target_lib, .{});
         const fuzz_target_step = b.step("zygos-fuzz-target", "Build static library target for OSS-Fuzz");
         fuzz_target_step.dependOn(&fuzz_target_install.step);
