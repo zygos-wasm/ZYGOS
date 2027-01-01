@@ -86,6 +86,49 @@ pub const MappedFile = struct {
 };
 
 /// Zero-copy OS-mapped WebAssembly module handle backed by `MappedFile`.
+fn sliceContainsPtr(slice: []const u8, ptr: [*]const u8) bool {
+    if (slice.len == 0) return false;
+    const p = @intFromPtr(ptr);
+    const start = @intFromPtr(slice.ptr);
+    return p >= start and p < start + slice.len;
+}
+
+pub fn deinitZeroCopyModule(a: std.mem.Allocator, mapped_slice: []const u8, mod: *module_pkg.Module) void {
+    for (mod.types) |*t| {
+        switch (t.def) {
+            .func => |*f| {
+                if (f.params.len > 0 and !sliceContainsPtr(mapped_slice, @ptrCast(f.params.ptr))) a.free(f.params);
+                if (f.results.len > 0 and !sliceContainsPtr(mapped_slice, @ptrCast(f.results.ptr))) a.free(f.results);
+                if (f.param_metas.len > 0) a.free(f.param_metas);
+                if (f.result_metas.len > 0) a.free(f.result_metas);
+            },
+            .struct_type => |*s| s.deinit(a),
+            .array => {},
+        }
+        if (t.super_types.len > 0) a.free(t.super_types);
+        if (t.display_vector.len > 0) a.free(t.display_vector);
+    }
+    if (mod.types.len > 0) a.free(mod.types);
+    if (mod.imports.len > 0) a.free(mod.imports);
+    if (mod.functions.len > 0 and !sliceContainsPtr(mapped_slice, @ptrCast(mod.functions.ptr))) a.free(mod.functions);
+    if (mod.tables.len > 0) a.free(mod.tables);
+    if (mod.memories.len > 0) a.free(mod.memories);
+    if (mod.globals.len > 0) a.free(mod.globals);
+    if (mod.tags.len > 0) a.free(mod.tags);
+    if (mod.exports.len > 0) a.free(mod.exports);
+    for (mod.elements) |el| {
+        if (el.func_indices.len > 0) a.free(el.func_indices);
+        if (el.is_null.len > 0) a.free(el.is_null);
+        if (el.init_exprs.len > 0) a.free(el.init_exprs);
+    }
+    if (mod.elements.len > 0) a.free(mod.elements);
+    if (mod.datas.len > 0) a.free(mod.datas);
+    for (mod.codes) |c| {
+        if (c.locals.len > 0) a.free(c.locals);
+    }
+    if (mod.codes.len > 0) a.free(mod.codes);
+}
+
 pub const MappedBinaryImage = struct {
     allocator: std.mem.Allocator,
     mapped_file: MappedFile,
@@ -94,9 +137,7 @@ pub const MappedBinaryImage = struct {
     used_flat_v3_fast_path: bool = false,
 
     pub fn containsPtr(self: *const MappedBinaryImage, ptr: [*]const u8) bool {
-        const p = @intFromPtr(ptr);
-        const start = @intFromPtr(self.mapped_file.ptr);
-        return p >= start and p < start + self.mapped_len;
+        return sliceContainsPtr(self.mapped_file.ptr[0..self.mapped_len], ptr);
     }
 
     pub fn usedFlatV3FastPath(self: *const MappedBinaryImage) bool {
@@ -104,40 +145,7 @@ pub const MappedBinaryImage = struct {
     }
 
     pub fn deinit(self: *MappedBinaryImage) void {
-        const a = self.allocator;
-        for (self.mod.types) |*t| {
-            switch (t.def) {
-                .func => |*f| {
-                    if (f.params.len > 0 and !self.containsPtr(@ptrCast(f.params.ptr))) a.free(f.params);
-                    if (f.results.len > 0 and !self.containsPtr(@ptrCast(f.results.ptr))) a.free(f.results);
-                    if (f.param_metas.len > 0) a.free(f.param_metas);
-                    if (f.result_metas.len > 0) a.free(f.result_metas);
-                },
-                .struct_type => |*s| s.deinit(a),
-                .array => {},
-            }
-            if (t.super_types.len > 0) a.free(t.super_types);
-            if (t.display_vector.len > 0) a.free(t.display_vector);
-        }
-        if (self.mod.types.len > 0) a.free(self.mod.types);
-        if (self.mod.imports.len > 0) a.free(self.mod.imports);
-        if (self.mod.functions.len > 0 and !self.containsPtr(@ptrCast(self.mod.functions.ptr))) a.free(self.mod.functions);
-        if (self.mod.tables.len > 0) a.free(self.mod.tables);
-        if (self.mod.memories.len > 0) a.free(self.mod.memories);
-        if (self.mod.globals.len > 0) a.free(self.mod.globals);
-        if (self.mod.tags.len > 0) a.free(self.mod.tags);
-        if (self.mod.exports.len > 0) a.free(self.mod.exports);
-        for (self.mod.elements) |el| {
-            if (el.func_indices.len > 0) a.free(el.func_indices);
-            if (el.is_null.len > 0) a.free(el.is_null);
-            if (el.init_exprs.len > 0) a.free(el.init_exprs);
-        }
-        if (self.mod.elements.len > 0) a.free(self.mod.elements);
-        if (self.mod.datas.len > 0) a.free(self.mod.datas);
-        for (self.mod.codes) |c| {
-            if (c.locals.len > 0) a.free(c.locals);
-        }
-        if (self.mod.codes.len > 0) a.free(self.mod.codes);
+        deinitZeroCopyModule(self.allocator, self.mapped_file.ptr[0..self.mapped_len], &self.mod);
         self.mapped_file.deinit();
         self.* = undefined;
     }

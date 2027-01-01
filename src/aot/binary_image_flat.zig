@@ -178,16 +178,17 @@ pub fn materializeModuleFromFlatView(allocator: std.mem.Allocator, view: FlatBin
     mod.functions = @constCast(view.functions);
 
     var mems: []module.MemoryType = &.{};
+    errdefer if (mems.len > 0) allocator.free(mems);
     if (view.memories.len > 0) {
         mems = try allocator.alloc(module.MemoryType, view.memories.len);
         for (view.memories, 0..) |m, idx| {
             mems[idx] = m.toMemoryType();
         }
     }
-    errdefer if (mems.len > 0) allocator.free(mems);
     mod.memories = mems;
 
     var types_arr: []types.CompositeType = &.{};
+    errdefer if (types_arr.len > 0) allocator.free(types_arr);
     if (view.types.len > 0) {
         types_arr = try allocator.alloc(types.CompositeType, view.types.len);
         for (view.types, 0..) |ft, idx| {
@@ -219,10 +220,10 @@ pub fn materializeModuleFromFlatView(allocator: std.mem.Allocator, view: FlatBin
             };
         }
     }
-    errdefer if (types_arr.len > 0) allocator.free(types_arr);
     mod.types = types_arr;
 
     var exps: []module.Export = &.{};
+    errdefer if (exps.len > 0) allocator.free(exps);
     if (view.exports.len > 0) {
         exps = try allocator.alloc(module.Export, view.exports.len);
         for (view.exports, 0..) |fe, idx| {
@@ -238,7 +239,6 @@ pub fn materializeModuleFromFlatView(allocator: std.mem.Allocator, view: FlatBin
             exps[idx] = .{ .name = name, .desc = desc };
         }
     }
-    errdefer if (exps.len > 0) allocator.free(exps);
     mod.exports = exps;
 
     var codes_arr: []module.FuncBody = &.{};
