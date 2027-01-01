@@ -76,6 +76,7 @@ pub const HugePageState = struct {
     prefer_1gb_hugetlb: bool = false,
     prefer_2mb_hugetlb: bool = false,
     hugetlb_1gb_blocks: u8 = 0,
+    hugetlb_2mb_blocks: u8 = 0,
     downgraded: bool = false,
     downgrade_reason: DowngradeReason = .none,
 
@@ -97,15 +98,26 @@ pub const HugePageState = struct {
         return (self.hugetlb_1gb_blocks & bit) != 0;
     }
 
+    pub fn anyHugetlbBlocks(self: HugePageState) u8 {
+        return self.hugetlb_1gb_blocks | self.hugetlb_2mb_blocks;
+    }
+
+    pub fn isHugetlbBlock(self: HugePageState, block_index: usize) bool {
+        const bit = blockBit(block_index) orelse return false;
+        return (self.anyHugetlbBlocks() & bit) != 0;
+    }
+
     pub fn hugetlb1GbByteCount(self: HugePageState) usize {
-        return @as(usize, @popCount(self.hugetlb_1gb_blocks)) * PAGE_SIZE_1GB;
+        const bytes: u64 = @as(u64, @popCount(self.hugetlb_1gb_blocks)) * @as(u64, PAGE_SIZE_1GB);
+        return @intCast(@min(bytes, @as(u64, std.math.maxInt(usize))));
     }
 
     /// Whole untouched 1 GiB blocks crossed while growing from `old_committed`
     /// to `new_size`. Returns 0 unless `prefer_1gb_hugetlb` is explicitly set.
     pub fn promotable1GbBlockMask(self: HugePageState, old_committed: usize, new_size: usize) u8 {
         if (!self.prefer_1gb_hugetlb or new_size <= old_committed) return 0;
-        const max_addr = MAX_1GB_BLOCKS * PAGE_SIZE_1GB;
+        const max_addr_u64: u64 = @as(u64, MAX_1GB_BLOCKS) * @as(u64, PAGE_SIZE_1GB);
+        const max_addr: usize = @intCast(@min(max_addr_u64, @as(u64, std.math.maxInt(usize))));
         if (old_committed >= max_addr) return 0;
         if (old_committed > std.math.maxInt(usize) - (PAGE_SIZE_1GB - 1)) return 0;
         const first_addr = std.mem.alignForward(usize, old_committed, PAGE_SIZE_1GB);
@@ -117,11 +129,11 @@ pub const HugePageState = struct {
         while (idx < end_block and idx < MAX_1GB_BLOCKS) : (idx += 1) {
             mask |= @as(u8, 1) << @intCast(idx);
         }
-        return mask & ~self.hugetlb_1gb_blocks;
+        return mask & ~self.anyHugetlbBlocks();
     }
 
     /// Contiguous non-hugetlb spans in `[0, committed_size)`, skipping every
-    /// 1 GiB block whose bit is set in `hugetlb_1gb_blocks`.
+    /// 1 GiB block backed by explicit 1 GiB or 2 MiB hugetlb pages.
     pub fn nonHugetlbSpans(
         self: HugePageState,
         committed_size: usize,
@@ -133,11 +145,12 @@ pub const HugePageState = struct {
         var offset: usize = 0;
         var block_idx: usize = 0;
         while (offset < committed_size) {
-            const next = if (block_idx < MAX_1GB_BLOCKS)
-                @min(committed_size, (block_idx + 1) * PAGE_SIZE_1GB)
-            else
-                committed_size;
-            const is_hugetlb = (block_idx < MAX_1GB_BLOCKS) and self.is1GbBlock(block_idx);
+            const next = if (block_idx < MAX_1GB_BLOCKS) blk: {
+                const block_end_u64: u64 = @as(u64, block_idx + 1) * @as(u64, PAGE_SIZE_1GB);
+                const block_end: usize = @intCast(@min(block_end_u64, @as(u64, std.math.maxInt(usize))));
+                break :blk @min(committed_size, block_end);
+            } else committed_size;
+            const is_hugetlb = (block_idx < MAX_1GB_BLOCKS) and self.isHugetlbBlock(block_idx);
             if (!is_hugetlb) {
                 if (span_start == null) span_start = offset;
             } else if (span_start) |s| {
@@ -307,4 +320,271 @@ fn nativeTryReserveTier(_: ?*anyopaque, reserve_size: usize, tier: HugePageTier)
         posix.munmap(suffix_ptr[0..plan.suffix_size]);
     }
     return @ptrFromInt(plan.aligned_base);
+}
+
+pub const PromotionError = error{HugetlbPromotionFailed};
+
+pub const PromotionResult = struct {
+    promoted_1gb_mask: u8 = 0,
+    promoted_2mb_mask: u8 = 0,
+};
+
+/// Injectable mapping backend for deterministic per-block promotion tests.
+pub const PromotionOps = struct {
+    mapHugetlb1Gb: *const fn (ctx: ?*anyopaque, addr: usize, len: usize) bool,
+    mapHugetlb2Mb: *const fn (ctx: ?*anyopaque, addr: usize, len: usize) bool,
+    remapProtNone: *const fn (ctx: ?*anyopaque, addr: usize, len: usize) void,
+    ctx: ?*anyopaque = null,
+};
+
+/// Promotes whole untouched 1 GiB blocks selected by `promotable1GbBlockMask`.
+/// On failure, never assumes the prior mapping survived `MAP_FIXED`: always
+/// remaps the failed block and any block promoted earlier in this batch to
+/// `PROT_NONE`, clears their bits, records the downgrade, and returns an error.
+pub fn promote1GbBlocksWithOps(
+    state: *HugePageState,
+    base_addr: usize,
+    old_committed: usize,
+    new_size: usize,
+    ops: PromotionOps,
+) PromotionError!PromotionResult {
+    const candidates = state.promotable1GbBlockMask(old_committed, new_size);
+    if (candidates == 0) return .{};
+
+    var promoted_1gb: u8 = 0;
+    var promoted_2mb: u8 = 0;
+
+    for (0..MAX_1GB_BLOCKS) |block_idx| {
+        const bit = @as(u8, 1) << @intCast(block_idx);
+        if ((candidates & bit) == 0) continue;
+        const block_addr = base_addr + block_idx * PAGE_SIZE_1GB;
+
+        if (ops.mapHugetlb1Gb(ops.ctx, block_addr, PAGE_SIZE_1GB)) {
+            state.hugetlb_1gb_blocks |= bit;
+            promoted_1gb |= bit;
+            continue;
+        }
+        if (state.prefer_2mb_hugetlb and ops.mapHugetlb2Mb(ops.ctx, block_addr, PAGE_SIZE_1GB)) {
+            state.hugetlb_2mb_blocks |= bit;
+            promoted_2mb |= bit;
+            state.actual_tier = .huge_2mb;
+            state.downgraded = true;
+            state.downgrade_reason = .hugetlb_pool_unavailable;
+            _ = tier_downgrade_count.fetchAdd(1, .monotonic);
+            continue;
+        }
+
+        ops.remapProtNone(ops.ctx, block_addr, PAGE_SIZE_1GB);
+        const batch = promoted_1gb | promoted_2mb;
+        for (0..MAX_1GB_BLOCKS) |j| {
+            const rb_bit = @as(u8, 1) << @intCast(j);
+            if ((batch & rb_bit) != 0) {
+                ops.remapProtNone(ops.ctx, base_addr + j * PAGE_SIZE_1GB, PAGE_SIZE_1GB);
+            }
+        }
+        state.hugetlb_1gb_blocks &= ~promoted_1gb;
+        state.hugetlb_2mb_blocks &= ~promoted_2mb;
+        state.downgraded = true;
+        state.downgrade_reason = .hugetlb_pool_unavailable;
+        _ = tier_downgrade_count.fetchAdd(1, .monotonic);
+        return error.HugetlbPromotionFailed;
+    }
+
+    return .{ .promoted_1gb_mask = promoted_1gb, .promoted_2mb_mask = promoted_2mb };
+}
+
+fn linuxMmapFixed(addr: usize, len: usize, prot: u32, extra_flags: u32) bool {
+    if (comptime builtin.os.tag != .linux) return false;
+    const base_flags: u32 = @bitCast(std.os.linux.MAP{ .TYPE = .PRIVATE, .ANONYMOUS = true, .FIXED = true });
+    const rc = std.os.linux.mmap(
+        @ptrFromInt(addr),
+        len,
+        @bitCast(prot),
+        @bitCast(base_flags | extra_flags),
+        -1,
+        0,
+    );
+    return std.os.linux.errno(rc) == .SUCCESS and rc == addr;
+}
+
+fn nativeMapHugetlb1Gb(_: ?*anyopaque, addr: usize, len: usize) bool {
+    return linuxMmapFixed(addr, len, 0x3, MAP_HUGETLB | MAP_HUGE_1GB);
+}
+
+fn nativeMapHugetlb2Mb(_: ?*anyopaque, addr: usize, len: usize) bool {
+    return linuxMmapFixed(addr, len, 0x3, MAP_HUGETLB | MAP_HUGE_2MB);
+}
+
+fn nativeRemapProtNone(_: ?*anyopaque, addr: usize, len: usize) void {
+    _ = linuxMmapFixed(addr, len, 0x0, 0);
+}
+
+pub fn promote1GbBlocks(
+    state: *HugePageState,
+    base_ptr: [*]u8,
+    old_committed: usize,
+    new_size: usize,
+) PromotionError!PromotionResult {
+    if (comptime builtin.os.tag != .linux) return .{};
+    return promote1GbBlocksWithOps(state, @intFromPtr(base_ptr), old_committed, new_size, .{
+        .mapHugetlb1Gb = nativeMapHugetlb1Gb,
+        .mapHugetlb2Mb = nativeMapHugetlb2Mb,
+        .remapProtNone = nativeRemapProtNone,
+    });
+}
+
+/// Remaps every block in `mask` back to anonymous `PROT_NONE` and clears its
+/// bits from both hugetlb masks.
+pub fn demoteBlocksToProtNone(state: *HugePageState, base_ptr: [*]u8, mask: u8) void {
+    if (mask == 0) return;
+    const base_addr = @intFromPtr(base_ptr);
+    if (comptime builtin.os.tag == .linux) {
+        for (0..MAX_1GB_BLOCKS) |block_idx| {
+            const bit = @as(u8, 1) << @intCast(block_idx);
+            if ((mask & bit) != 0) {
+                nativeRemapProtNone(null, base_addr + block_idx * PAGE_SIZE_1GB, PAGE_SIZE_1GB);
+            }
+        }
+    }
+    state.hugetlb_1gb_blocks &= ~mask;
+    state.hugetlb_2mb_blocks &= ~mask;
+}
+
+pub fn demoteAllHugetlbToProtNone(state: *HugePageState, base_ptr: [*]u8) void {
+    demoteBlocksToProtNone(state, base_ptr, state.anyHugetlbBlocks());
+}
+
+/// Injectable callbacks for span-aware reset and reclaim operations.
+pub const SpanActionOps = struct {
+    zeroHugetlbBlock: *const fn (ctx: ?*anyopaque, offset: usize, len: usize) void,
+    madviseDontNeed: *const fn (ctx: ?*anyopaque, offset: usize, len: usize) void,
+    ctx: ?*anyopaque = null,
+};
+
+pub fn resetPagesWithOps(state: HugePageState, committed_size: usize, ops: SpanActionOps) void {
+    if (committed_size == 0) return;
+    for (0..MAX_1GB_BLOCKS) |block_idx| {
+        if (!state.isHugetlbBlock(block_idx)) continue;
+        const start = block_idx * PAGE_SIZE_1GB;
+        if (start >= committed_size) break;
+        const len = @min(PAGE_SIZE_1GB, committed_size - start);
+        ops.zeroHugetlbBlock(ops.ctx, start, len);
+    }
+    var buf: [MAX_1GB_BLOCKS + 1]ByteRange = undefined;
+    for (state.nonHugetlbSpans(committed_size, &buf)) |span| {
+        ops.madviseDontNeed(ops.ctx, span.start, span.end - span.start);
+    }
+}
+
+pub fn discardPagesWithOps(
+    state: HugePageState,
+    committed_size: usize,
+    madviseDontNeed: *const fn (ctx: ?*anyopaque, offset: usize, len: usize) void,
+    ctx: ?*anyopaque,
+) void {
+    if (committed_size == 0) return;
+    var buf: [MAX_1GB_BLOCKS + 1]ByteRange = undefined;
+    for (state.nonHugetlbSpans(committed_size, &buf)) |span| {
+        madviseDontNeed(ctx, span.start, span.end - span.start);
+    }
+}
+
+fn protectSpanPosix(addr: usize, len: usize, pkey: i32) !void {
+    if (len == 0) return;
+    if (comptime builtin.os.tag == .linux) {
+        if (pkey >= 0) {
+            const sys_id: std.os.linux.SYS = @fromBackingInt(@intCast(@import("hardware_sandbox.zig").sys_pkey_mprotect));
+            const rc = std.os.linux.syscall4(sys_id, addr, len, 0x3, @bitCast(@as(isize, pkey)));
+            if (std.os.linux.errno(rc) != .SUCCESS) return error.OutOfMemory;
+            return;
+        }
+    }
+    const ptr: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(addr);
+    try std.process.protectMemory(ptr[0..len], .{ .read = true, .write = true });
+}
+
+/// Applies read/write protection (and Linux PKU key when present) separately
+/// to newly promoted 1 GiB hugetlb blocks and to non-hugetlb spans.
+pub fn protectRegionPosix(
+    state: HugePageState,
+    base_ptr: [*]u8,
+    aligned_size: usize,
+    pkey: i32,
+    promoted_mask: u8,
+) !void {
+    const base_addr = @intFromPtr(base_ptr);
+    if (state.anyHugetlbBlocks() == 0) {
+        try protectSpanPosix(base_addr, aligned_size, pkey);
+        return;
+    }
+    if (comptime builtin.os.tag == .linux) {
+        if (pkey >= 0 and promoted_mask != 0) {
+            for (0..MAX_1GB_BLOCKS) |block_idx| {
+                const bit = @as(u8, 1) << @intCast(block_idx);
+                if ((promoted_mask & bit) != 0) {
+                    try protectSpanPosix(base_addr + block_idx * PAGE_SIZE_1GB, PAGE_SIZE_1GB, pkey);
+                }
+            }
+        }
+    }
+    var buf: [MAX_1GB_BLOCKS + 1]ByteRange = undefined;
+    for (state.nonHugetlbSpans(aligned_size, &buf)) |span| {
+        try protectSpanPosix(base_addr + span.start, span.end - span.start, pkey);
+    }
+}
+
+pub fn adviseHugepageNonHugetlb(state: HugePageState, base_ptr: [*]u8, aligned_size: usize) void {
+    if (comptime builtin.os.tag != .linux) return;
+    if (aligned_size == 0) return;
+    const base_addr = @intFromPtr(base_ptr);
+    var buf: [MAX_1GB_BLOCKS + 1]ByteRange = undefined;
+    for (state.nonHugetlbSpans(aligned_size, &buf)) |span| {
+        const ptr: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(base_addr + span.start);
+        std.posix.madvise(ptr, span.end - span.start, std.posix.MADV.HUGEPAGE) catch {};
+    }
+}
+
+pub fn rollbackGrowPosix(
+    state: *HugePageState,
+    base_ptr: [*]u8,
+    old_committed: usize,
+    aligned_size: usize,
+    promoted_mask: u8,
+) void {
+    demoteBlocksToProtNone(state, base_ptr, promoted_mask);
+    if (aligned_size <= old_committed) return;
+    const base_addr = @intFromPtr(base_ptr);
+    var buf: [MAX_1GB_BLOCKS + 1]ByteRange = undefined;
+    for (state.nonHugetlbSpans(aligned_size, &buf)) |span| {
+        const s = @max(span.start, old_committed);
+        if (s >= span.end) continue;
+        const ptr: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(base_addr + s);
+        const chunk: []align(std.heap.page_size_min) u8 = @alignCast(ptr[0 .. span.end - s]);
+        std.process.protectMemory(chunk, .{ .read = false, .write = false }) catch {};
+    }
+}
+
+fn nativeZeroHugetlb(raw_ctx: ?*anyopaque, offset: usize, len: usize) void {
+    const base_ptr: [*]u8 = @ptrCast(raw_ctx.?);
+    @memset(base_ptr[offset .. offset + len], 0);
+}
+
+fn nativeMadviseDontNeed(raw_ctx: ?*anyopaque, offset: usize, len: usize) void {
+    if (comptime builtin.os.tag == .windows) return;
+    const base_addr = @intFromPtr(raw_ctx.?);
+    const ptr: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(base_addr + offset);
+    std.posix.madvise(ptr, len, std.posix.MADV.DONTNEED) catch {};
+}
+
+pub fn resetPagesPosix(state: HugePageState, base_ptr: [*]u8, committed_size: usize) void {
+    resetPagesWithOps(state, committed_size, .{
+        .zeroHugetlbBlock = nativeZeroHugetlb,
+        .madviseDontNeed = nativeMadviseDontNeed,
+        .ctx = base_ptr,
+    });
+}
+
+pub fn discardPagesLinux(state: HugePageState, base_ptr: [*]u8, committed_size: usize) void {
+    if (comptime builtin.os.tag != .linux) return;
+    discardPagesWithOps(state, committed_size, nativeMadviseDontNeed, base_ptr);
 }

@@ -208,3 +208,227 @@ test "VirtualMemory.initWithPolicy preserves explicit tier and opt-in flag" {
     try std.testing.expectEqual(@as(u8, 0), state.hugetlb_1gb_blocks);
     try std.testing.expectEqual(@as(usize, 0), @intFromPtr(vmem.base_ptr) % state.base_alignment);
 }
+
+const PromoCall = struct {
+    addr: usize,
+    len: usize,
+};
+
+const MockPromoCtx = struct {
+    fail_1gb_at: ?usize = null,
+    allow_2mb_fallback: bool = false,
+    calls_1gb: [8]PromoCall = undefined,
+    count_1gb: usize = 0,
+    calls_2mb: [8]PromoCall = undefined,
+    count_2mb: usize = 0,
+    remaps: [8]PromoCall = undefined,
+    count_remap: usize = 0,
+
+    fn map1Gb(raw: ?*anyopaque, addr: usize, len: usize) bool {
+        const self: *MockPromoCtx = @ptrCast(@alignCast(raw.?));
+        self.calls_1gb[self.count_1gb] = .{ .addr = addr, .len = len };
+        self.count_1gb += 1;
+        if (self.fail_1gb_at) |fa| {
+            if (addr == fa) return false;
+        }
+        return true;
+    }
+
+    fn map2Mb(raw: ?*anyopaque, addr: usize, len: usize) bool {
+        const self: *MockPromoCtx = @ptrCast(@alignCast(raw.?));
+        self.calls_2mb[self.count_2mb] = .{ .addr = addr, .len = len };
+        self.count_2mb += 1;
+        return self.allow_2mb_fallback;
+    }
+
+    fn remapNone(raw: ?*anyopaque, addr: usize, len: usize) void {
+        const self: *MockPromoCtx = @ptrCast(@alignCast(raw.?));
+        self.remaps[self.count_remap] = .{ .addr = addr, .len = len };
+        self.count_remap += 1;
+    }
+
+    fn ops(self: *MockPromoCtx) hp.PromotionOps {
+        return .{
+            .mapHugetlb1Gb = map1Gb,
+            .mapHugetlb2Mb = map2Mb,
+            .remapProtNone = remapNone,
+            .ctx = self,
+        };
+    }
+};
+
+const SpanCall = struct {
+    offset: usize,
+    len: usize,
+};
+
+const MockSpanCtx = struct {
+    zeros: [8]SpanCall = undefined,
+    zero_count: usize = 0,
+    dontneeds: [8]SpanCall = undefined,
+    dontneed_count: usize = 0,
+
+    fn zeroBlock(raw: ?*anyopaque, offset: usize, len: usize) void {
+        const self: *MockSpanCtx = @ptrCast(@alignCast(raw.?));
+        self.zeros[self.zero_count] = .{ .offset = offset, .len = len };
+        self.zero_count += 1;
+    }
+
+    fn dontNeed(raw: ?*anyopaque, offset: usize, len: usize) void {
+        const self: *MockSpanCtx = @ptrCast(@alignCast(raw.?));
+        self.dontneeds[self.dontneed_count] = .{ .offset = offset, .len = len };
+        self.dontneed_count += 1;
+    }
+};
+
+test "promotion marks exact block, preserves prior content, and skips hugetlb in reset" {
+    const gib = hp.PAGE_SIZE_1GB;
+    const base_addr: usize = 0x4000_0000_0000;
+    var state = hp.HugePageState{ .prefer_1gb_hugetlb = true, .actual_tier = .huge_1gb, .base_alignment = gib };
+    var pctx = MockPromoCtx{};
+
+    const res = try hp.promote1GbBlocksWithOps(&state, base_addr, gib / 2, 2 * gib + gib / 4, pctx.ops());
+    try std.testing.expectEqual(@as(u8, 0b0000_0010), res.promoted_1gb_mask);
+    try std.testing.expectEqual(@as(u8, 0), res.promoted_2mb_mask);
+    try std.testing.expectEqual(@as(u8, 0b0000_0010), state.hugetlb_1gb_blocks);
+    try std.testing.expectEqual(@as(usize, 1), pctx.count_1gb);
+    try std.testing.expectEqual(PromoCall{ .addr = base_addr + gib, .len = gib }, pctx.calls_1gb[0]);
+    try std.testing.expectEqual(@as(usize, 0), pctx.count_remap);
+
+    var sctx = MockSpanCtx{};
+    hp.resetPagesWithOps(state, 2 * gib + gib / 4, .{
+        .zeroHugetlbBlock = MockSpanCtx.zeroBlock,
+        .madviseDontNeed = MockSpanCtx.dontNeed,
+        .ctx = &sctx,
+    });
+    try std.testing.expectEqual(@as(usize, 1), sctx.zero_count);
+    try std.testing.expectEqual(SpanCall{ .offset = gib, .len = gib }, sctx.zeros[0]);
+    try std.testing.expectEqual(@as(usize, 2), sctx.dontneed_count);
+    try std.testing.expectEqual(SpanCall{ .offset = 0, .len = gib }, sctx.dontneeds[0]);
+    try std.testing.expectEqual(SpanCall{ .offset = 2 * gib, .len = gib / 4 }, sctx.dontneeds[1]);
+
+    // Existing data across VirtualMemory grow remains intact when promotion is off.
+    const allocator = std.testing.allocator;
+    var vmem = try VirtualMemory.init(allocator);
+    defer vmem.deinit();
+    try vmem.grow(64 * 1024);
+    @memset(vmem.base_ptr[0..4096], 0x3C);
+    try vmem.grow(4 * 1024 * 1024);
+    try std.testing.expectEqual(@as(u8, 0x3C), vmem.base_ptr[0]);
+    try std.testing.expectEqual(@as(u8, 0x3C), vmem.base_ptr[4095]);
+    try std.testing.expectEqual(@as(u8, 0), vmem.hugepage_state.anyHugetlbBlocks());
+}
+
+test "jumping grow promotes only crossed blocks and respects opt-in and 2mb fallback" {
+    const gib = hp.PAGE_SIZE_1GB;
+    const base_addr: usize = 0x5000_0000_0000;
+
+    // Flag off: zero promotion calls even on a multi-gigabyte jump.
+    var disabled = hp.HugePageState{ .prefer_1gb_hugetlb = false };
+    var dctx = MockPromoCtx{};
+    const d_res = try hp.promote1GbBlocksWithOps(&disabled, base_addr, gib + gib / 2, 3 * gib + gib / 2, dctx.ops());
+    try std.testing.expectEqual(@as(u8, 0), d_res.promoted_1gb_mask);
+    try std.testing.expectEqual(@as(usize, 0), dctx.count_1gb);
+    try std.testing.expectEqual(@as(u8, 0), disabled.hugetlb_1gb_blocks);
+
+    // Jumping grow 1.5 GiB -> 3.5 GiB promotes block 2 only, never blocks 0 or 1.
+    var state = hp.HugePageState{ .prefer_1gb_hugetlb = true };
+    var pctx = MockPromoCtx{};
+    const r_first = try hp.promote1GbBlocksWithOps(&state, base_addr, gib + gib / 2, 3 * gib + gib / 2, pctx.ops());
+    try std.testing.expectEqual(@as(u8, 0b0000_0100), r_first.promoted_1gb_mask);
+    try std.testing.expectEqual(@as(u8, 0b0000_0100), state.hugetlb_1gb_blocks);
+    try std.testing.expectEqual(@as(usize, 1), pctx.count_1gb);
+    try std.testing.expectEqual(PromoCall{ .addr = base_addr + 2 * gib, .len = gib }, pctx.calls_1gb[0]);
+
+    // Second jump 3.5 GiB -> 6.25 GiB promotes blocks 4 and 5 only.
+    const r_second = try hp.promote1GbBlocksWithOps(&state, base_addr, 3 * gib + gib / 2, 6 * gib + gib / 4, pctx.ops());
+    try std.testing.expectEqual(@as(u8, 0b0011_0000), r_second.promoted_1gb_mask);
+    try std.testing.expectEqual(@as(u8, 0b0011_0100), state.hugetlb_1gb_blocks);
+    try std.testing.expectEqual(@as(usize, 3), pctx.count_1gb);
+    try std.testing.expectEqual(PromoCall{ .addr = base_addr + 4 * gib, .len = gib }, pctx.calls_1gb[1]);
+    try std.testing.expectEqual(PromoCall{ .addr = base_addr + 5 * gib, .len = gib }, pctx.calls_1gb[2]);
+
+    // Discard skips hugetlb blocks 2, 4, and 5 strictly.
+    var sctx = MockSpanCtx{};
+    hp.discardPagesWithOps(state, 6 * gib + gib / 4, MockSpanCtx.dontNeed, &sctx);
+    try std.testing.expectEqual(@as(usize, 3), sctx.dontneed_count);
+    try std.testing.expectEqual(SpanCall{ .offset = 0, .len = 2 * gib }, sctx.dontneeds[0]);
+    try std.testing.expectEqual(SpanCall{ .offset = 3 * gib, .len = gib }, sctx.dontneeds[1]);
+    try std.testing.expectEqual(SpanCall{ .offset = 6 * gib, .len = gib / 4 }, sctx.dontneeds[2]);
+
+    // Explicit 2 MiB hugetlb fallback when 1 GiB pool fails and opt-in is enabled.
+    var fb_state = hp.HugePageState{ .prefer_1gb_hugetlb = true, .prefer_2mb_hugetlb = true, .actual_tier = .huge_1gb };
+    var fb_ctx = MockPromoCtx{ .fail_1gb_at = base_addr + 2 * gib, .allow_2mb_fallback = true };
+    const fb_res = try hp.promote1GbBlocksWithOps(&fb_state, base_addr, gib + gib / 2, 3 * gib + gib / 2, fb_ctx.ops());
+    try std.testing.expectEqual(@as(u8, 0), fb_res.promoted_1gb_mask);
+    try std.testing.expectEqual(@as(u8, 0b0000_0100), fb_res.promoted_2mb_mask);
+    try std.testing.expectEqual(@as(u8, 0), fb_state.hugetlb_1gb_blocks);
+    try std.testing.expectEqual(@as(u8, 0b0000_0100), fb_state.hugetlb_2mb_blocks);
+    try std.testing.expect(fb_state.downgraded);
+    try std.testing.expectEqual(hp.DowngradeReason.hugetlb_pool_unavailable, fb_state.downgrade_reason);
+    try std.testing.expectEqual(hp.HugePageTier.huge_2mb, fb_state.actual_tier);
+
+    var fb_spans = MockSpanCtx{};
+    hp.discardPagesWithOps(fb_state, 3 * gib + gib / 2, MockSpanCtx.dontNeed, &fb_spans);
+    try std.testing.expectEqual(@as(usize, 2), fb_spans.dontneed_count);
+    try std.testing.expectEqual(SpanCall{ .offset = 0, .len = 2 * gib }, fb_spans.dontneeds[0]);
+    try std.testing.expectEqual(SpanCall{ .offset = 3 * gib, .len = gib / 2 }, fb_spans.dontneeds[1]);
+}
+
+test "promotion failure remaps PROT_NONE, rolls back batch, and clears bitmask" {
+    const gib = hp.PAGE_SIZE_1GB;
+    const base_addr: usize = 0x6000_0000_0000;
+    const before_downgrades = hp.tier_downgrade_count.load(.monotonic);
+
+    var state = hp.HugePageState{ .prefer_1gb_hugetlb = true, .actual_tier = .huge_1gb };
+    var single_fail = MockPromoCtx{ .fail_1gb_at = base_addr + 2 * gib };
+    try std.testing.expectError(
+        error.HugetlbPromotionFailed,
+        hp.promote1GbBlocksWithOps(&state, base_addr, gib + gib / 2, 3 * gib + gib / 2, single_fail.ops()),
+    );
+    try std.testing.expectEqual(@as(usize, 1), single_fail.count_remap);
+    try std.testing.expectEqual(PromoCall{ .addr = base_addr + 2 * gib, .len = gib }, single_fail.remaps[0]);
+    try std.testing.expectEqual(@as(u8, 0), state.hugetlb_1gb_blocks);
+    try std.testing.expect(state.downgraded);
+    try std.testing.expectEqual(hp.DowngradeReason.hugetlb_pool_unavailable, state.downgrade_reason);
+    try std.testing.expectEqual(before_downgrades + 1, hp.tier_downgrade_count.load(.monotonic));
+
+    // Mid-batch failure: block 4 promoted, block 5 fails -> both remapped PROT_NONE.
+    var batch_state = hp.HugePageState{ .prefer_1gb_hugetlb = true, .actual_tier = .huge_1gb };
+    var batch_fail = MockPromoCtx{ .fail_1gb_at = base_addr + 5 * gib };
+    try std.testing.expectError(
+        error.HugetlbPromotionFailed,
+        hp.promote1GbBlocksWithOps(&batch_state, base_addr, 3 * gib + gib / 2, 6 * gib + gib / 4, batch_fail.ops()),
+    );
+    try std.testing.expectEqual(@as(usize, 2), batch_fail.count_remap);
+    try std.testing.expectEqual(PromoCall{ .addr = base_addr + 5 * gib, .len = gib }, batch_fail.remaps[0]);
+    try std.testing.expectEqual(PromoCall{ .addr = base_addr + 4 * gib, .len = gib }, batch_fail.remaps[1]);
+    try std.testing.expectEqual(@as(u8, 0), batch_state.anyHugetlbBlocks());
+
+    // Live Linux grow failure leaves reservation intact and usable without hugetlb.
+    if (comptime builtin.os.tag == .linux) {
+        const allocator = std.testing.allocator;
+        var vmem = try VirtualMemory.initWithPolicy(allocator, .{ .prefer_1gb_hugetlb = true });
+        defer vmem.deinit();
+        if (vmem.hugepage_state.base_alignment >= gib) {
+            const grow_res = vmem.grow(gib);
+            if (grow_res) |_| {
+                try std.testing.expectEqual(@as(u8, 0b0000_0001), vmem.hugepage_state.hugetlb_1gb_blocks);
+                vmem.base_ptr[0] = 0x77;
+                try std.testing.expectEqual(@as(u8, 0x77), vmem.base_ptr[0]);
+                try vmem.reset_pages();
+                try std.testing.expectEqual(@as(u8, 0), vmem.base_ptr[0]);
+            } else |err| {
+                try std.testing.expectEqual(error.HugetlbPromotionFailed, err);
+                try std.testing.expectEqual(@as(usize, 0), vmem.committed_size);
+                try std.testing.expectEqual(@as(u8, 0), vmem.hugepage_state.anyHugetlbBlocks());
+                try std.testing.expect(vmem.hugepage_state.downgraded);
+                try std.testing.expectEqual(hp.DowngradeReason.hugetlb_pool_unavailable, vmem.hugepage_state.downgrade_reason);
+                vmem.hugepage_state.prefer_1gb_hugetlb = false;
+                try vmem.grow(64 * 1024);
+                vmem.base_ptr[0] = 0x99;
+                try std.testing.expectEqual(@as(u8, 0x99), vmem.base_ptr[0]);
+            }
+        }
+    }
+}
