@@ -175,6 +175,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/crypto_fips_kat_test.zig", .step_name = "crypto-fips-kat-test", .step_desc = "Run FIPS 203/204 KAT and Live Migration Crypto tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/enclave_hardware_test.zig", .step_name = "enclave-hardware-test", .step_desc = "Run Intel SGX / AMD SEV Enclave Hardware tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/parser_oop_crash_resilience_test.zig", .step_name = "parser-oop-crash-test", .step_desc = "Run Parser OOP Sandbox Crash Resilience tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/parser_sandbox_wait_test.zig", .step_name = "parser-sandbox-wait-test", .step_desc = "Run parser sandbox Windows thread wait and context release guard tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/spectre_mitigation_test.zig", .step_name = "spectre-mitigation-test", .step_desc = "Run Spectre v1/v2 mitigation and retpoline tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/webgpu_wgsl_compiler_test.zig", .step_name = "webgpu-wgsl-compiler-test", .step_desc = "Run WGSL compiler and SPIR-V 1.5 compute tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi_nn_inference_test.zig", .step_name = "wasi-nn-inference-test", .step_desc = "Run WASI-NN Multidimensional Inference, GEMM, Conv2D, and AMX tests", .install_bin = false, .in_test_step = true },
