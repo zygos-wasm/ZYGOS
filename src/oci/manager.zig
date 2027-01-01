@@ -41,12 +41,15 @@ pub fn runContainerWorkloadErr(mgr: *const OciManager, id: []const u8) anyerror!
     return mgr.runContainerWorkload(id);
 }
 
+pub const DEFAULT_IDLE_TIMEOUT_MS: u64 = 10_000;
+
 pub const OciManager = struct {
     allocator: std.mem.Allocator,
     state_dir: []const u8,
     self_exe: []const u8,
     mutex: BlockingMutex,
     active_stores: std.StringHashMap(*vm.Store),
+    idle_timeout_ms: ?u64 = DEFAULT_IDLE_TIMEOUT_MS,
 
     pub fn init(allocator: std.mem.Allocator, state_dir: []const u8, self_exe: []const u8) !OciManager {
         std.Io.Dir.cwd().createDirPath(std.Options.debug_io, state_dir) catch |err| {

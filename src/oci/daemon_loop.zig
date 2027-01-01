@@ -129,10 +129,10 @@ pub fn runDaemonLoop(mgr: *const OciManager) !void {
         const active = active_instances.load(.acquire);
         if (active > 0) {
             last_active_time = std.Io.Clock.awake.now(std.Options.debug_io).toMilliseconds();
-        } else {
+        } else if (mgr.idle_timeout_ms) |timeout_ms| {
             const now = std.Io.Clock.awake.now(std.Options.debug_io).toMilliseconds();
-            if (now - last_active_time > 10000) {
-                if (!builtin.is_test) std.debug.print("[ZYGOS Daemon] Idle for 10 seconds, shutting down.\n", .{});
+            if (now - last_active_time > timeout_ms) {
+                if (!builtin.is_test) std.debug.print("[ZYGOS Daemon] Idle for {d} ms, shutting down.\n", .{timeout_ms});
                 break;
             }
         }
@@ -156,20 +156,58 @@ pub fn runDaemonLoop(mgr: *const OciManager) !void {
 
 pub fn waitReadableSocket(handle: anytype, timeout_ms: i32) bool {
     if (comptime builtin.os.tag == .windows) {
-        const ws2 = struct {
-            const fd_set = extern struct { fd_count: u32, fd_array: [64]std.posix.socket_t };
-            const timeval = extern struct { tv_sec: i32, tv_usec: i32 };
-            extern "ws2_32" fn select(nfds: i32, readfds: ?*fd_set, writefds: ?*anyopaque, exceptfds: ?*anyopaque, timeout: ?*const timeval) callconv(.winapi) i32;
+        const win = std.os.windows;
+        const kernel32 = struct {
+            extern "kernel32" fn CreateEventA(lpEventAttributes: ?*anyopaque, bManualReset: i32, bInitialState: i32, lpName: ?[*:0]const u8) callconv(.winapi) ?win.HANDLE;
+            extern "kernel32" fn CloseHandle(hObject: win.HANDLE) callconv(.winapi) i32;
+            extern "kernel32" fn WaitForSingleObject(hHandle: win.HANDLE, dwMilliseconds: u32) callconv(.winapi) u32;
         };
-        var fds = ws2.fd_set{ .fd_count = 1, .fd_array = undefined };
-        fds.fd_array[0] = handle;
-        var tv = ws2.timeval{
-            .tv_sec = @divTrunc(timeout_ms, 1000),
-            .tv_usec = @mod(timeout_ms, 1000) * 1000,
+        const AFD_POLL_HANDLE_INFO = extern struct {
+            Handle: win.HANDLE,
+            Events: u32,
+            Status: win.NTSTATUS,
         };
-        const rc = ws2.select(0, &fds, null, null, &tv);
-        if (rc < 0) return true;
-        return rc > 0;
+        const AFD_POLL_INFO = extern struct {
+            Timeout: win.LARGE_INTEGER,
+            NumberOfHandles: u32,
+            Exclusive: u32,
+            Handles: [1]AFD_POLL_HANDLE_INFO,
+        };
+        const ev = kernel32.CreateEventA(null, 1, 0, null) orelse {
+            ipc.sleepMs(@intCast(@max(1, timeout_ms)));
+            return false;
+        };
+        defer _ = kernel32.CloseHandle(ev);
+
+        var iosb: win.IO_STATUS_BLOCK = undefined;
+        var info = AFD_POLL_INFO{
+            .Timeout = -@as(win.LARGE_INTEGER, @max(0, timeout_ms)) * 10_000,
+            .NumberOfHandles = 1,
+            .Exclusive = 0,
+            .Handles = .{.{
+                .Handle = handle,
+                .Events = 0x0080 | 0x0010 | 0x0020, // AFD_POLL_ACCEPT | ABORT | LOCAL_CLOSE
+                .Status = .SUCCESS,
+            }},
+        };
+        var status = win.ntdll.NtDeviceIoControlFile(
+            handle,
+            ev,
+            null,
+            null,
+            &iosb,
+            @bitCast(win.IOCTL.AFD.POLL),
+            &info,
+            @sizeOf(AFD_POLL_INFO),
+            &info,
+            @sizeOf(AFD_POLL_INFO),
+        );
+        if (status == .PENDING) {
+            // Wait until AFD completes the IRP (bounded by info.Timeout) so stack `iosb`/`info` stay valid.
+            if (kernel32.WaitForSingleObject(ev, 0xFFFFFFFF) != 0) return false;
+            status = iosb.u.Status;
+        }
+        return status == .SUCCESS and info.NumberOfHandles > 0 and info.Handles[0].Events != 0;
     } else {
         var pfd = [1]std.posix.pollfd{.{
             .fd = @intCast(handle),
@@ -327,6 +365,8 @@ pub fn handleIpcConnection(
                 try sendIpcError(conn, "ContainerNotRunning");
             }
         }
+    } else if (std.mem.eql(u8, req.cmd, "ping")) {
+        try sendIpcOk(conn, null, null);
     } else if (std.mem.eql(u8, req.cmd, "metrics")) {
         var metrics_buf = std.Io.Writer.Allocating.init(mgr.allocator);
         defer metrics_buf.deinit();

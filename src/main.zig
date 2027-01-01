@@ -66,8 +66,22 @@ pub fn main(init: std.process.Init) !void {
     if (arg_idx < args.len) arg_idx += 1;
 
     if (std.mem.eql(u8, command, "daemon")) {
+        var no_idle_shutdown = false;
+        while (arg_idx < args.len) {
+            const arg = args[arg_idx];
+            if (std.mem.eql(u8, arg, "--no-idle-shutdown")) {
+                no_idle_shutdown = true;
+                arg_idx += 1;
+            } else {
+                std.debug.print("Error: unknown daemon option '{s}'\n", .{arg});
+                std.process.exit(1);
+            }
+        }
         var mgr = try zygos.oci.OciManager.init(allocator, root_dir, args[0]);
         defer mgr.deinit();
+        if (no_idle_shutdown) {
+            mgr.idle_timeout_ms = null;
+        }
         try mgr.runDaemonLoop();
     } else if (std.mem.eql(u8, command, "create")) {
         const container_id = requireContainerId(container_id_flag, args, &arg_idx, "create");
