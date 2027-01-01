@@ -16,11 +16,15 @@ pub const TableInstance = struct {
     tenant_quota: ?*@import("../tenant_quota.zig").TenantQuota = null,
 
     pub fn init(allocator: std.mem.Allocator, ref_type: RefType, limits: Limits) !TableInstance {
+        if (limits.shared) return error.TableOutOfBounds;
+        const max_entries: u64 = if (limits.is_64) std.math.maxInt(u64) else std.math.maxInt(u32);
+        if (limits.min > max_entries) return error.TableOutOfBounds;
         if (limits.max) |max| {
-            if (max < limits.min) return error.TableOutOfBounds;
+            if (max > max_entries or max < limits.min) return error.TableOutOfBounds;
         }
 
-        const elements = try allocator.alloc(?u32, @intCast(limits.min));
+        const initial_len = std.math.cast(usize, limits.min) orelse return error.OutOfMemory;
+        const elements = try allocator.alloc(?u32, initial_len);
         @memset(elements, null);
 
         return TableInstance{
@@ -43,13 +47,14 @@ pub const TableInstance = struct {
 
     pub fn grow(allocator: std.mem.Allocator, self: *TableInstance, delta: u32, init_val: ?u32) !i32 {
         const current_size = self.elements.len;
-        const new_size = @as(u64, current_size) + delta;
+        const new_size = std.math.add(u64, @as(u64, current_size), delta) catch return -1;
 
         if (self.limits.max) |max| {
             if (new_size > max) return -1;
         }
 
-        if (!self.limits.is_64 and new_size > std.math.maxInt(u32)) return -1;
+        const max_entries: u64 = if (self.limits.is_64) std.math.maxInt(u64) else std.math.maxInt(u32);
+        if (new_size > max_entries) return -1;
         if (new_size > std.math.maxInt(usize)) return -1;
 
         if (self.tenant_quota) |tq| {

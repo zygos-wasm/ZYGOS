@@ -198,12 +198,13 @@ pub const MemoryInstance = struct {
     }
 
     pub fn init(allocator: std.mem.Allocator, limits: Limits) !MemoryInstance {
-        if (limits.min > 65536) return error.MemoryOutOfBounds;
+        const max_pages: u64 = if (limits.is_64) 0x1000000000000 else 65536;
+        if (limits.min > max_pages) return error.MemoryOutOfBounds;
         if (limits.max) |max| {
-            if (max > 65536 or max < limits.min) return error.MemoryOutOfBounds;
+            if (max > max_pages or max < limits.min) return error.MemoryOutOfBounds;
         }
 
-        const initial_bytes = @as(usize, @intCast(limits.min)) * PAGE_SIZE;
+        const initial_bytes = std.math.mul(usize, @as(usize, @intCast(limits.min)), PAGE_SIZE) catch return error.OutOfMemory;
         var registered_quota: bool = false;
 
         if (allocator.vtable == &QuotaAllocator.vtable) {
@@ -359,9 +360,10 @@ pub const MemoryInstance = struct {
         defer self.shared_state.rwlock.unlock();
 
         const current_pages = @as(u64, @divExact(self.data.len, PAGE_SIZE));
-        const new_pages = current_pages + delta_pages;
+        const new_pages = std.math.add(u64, current_pages, delta_pages) catch return -1;
 
-        if (!self.limits.is_64 and new_pages > 65536) return -1;
+        const max_pages: u64 = if (self.limits.is_64) 0x1000000000000 else 65536;
+        if (new_pages > max_pages) return -1;
         if (self.limits.max) |max| {
             if (new_pages > max) return -1;
         }

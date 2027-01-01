@@ -91,7 +91,7 @@ pub fn instantiateUnchecked(
 
     var total_table_elements: u64 = 0;
     for (module_val.tables) |t| {
-        total_table_elements += t.limits.min;
+        total_table_elements +|= t.limits.min;
     }
     if (total_table_elements > 10_000_000) return error.ValidationError;
 
