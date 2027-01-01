@@ -193,6 +193,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/sandbox_zero_day_audit_test.zig", .step_name = "sandbox-zero-day-audit-test", .step_desc = "Run Confidential Computing Sandbox Audit & Zero-Day Escape Test Suite", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/enterprise_sdk_bindings_test.zig", .step_name = "enterprise-sdk-test", .step_desc = "Run Enterprise SDK & Multilanguage FFI Contract Validation Test Suite", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/hardware_traps_test.zig", .step_name = "hardware-traps-test", .step_desc = "Run 8GB Virtual Guard Pages and Hardware OOB Trap Catch tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/hugepages_test.zig", .step_name = "hugepages-test", .step_desc = "Run HugePage alignment, fallback ladder, and block bitmask tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/altstack_hard_case_test.zig", .step_name = "altstack-hard-case-test", .step_desc = "Run alternate signal stack hard case tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/safepoint_dos_test.zig", .step_name = "safepoint-dos-test", .step_desc = "Run JIT Tier 2 Safepoint & Anti-DoS Preemption tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi_preview3_real_http_test.zig", .step_name = "wasi-p3-real-http-test", .step_desc = "Run WASI 0.3 Preview 3 Async Streams, HTTP/2 Multiplexing, and QUIC/HTTP/3 tests", .install_bin = false, .in_test_step = true },
