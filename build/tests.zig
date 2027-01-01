@@ -78,6 +78,7 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/benchmark.zig", .step_name = "benchmark-test", .step_desc = "Run Benchmark Harness IQM, Affinity & Warm-Up unit tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/oci_test.zig", .step_name = "oci-test", .step_desc = "Run OCI container lifecycle and bundle parsing tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/oci_kill_self_pid_test.zig", .step_name = "oci-kill-self-pid-test", .step_desc = "Run OCI kill self-pid guard tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/oci_daemon_loop_test.zig", .step_name = "oci-daemon-loop-test", .step_desc = "Run OCI daemon IPC ping and idle_timeout_ms tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/fuzz_runner_test.zig", .step_name = "fuzz-targets-test", .step_desc = "Run project fuzz targets suite", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi_nn_gpu_test.zig", .step_name = "wasi-nn-gpu-test", .step_desc = "Run WASI-NN AI & WASI-WebGPU GPU acceleration tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/wasi03_component_test.zig", .step_name = "wasi03-component-test", .step_desc = "Run WASI 0.3 Component Model & WASI-Cloud unit tests", .install_bin = false, .in_test_step = true },

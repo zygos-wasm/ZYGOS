@@ -119,6 +119,7 @@ pub const cli_migration = if (has_native_jit) @import("cli_migration.zig") else 
 pub const canonical_abi = @import("wasi/canonical_abi.zig");
 pub const oci = if (has_native_jit) @import("oci/shim.zig") else struct {
     pub const OciManager = struct {
+        idle_timeout_ms: ?u64 = null,
         pub fn init(allocator: std.mem.Allocator, state_dir: []const u8, self_exe: []const u8) !OciManager {
             _ = allocator;
             _ = state_dir;
