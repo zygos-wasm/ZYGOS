@@ -36,7 +36,6 @@ EXCEPTIONS = {
     "tests/bg_jit_test.zig": 850,
     "tests/diff_fuzz.zig": 916,
     "tests/jit_codegen_test.zig": 834,
-    "tests/jit_dynamic_test.zig": 1872,
     "tests/live_migration_test.zig": 954,
     "tests/neuro_jit_test.zig": 1323,
     "tests/oci_test.zig": 856,
