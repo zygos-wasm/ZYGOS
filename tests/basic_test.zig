@@ -67,7 +67,10 @@ comptime {
     _ = @import("ref_eq_jit_test.zig");
     _ = @import("funnel_ref_widening_test.zig");
     _ = @import("dwarf_test.zig");
-    _ = @import("gdb_server_test.zig");
+    _ = @import("gdb_server_hw_test.zig");
+    _ = @import("gdb_server_rsp_test.zig");
+    _ = @import("gdb_server_jit_test.zig");
+    _ = @import("gdb_server_z1_test.zig");
     _ = @import("gdb_test.zig");
     _ = @import("nested_vm_test.zig");
     _ = @import("wasm_eh_test.zig");

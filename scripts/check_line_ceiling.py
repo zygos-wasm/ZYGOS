@@ -36,7 +36,6 @@ EXCEPTIONS = {
     "tests/aot_llvm_test.zig": 1098,
     "tests/bg_jit_test.zig": 850,
     "tests/diff_fuzz.zig": 916,
-    "tests/gdb_server_test.zig": 2412,
     "tests/jit_codegen_test.zig": 834,
     "tests/jit_dynamic_test.zig": 1872,
     "tests/live_migration_test.zig": 954,
