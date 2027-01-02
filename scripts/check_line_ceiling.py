@@ -32,7 +32,6 @@ VENDORED_DIRS = [
 # with this same counting rule (splitlines, total lines). Splitting
 # one of these is its own change; until then it is named here.
 EXCEPTIONS = {
-    "tests/aot_arm64_cross_arch_test.zig": 1233,
     "tests/aot_llvm_test.zig": 1098,
     "tests/bg_jit_test.zig": 850,
     "tests/diff_fuzz.zig": 916,
