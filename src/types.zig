@@ -1,4 +1,5 @@
 const std = @import("std");
+const equiv = @import("types_equiv.zig");
 
 /// Binary representation of WASM value types (according to specification).
 pub const ValType = enum(u8) {
@@ -173,24 +174,6 @@ pub const RefMeta = struct {
     }
 };
 
-fn isTypeIdxEquivalentInGroups(
-    types_a: []const CompositeType,
-    idx_a: u32,
-    start_a: usize,
-    end_a: usize,
-    types_b: []const CompositeType,
-    idx_b: u32,
-    start_b: usize,
-    end_b: usize,
-    remaining_depth: u32,
-) bool {
-    const a_in = idx_a >= start_a and idx_a < end_a;
-    const b_in = idx_b >= start_b and idx_b < end_b;
-    if (a_in != b_in) return false;
-    if (a_in) return (idx_a - start_a) == (idx_b - start_b);
-    return CompositeType.areRecTypesEquivalentBounded(types_a, idx_a, types_b, idx_b, remaining_depth);
-}
-
 pub fn isValTypeEquivalent(
     types_a: []const CompositeType,
     vt_a: ValType,
@@ -203,31 +186,7 @@ pub fn isValTypeEquivalent(
     start_b: usize,
     end_b: usize,
 ) bool {
-    return isValTypeEquivalentBounded(types_a, vt_a, meta_a_raw, start_a, end_a, types_b, vt_b, meta_b_raw, start_b, end_b, max_equivalence_depth);
-}
-
-fn isValTypeEquivalentBounded(
-    types_a: []const CompositeType,
-    vt_a: ValType,
-    meta_a_raw: RefMeta,
-    start_a: usize,
-    end_a: usize,
-    types_b: []const CompositeType,
-    vt_b: ValType,
-    meta_b_raw: RefMeta,
-    start_b: usize,
-    end_b: usize,
-    remaining_depth: u32,
-) bool {
-    if (!vt_a.isRef() and !vt_b.isRef()) return vt_a == vt_b;
-    if (vt_a.isRef() != vt_b.isRef()) return false;
-    const ma = RefMeta.resolve(vt_a, meta_a_raw);
-    const mb = RefMeta.resolve(vt_b, meta_b_raw);
-    if (ma.nullable != mb.nullable or ma.kind != mb.kind) return false;
-    if (ma.kind == .concrete) {
-        return isTypeIdxEquivalentInGroups(types_a, ma.type_idx, start_a, end_a, types_b, mb.type_idx, start_b, end_b, remaining_depth);
-    }
-    return true;
+    return equiv.isValTypeEquivalentBounded(types_a, vt_a, meta_a_raw, start_a, end_a, types_b, vt_b, meta_b_raw, start_b, end_b, max_equivalence_depth);
 }
 
 fn isSameConcreteHierarchy(kind: HeapKind, ct: CompositeType) bool {
@@ -387,10 +346,15 @@ pub const ArrayType = struct {
 /// referenced recursive group consumes one unit of this budget before
 /// it happens; a query that would descend deeper is refused (the types
 /// are reported as not equivalent), so a crafted module cannot exhaust
-/// the host stack by chaining recursive types. The value matches the
+/// the host stack by chaining recursive types. The equivalence check
+/// itself runs iteratively over a fixed array of small per-level
+/// frames (see types_equiv.zig), so the stack the budget can consume
+/// is bounded independently of the build profile: a chain at this
+/// ceiling validates, and a far deeper chain is refused, on a thread
+/// with a 1 MiB stack in Debug and ReleaseSafe builds alike, which
+/// the validator tests exercise directly. The value matches the
 /// function validator's control-flow depth ceiling and sits far above
-/// the chains real modules use, while keeping worst-case stack usage
-/// bounded on every thread the engine validates on.
+/// the chains real modules use.
 pub const max_equivalence_depth: u32 = 1024;
 
 /// Composite Type (Function, Struct, or Array union).
@@ -453,84 +417,13 @@ pub const CompositeType = struct {
         }
     }
 
-    fn recGroupBounds(all_types: []const CompositeType, idx: u32) struct { start: usize, end: usize } {
-        const rg = all_types[idx].rec_group_id;
-        var start: usize = idx;
-        while (start > 0 and all_types[start - 1].rec_group_id == rg) {
-            start -= 1;
-        }
-        var end: usize = idx + 1;
-        while (end < all_types.len and all_types[end].rec_group_id == rg) {
-            end += 1;
-        }
-        return .{ .start = start, .end = end };
-    }
-
-    fn areCompositeBodiesEquivalentInGroups(
-        types_a: []const CompositeType,
-        ta: CompositeType,
-        start_a: usize,
-        end_a: usize,
-        types_b: []const CompositeType,
-        tb: CompositeType,
-        start_b: usize,
-        end_b: usize,
-        remaining_depth: u32,
-    ) bool {
-        switch (ta.def) {
-            .func => |fa| {
-                if (tb.def != .func) return false;
-                const fb = tb.def.func;
-                if (fa.params.len != fb.params.len or fa.results.len != fb.results.len) return false;
-                for (fa.params, 0..) |pa, i| {
-                    if (!isValTypeEquivalentBounded(types_a, pa, fa.paramMetaAt(i), start_a, end_a, types_b, fb.params[i], fb.paramMetaAt(i), start_b, end_b, remaining_depth)) return false;
-                }
-                for (fa.results, 0..) |ra, i| {
-                    if (!isValTypeEquivalentBounded(types_a, ra, fa.resultMetaAt(i), start_a, end_a, types_b, fb.results[i], fb.resultMetaAt(i), start_b, end_b, remaining_depth)) return false;
-                }
-                return true;
-            },
-            .struct_type => |sa| {
-                if (tb.def != .struct_type) return false;
-                const sb = tb.def.struct_type;
-                if (sa.fields.len != sb.fields.len) return false;
-                for (sa.fields, 0..) |fa, i| {
-                    const fb = sb.fields[i];
-                    if (fa.mutable != fb.mutable) return false;
-                    switch (fa.storage) {
-                        .i8 => if (fb.storage != .i8) return false,
-                        .i16 => if (fb.storage != .i16) return false,
-                        .val => |va| {
-                            if (fb.storage != .val) return false;
-                            if (!isValTypeEquivalentBounded(types_a, va, fa.ref_meta, start_a, end_a, types_b, fb.storage.val, fb.ref_meta, start_b, end_b, remaining_depth)) return false;
-                        },
-                    }
-                }
-                return true;
-            },
-            .array => |aa| {
-                if (tb.def != .array) return false;
-                const ab = tb.def.array;
-                if (aa.element.mutable != ab.element.mutable) return false;
-                switch (aa.element.storage) {
-                    .i8 => return ab.element.storage == .i8,
-                    .i16 => return ab.element.storage == .i16,
-                    .val => |va| {
-                        if (ab.element.storage != .val) return false;
-                        return isValTypeEquivalentBounded(types_a, va, aa.element.ref_meta, start_a, end_a, types_b, ab.element.storage.val, ab.element.ref_meta, start_b, end_b, remaining_depth);
-                    },
-                }
-            },
-        }
-    }
-
     pub fn areRecTypesEquivalent(
         types_a: []const CompositeType,
         idx_a: u32,
         types_b: []const CompositeType,
         idx_b: u32,
     ) bool {
-        return areRecTypesEquivalentBounded(types_a, idx_a, types_b, idx_b, max_equivalence_depth);
+        return equiv.areRecTypesEquivalentBounded(types_a, idx_a, types_b, idx_b, max_equivalence_depth);
     }
 
     pub fn areRecTypesEquivalentBounded(
@@ -540,27 +433,7 @@ pub const CompositeType = struct {
         idx_b: u32,
         remaining_depth: u32,
     ) bool {
-        if (remaining_depth == 0) return false;
-        if (idx_a >= types_a.len or idx_b >= types_b.len) return false;
-        const b_a = recGroupBounds(types_a, idx_a);
-        const b_b = recGroupBounds(types_b, idx_b);
-        const len_a = b_a.end - b_a.start;
-        const len_b = b_b.end - b_b.start;
-        if (len_a != len_b) return false;
-        if ((idx_a - b_a.start) != (idx_b - b_b.start)) return false;
-        for (0..len_a) |k| {
-            const ta = types_a[b_a.start + k];
-            const tb = types_b[b_b.start + k];
-            if (ta.is_final != tb.is_final) return false;
-            if (ta.super_types.len != tb.super_types.len) return false;
-            for (ta.super_types, tb.super_types) |sa, sb| {
-                if (!isTypeIdxEquivalentInGroups(types_a, sa, b_a.start, b_a.end, types_b, sb, b_b.start, b_b.end, remaining_depth - 1)) {
-                    return false;
-                }
-            }
-            if (!areCompositeBodiesEquivalentInGroups(types_a, ta, b_a.start, b_a.end, types_b, tb, b_b.start, b_b.end, remaining_depth - 1)) return false;
-        }
-        return true;
+        return equiv.areRecTypesEquivalentBounded(types_a, idx_a, types_b, idx_b, remaining_depth);
     }
 
     pub fn matchesSupertypeStructurally(self: CompositeType, target: CompositeType, all_types: []const CompositeType) bool {
