@@ -96,6 +96,8 @@ comptime {
         _ = @import("simd_threads_test.zig");
         _ = @import("jit_codegen_test.zig");
         _ = @import("jit_dynamic_test.zig");
+        _ = @import("jit_call_indirect_pic_test.zig");
+        _ = @import("jit_tier2_opt_regression_test.zig");
         _ = @import("jit_ssa_test.zig");
         _ = @import("phase23_test.zig");
         _ = @import("wasi_preview2_test.zig");

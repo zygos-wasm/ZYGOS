@@ -140,6 +140,8 @@ pub const test_suite_entries = [_]TestEntry{
     .{ .file = "tests/relaxed_dot_jit_exec_test.zig", .step_name = "relaxed-dot-jit-exec-test", .step_desc = "Run relaxed dot product JIT execution tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/comprehensive_extra_test.zig", .step_name = "extra-test", .step_desc = "Run comprehensive extra tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/jit_dynamic_test.zig", .step_name = "jit-dynamic-test", .step_desc = "Run JIT Dynamic tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/jit_call_indirect_pic_test.zig", .step_name = "jit-call-indirect-pic-test", .step_desc = "Run JIT call_indirect, PIC, and call_ref tests", .install_bin = false, .in_test_step = true },
+    .{ .file = "tests/jit_tier2_opt_regression_test.zig", .step_name = "jit-tier2-opt-regression-test", .step_desc = "Run JIT Tier 2 optimization, PGO, FMA3, spraying, and card table regression tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/debug_nan_ir.zig", .step_name = "debug-nan-test", .step_desc = "Run Debug NaN Canonicalization tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/freestanding_minimal_test.zig", .step_name = "freestanding-test", .step_desc = "Run Freestanding Minimal Profile & PAL tests", .install_bin = false, .in_test_step = true },
     .{ .file = "tests/ring0_types_test.zig", .step_name = "ring0-types-test", .step_desc = "Run strict Ring-0 types, signatures, errors, and 64-bit LEB128 tests", .install_bin = false, .in_test_step = true },

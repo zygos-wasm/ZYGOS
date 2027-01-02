@@ -1,0 +1,623 @@
+const std = @import("std");
+const zygos = @import("zygos");
+const builtin = @import("builtin");
+const JitWasmHarness = @import("jit_wasm_harness.zig").JitWasmHarness;
+
+test "JIT call_indirect: inline cache and active CFI verification" {
+    std.debug.print("--> STARTING TEST 9\n", .{});
+    if (!zygos.jit.has_native_jit or builtin.cpu.arch != .x86_64) {
+        return;
+    }
+    const allocator = std.testing.allocator;
+
+    var store = zygos.Store.init(allocator);
+    defer store.deinit();
+
+    // 1. Create module function types
+    // Type 0: () -> i32
+    var ft0 = zygos.types.FuncType{
+        .params = &.{},
+        .results = try allocator.dupe(zygos.types.ValType, &[_]zygos.types.ValType{.i32}),
+    };
+    defer ft0.deinit(allocator);
+
+    // Type 1: (i32) -> i32
+    var ft1 = zygos.types.FuncType{
+        .params = try allocator.dupe(zygos.types.ValType, &[_]zygos.types.ValType{.i32}),
+        .results = try allocator.dupe(zygos.types.ValType, &[_]zygos.types.ValType{.i32}),
+    };
+    defer ft1.deinit(allocator);
+
+    var types_list = [_]zygos.types.CompositeType{
+        .{ .def = .{ .func = ft0 }, .super_types = &.{}, .is_final = true, .rec_group_id = 0 },
+        .{ .def = .{ .func = ft1 }, .super_types = &.{}, .is_final = true, .rec_group_id = 0 },
+    };
+
+    // 2. Elements and Table
+    const table_limits = zygos.module.Limits{ .min = 2, .max = 2, .is_64 = false };
+    var tables_list = [_]zygos.module.TableType{
+        .{ .ref_type = .funcref, .limits = table_limits },
+    };
+
+    // Fun 0 bytecode (returns 10)
+    const bytecode0 = [_]u8{ 0x41, 0x0A, 0x0B };
+    // Fun 1 bytecode (returns 20)
+    const bytecode1 = [_]u8{ 0x41, 0x14, 0x0B };
+    // Fun 2 bytecode (call_indirect type_idx=0 table_idx=0)
+    const bytecode2 = [_]u8{ 0x20, 0x00, 0x11, 0x00, 0x00, 0x0B };
+
+    var codes_list = [_]zygos.module.FuncBody{
+        .{ .locals = &.{}, .code = &bytecode0 },
+        .{ .locals = &.{}, .code = &bytecode1 },
+        .{ .locals = &.{}, .code = &bytecode2 },
+    };
+
+    var functions_list = [_]u32{ 0, 0, 1 }; // Fun 0 and 1 use Type 0, Fun 2 uses Type 1
+
+    var elements_list = [_]zygos.module.Element{
+        .{
+            .table_index = 0,
+            .offset_expr = try allocator.dupe(u8, &[_]u8{ 0x41, 0x00, 0x0B }), // i32.const 0, end
+            .func_indices = try allocator.dupe(u32, &[_]u32{ 0, 1 }),
+            .passive = false,
+        },
+    };
+
+    var memories = [_]zygos.module.MemoryType{};
+
+    var mod = zygos.Module{
+        .allocator = allocator,
+        .types = &types_list,
+        .imports = &.{},
+        .functions = &functions_list,
+        .tables = &tables_list,
+        .memories = &memories,
+        .globals = &.{},
+        .exports = &.{},
+        .start = null,
+        .elements = &elements_list,
+        .codes = &codes_list,
+        .datas = &.{},
+    };
+
+    defer {
+        allocator.free(elements_list[0].offset_expr);
+        allocator.free(elements_list[0].func_indices);
+    }
+
+    var linker = zygos.Linker.init(allocator);
+    defer linker.deinit();
+
+    const inst = try zygos.instantiate(allocator, &store, &mod, &linker);
+    defer inst.deinit();
+    store.active_instance = inst;
+
+    // Compile module via JIT
+    var dispatcher = try zygos.jit.compileModuleJit(allocator, &mod, false);
+    defer {
+        store.jit_dispatcher = null;
+        if (dispatcher.decRef()) {
+            dispatcher.deinit();
+            allocator.destroy(dispatcher);
+        }
+    }
+    dispatcher.attachToStore(&store);
+
+    // Invoke Fun 2 via JIT!
+    // Call 1: index = 0 -> should return 10
+    // This should cause a cache miss and populate cache with (idx=0, ptr=Fun0, type=0)
+    var args1 = [_]i64{0};
+    const res1 = try dispatcher.invoke(&store, 2, &args1);
+    try std.testing.expectEqual(@as(i64, 10), res1);
+
+    // Resolve correct inline cache slice
+    const caches = if (store.jit_inline_caches) |c_ptr|
+        @as([*]zygos.jit.impl.InlineCacheEntry, @ptrCast(@alignCast(c_ptr)))[0..store.jit_inline_caches_len]
+    else
+        dispatcher.inline_cache_entries;
+
+    // Verify inline cache was populated with correct entry
+    try std.testing.expectEqual(@as(usize, 1), caches.len);
+    try std.testing.expectEqual(@as(u32, 0), caches[0].targets[0].callee_idx);
+    try std.testing.expect(caches[0].targets[0].callee_ptr != null);
+
+    // Call 2: index = 0 -> should return 10
+    // This should hit cache and execute via fast native path!
+    var args2 = [_]i64{0};
+    const res2 = try dispatcher.invoke(&store, 2, &args2);
+    try std.testing.expectEqual(@as(i64, 10), res2);
+
+    // Call 3: index = 1 -> should return 20
+    // This should cause cache miss (different idx), run slow path and update cache for Fun 1
+    var args3 = [_]i64{1};
+    const res3 = try dispatcher.invoke(&store, 2, &args3);
+    try std.testing.expectEqual(@as(i64, 20), res3);
+    try std.testing.expectEqual(@as(u32, 1), caches[0].targets[1].callee_idx);
+}
+
+test "Phase 2.1: Polymorphic Inline Caching (PIC) for call_indirect" {
+    std.debug.print("--> STARTING TEST 15\n", .{});
+    var pic_cache = zygos.jit.call_ref_opt.CallRefPicCache{};
+
+    const dummy_fn1: [*]const u8 = @ptrCast(&pic_cache);
+    const dummy_fn2: [*]const u8 = @ptrCast(&dummy_fn1);
+
+    pic_cache.update(10, dummy_fn1);
+    pic_cache.update(20, dummy_fn2);
+
+    try std.testing.expectEqual(@as([*]const u8, dummy_fn1), pic_cache.lookup(10).?);
+    try std.testing.expectEqual(@as([*]const u8, dummy_fn2), pic_cache.lookup(20).?);
+    try std.testing.expect(pic_cache.lookup(99) == null);
+}
+
+test "JIT regression: call_indirect traps return exact Wasm errors" {
+    if (!zygos.jit.has_native_jit or builtin.cpu.arch != .x86_64) return;
+    const allocator = std.testing.allocator;
+
+    const wasm_bytes = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x10, 0x03, 0x60, 0x00, 0x01, 0x7F, 0x60,
+        0x01, 0x7F, 0x01, 0x7F, 0x60, 0x02, 0x7F, 0x7F,
+        0x01, 0x7F, 0x03, 0x04, 0x03, 0x00, 0x02, 0x01,
+        0x04, 0x05, 0x01, 0x70, 0x01, 0x03, 0x03, 0x09,
+        0x08, 0x01, 0x00, 0x41, 0x00, 0x0B, 0x02, 0x00,
+        0x01, 0x0A, 0x16, 0x03, 0x04, 0x00, 0x41, 0x0A,
+        0x0B, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6A,
+        0x0B, 0x07, 0x00, 0x20, 0x00, 0x11, 0x00, 0x00,
+        0x0B,
+    };
+
+    var h: JitWasmHarness = undefined;
+    try h.initInPlace(allocator, &wasm_bytes);
+    defer h.deinit();
+
+    var idx_mismatch = [_]i64{1};
+    try std.testing.expectError(error.IndirectCallTypeMismatch, h.disp.invoke(&h.store, 2, &idx_mismatch));
+
+    var idx_null = [_]i64{2};
+    try std.testing.expectError(error.UninitializedElement, h.disp.invoke(&h.store, 2, &idx_null));
+
+    var idx_oob = [_]i64{99};
+    try std.testing.expectError(error.TableOutOfBounds, h.disp.invoke(&h.store, 2, &idx_oob));
+
+    var idx_ok = [_]i64{0};
+    var iter: usize = 0;
+    while (iter < 20) : (iter += 1) {
+        try std.testing.expectEqual(@as(i64, 10), try h.disp.invoke(&h.store, 2, &idx_ok));
+    }
+
+    try std.testing.expectError(error.IndirectCallTypeMismatch, h.disp.invoke(&h.store, 2, &idx_mismatch));
+    try std.testing.expectError(error.UninitializedElement, h.disp.invoke(&h.store, 2, &idx_null));
+    try std.testing.expectError(error.TableOutOfBounds, h.disp.invoke(&h.store, 2, &idx_oob));
+}
+
+test "JIT regression: call_indirect dispatches HostFn and uncompiled wasm targets safely" {
+    if (!zygos.jit.has_native_jit or builtin.cpu.arch != .x86_64) return;
+    const allocator = std.testing.allocator;
+
+    const HostHelper = struct {
+        fn hostCb(
+            userdata: ?*anyopaque,
+            alloc: std.mem.Allocator,
+            s: *zygos.Store,
+            args: []const zygos.Value,
+            results: []zygos.Value,
+        ) zygos.errors.WasmError!void {
+            _ = userdata;
+            _ = alloc;
+            _ = s;
+            results[0] = .{ .i32 = args[0].i32 * 7 + 2 };
+        }
+    };
+
+    // The uncompiled target (func 2) stays uncompiled because it
+    // keeps 141 values live across its call: more than the 127
+    // spill slots the allocator can tag, so it is refused and the
+    // interpreter serves it. (Register pressure alone no longer
+    // refuses a function; the spill limit is the refusal left.)
+    const wasm_bytes = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x0C, 0x02, 0x60, 0x01, 0x7F, 0x01, 0x7F,
+        0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7F, 0x02, 0x0F,
+        0x01, 0x03, 0x65, 0x6E, 0x76, 0x07, 0x68, 0x6F,
+        0x73, 0x74, 0x5F, 0x63, 0x62, 0x00, 0x00, 0x03,
+        0x04, 0x03, 0x00, 0x00, 0x01, 0x04, 0x05, 0x01,
+        0x70, 0x01, 0x03, 0x03, 0x09, 0x09, 0x01, 0x00,
+        0x41, 0x00, 0x0B, 0x03, 0x00, 0x01, 0x02, 0x0A,
+        0xB0, 0x07, 0x03, 0x07, 0x00, 0x20, 0x00, 0x41,
+        0x0A, 0x6A, 0x0B, 0x9B, 0x07, 0x00, 0x20, 0x00,
+        0x41, 0x01, 0x6A, 0x20, 0x00, 0x41, 0x02, 0x6A,
+        0x20, 0x00, 0x41, 0x03, 0x6A, 0x20, 0x00, 0x41,
+        0x04, 0x6A, 0x20, 0x00, 0x41, 0x05, 0x6A, 0x20,
+        0x00, 0x41, 0x06, 0x6A, 0x20, 0x00, 0x41, 0x07,
+        0x6A, 0x20, 0x00, 0x41, 0x08, 0x6A, 0x20, 0x00,
+        0x41, 0x09, 0x6A, 0x20, 0x00, 0x41, 0x0A, 0x6A,
+        0x20, 0x00, 0x41, 0x0B, 0x6A, 0x20, 0x00, 0x41,
+        0x0C, 0x6A, 0x20, 0x00, 0x41, 0x0D, 0x6A, 0x20,
+        0x00, 0x41, 0x0E, 0x6A, 0x20, 0x00, 0x41, 0x0F,
+        0x6A, 0x20, 0x00, 0x41, 0x10, 0x6A, 0x20, 0x00,
+        0x41, 0x11, 0x6A, 0x20, 0x00, 0x41, 0x12, 0x6A,
+        0x20, 0x00, 0x41, 0x13, 0x6A, 0x20, 0x00, 0x41,
+        0x14, 0x6A, 0x20, 0x00, 0x41, 0x15, 0x6A, 0x20,
+        0x00, 0x41, 0x16, 0x6A, 0x20, 0x00, 0x41, 0x17,
+        0x6A, 0x20, 0x00, 0x41, 0x18, 0x6A, 0x20, 0x00,
+        0x41, 0x19, 0x6A, 0x20, 0x00, 0x41, 0x1A, 0x6A,
+        0x20, 0x00, 0x41, 0x1B, 0x6A, 0x20, 0x00, 0x41,
+        0x1C, 0x6A, 0x20, 0x00, 0x41, 0x1D, 0x6A, 0x20,
+        0x00, 0x41, 0x1E, 0x6A, 0x20, 0x00, 0x41, 0x1F,
+        0x6A, 0x20, 0x00, 0x41, 0x20, 0x6A, 0x20, 0x00,
+        0x41, 0x21, 0x6A, 0x20, 0x00, 0x41, 0x22, 0x6A,
+        0x20, 0x00, 0x41, 0x23, 0x6A, 0x20, 0x00, 0x41,
+        0x24, 0x6A, 0x20, 0x00, 0x41, 0x25, 0x6A, 0x20,
+        0x00, 0x41, 0x26, 0x6A, 0x20, 0x00, 0x41, 0x27,
+        0x6A, 0x20, 0x00, 0x41, 0x28, 0x6A, 0x20, 0x00,
+        0x41, 0x29, 0x6A, 0x20, 0x00, 0x41, 0x2A, 0x6A,
+        0x20, 0x00, 0x41, 0x2B, 0x6A, 0x20, 0x00, 0x41,
+        0x2C, 0x6A, 0x20, 0x00, 0x41, 0x2D, 0x6A, 0x20,
+        0x00, 0x41, 0x2E, 0x6A, 0x20, 0x00, 0x41, 0x2F,
+        0x6A, 0x20, 0x00, 0x41, 0x30, 0x6A, 0x20, 0x00,
+        0x41, 0x31, 0x6A, 0x20, 0x00, 0x41, 0x32, 0x6A,
+        0x20, 0x00, 0x41, 0x33, 0x6A, 0x20, 0x00, 0x41,
+        0x34, 0x6A, 0x20, 0x00, 0x41, 0x35, 0x6A, 0x20,
+        0x00, 0x41, 0x36, 0x6A, 0x20, 0x00, 0x41, 0x37,
+        0x6A, 0x20, 0x00, 0x41, 0x38, 0x6A, 0x20, 0x00,
+        0x41, 0x39, 0x6A, 0x20, 0x00, 0x41, 0x3A, 0x6A,
+        0x20, 0x00, 0x41, 0x3B, 0x6A, 0x20, 0x00, 0x41,
+        0x3C, 0x6A, 0x20, 0x00, 0x41, 0x3D, 0x6A, 0x20,
+        0x00, 0x41, 0x3E, 0x6A, 0x20, 0x00, 0x41, 0x3F,
+        0x6A, 0x20, 0x00, 0x41, 0xC0, 0x00, 0x6A, 0x20,
+        0x00, 0x41, 0xC1, 0x00, 0x6A, 0x20, 0x00, 0x41,
+        0xC2, 0x00, 0x6A, 0x20, 0x00, 0x41, 0xC3, 0x00,
+        0x6A, 0x20, 0x00, 0x41, 0xC4, 0x00, 0x6A, 0x20,
+        0x00, 0x41, 0xC5, 0x00, 0x6A, 0x20, 0x00, 0x41,
+        0xC6, 0x00, 0x6A, 0x20, 0x00, 0x41, 0xC7, 0x00,
+        0x6A, 0x20, 0x00, 0x41, 0xC8, 0x00, 0x6A, 0x20,
+        0x00, 0x41, 0xC9, 0x00, 0x6A, 0x20, 0x00, 0x41,
+        0xCA, 0x00, 0x6A, 0x20, 0x00, 0x41, 0xCB, 0x00,
+        0x6A, 0x20, 0x00, 0x41, 0xCC, 0x00, 0x6A, 0x20,
+        0x00, 0x41, 0xCD, 0x00, 0x6A, 0x20, 0x00, 0x41,
+        0xCE, 0x00, 0x6A, 0x20, 0x00, 0x41, 0xCF, 0x00,
+        0x6A, 0x20, 0x00, 0x41, 0xD0, 0x00, 0x6A, 0x20,
+        0x00, 0x41, 0xD1, 0x00, 0x6A, 0x20, 0x00, 0x41,
+        0xD2, 0x00, 0x6A, 0x20, 0x00, 0x41, 0xD3, 0x00,
+        0x6A, 0x20, 0x00, 0x41, 0xD4, 0x00, 0x6A, 0x20,
+        0x00, 0x41, 0xD5, 0x00, 0x6A, 0x20, 0x00, 0x41,
+        0xD6, 0x00, 0x6A, 0x20, 0x00, 0x41, 0xD7, 0x00,
+        0x6A, 0x20, 0x00, 0x41, 0xD8, 0x00, 0x6A, 0x20,
+        0x00, 0x41, 0xD9, 0x00, 0x6A, 0x20, 0x00, 0x41,
+        0xDA, 0x00, 0x6A, 0x20, 0x00, 0x41, 0xDB, 0x00,
+        0x6A, 0x20, 0x00, 0x41, 0xDC, 0x00, 0x6A, 0x20,
+        0x00, 0x41, 0xDD, 0x00, 0x6A, 0x20, 0x00, 0x41,
+        0xDE, 0x00, 0x6A, 0x20, 0x00, 0x41, 0xDF, 0x00,
+        0x6A, 0x20, 0x00, 0x41, 0xE0, 0x00, 0x6A, 0x20,
+        0x00, 0x41, 0xE1, 0x00, 0x6A, 0x20, 0x00, 0x41,
+        0xE2, 0x00, 0x6A, 0x20, 0x00, 0x41, 0xE3, 0x00,
+        0x6A, 0x20, 0x00, 0x41, 0xE4, 0x00, 0x6A, 0x20,
+        0x00, 0x41, 0xE5, 0x00, 0x6A, 0x20, 0x00, 0x41,
+        0xE6, 0x00, 0x6A, 0x20, 0x00, 0x41, 0xE7, 0x00,
+        0x6A, 0x20, 0x00, 0x41, 0xE8, 0x00, 0x6A, 0x20,
+        0x00, 0x41, 0xE9, 0x00, 0x6A, 0x20, 0x00, 0x41,
+        0xEA, 0x00, 0x6A, 0x20, 0x00, 0x41, 0xEB, 0x00,
+        0x6A, 0x20, 0x00, 0x41, 0xEC, 0x00, 0x6A, 0x20,
+        0x00, 0x41, 0xED, 0x00, 0x6A, 0x20, 0x00, 0x41,
+        0xEE, 0x00, 0x6A, 0x20, 0x00, 0x41, 0xEF, 0x00,
+        0x6A, 0x20, 0x00, 0x41, 0xF0, 0x00, 0x6A, 0x20,
+        0x00, 0x41, 0xF1, 0x00, 0x6A, 0x20, 0x00, 0x41,
+        0xF2, 0x00, 0x6A, 0x20, 0x00, 0x41, 0xF3, 0x00,
+        0x6A, 0x20, 0x00, 0x41, 0xF4, 0x00, 0x6A, 0x20,
+        0x00, 0x41, 0xF5, 0x00, 0x6A, 0x20, 0x00, 0x41,
+        0xF6, 0x00, 0x6A, 0x20, 0x00, 0x41, 0xF7, 0x00,
+        0x6A, 0x20, 0x00, 0x41, 0xF8, 0x00, 0x6A, 0x20,
+        0x00, 0x41, 0xF9, 0x00, 0x6A, 0x20, 0x00, 0x41,
+        0xFA, 0x00, 0x6A, 0x20, 0x00, 0x41, 0xFB, 0x00,
+        0x6A, 0x20, 0x00, 0x41, 0xFC, 0x00, 0x6A, 0x20,
+        0x00, 0x41, 0xFD, 0x00, 0x6A, 0x20, 0x00, 0x41,
+        0xFE, 0x00, 0x6A, 0x20, 0x00, 0x41, 0xFF, 0x00,
+        0x6A, 0x20, 0x00, 0x41, 0x80, 0x01, 0x6A, 0x20,
+        0x00, 0x41, 0x81, 0x01, 0x6A, 0x20, 0x00, 0x41,
+        0x82, 0x01, 0x6A, 0x20, 0x00, 0x41, 0x83, 0x01,
+        0x6A, 0x20, 0x00, 0x41, 0x84, 0x01, 0x6A, 0x20,
+        0x00, 0x41, 0x85, 0x01, 0x6A, 0x20, 0x00, 0x41,
+        0x86, 0x01, 0x6A, 0x20, 0x00, 0x41, 0x87, 0x01,
+        0x6A, 0x20, 0x00, 0x41, 0x88, 0x01, 0x6A, 0x20,
+        0x00, 0x41, 0x89, 0x01, 0x6A, 0x20, 0x00, 0x41,
+        0x8A, 0x01, 0x6A, 0x20, 0x00, 0x41, 0x8B, 0x01,
+        0x6A, 0x20, 0x00, 0x41, 0x8C, 0x01, 0x6A, 0x20,
+        0x00, 0x10, 0x01, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A,
+        0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A,
+        0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A,
+        0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A,
+        0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A,
+        0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A,
+        0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A,
+        0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A,
+        0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A,
+        0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A,
+        0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A,
+        0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A,
+        0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A,
+        0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A,
+        0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A,
+        0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A,
+        0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A,
+        0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x6A, 0x0B,
+        0x09, 0x00, 0x20, 0x01, 0x20, 0x00, 0x11, 0x00,
+        0x00, 0x0B,
+    };
+
+    var mod = try zygos.parseAndValidate(allocator, &wasm_bytes);
+    defer mod.deinit();
+    var store = zygos.Store.init(allocator);
+    defer store.deinit();
+    var linker = zygos.Linker.init(allocator);
+    defer linker.deinit();
+
+    const ft = try zygos.vm.cloneFuncType(allocator, .{
+        .params = &.{.i32},
+        .results = &.{.i32},
+    });
+    defer allocator.free(ft.params);
+    defer allocator.free(ft.results);
+
+    const host_addr = try zygos.vm.createHostFunction(allocator, &store, ft, HostHelper.hostCb, null);
+    try linker.define("env", "host_cb", .{ .func = host_addr });
+
+    const inst = try zygos.instantiate(allocator, &store, &mod, &linker);
+    defer inst.deinit();
+    store.active_instance = inst;
+
+    const disp = try zygos.jit.compileModuleJit(allocator, &mod, false);
+    disp.attachToStore(&store);
+    defer disp.detachFromStore(&store);
+
+    try std.testing.expectEqual(@as(usize, 0), disp.jit_code_ptrs[2].load(.acquire));
+    try std.testing.expect(disp.jit_code_ptrs[3].load(.acquire) != 0);
+
+    var iter: usize = 0;
+    while (iter < 20) : (iter += 1) {
+        var host_args = [_]i64{ 0, 5 };
+        try std.testing.expectEqual(@as(i64, 37), try disp.invoke(&store, 3, &host_args));
+
+        var comp_args = [_]i64{ 1, 5 };
+        try std.testing.expectEqual(@as(i64, 15), try disp.invoke(&store, 3, &comp_args));
+
+        var uncomp_args = [_]i64{ 2, 5 };
+        try std.testing.expectEqual(@as(i64, 10585), try disp.invoke(&store, 3, &uncomp_args));
+    }
+}
+
+test "JIT Throughput: PIC call_indirect warm fast-path vs slow-path miss" {
+    if (!zygos.jit.has_native_jit or builtin.cpu.arch != .x86_64) return;
+    const allocator = std.testing.allocator;
+
+    const pic_bench_wasm = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x06, 0x01, 0x60, 0x01, 0x7F, 0x01, 0x7F,
+        0x03, 0x03, 0x02, 0x00, 0x00, 0x04, 0x04, 0x01,
+        0x70, 0x00, 0x01, 0x09, 0x07, 0x01, 0x00, 0x41,
+        0x00, 0x0B, 0x01, 0x00, 0x0A, 0x2B, 0x02, 0x07,
+        0x00, 0x20, 0x00, 0x41, 0x01, 0x6A, 0x0B, 0x21,
+        0x01, 0x02, 0x7F, 0x03, 0x40, 0x20, 0x02, 0x20,
+        0x01, 0x41, 0x00, 0x11, 0x00, 0x00, 0x6A, 0x21,
+        0x02, 0x20, 0x01, 0x41, 0x01, 0x6A, 0x22, 0x01,
+        0x20, 0x00, 0x48, 0x0D, 0x00, 0x0B, 0x20, 0x02,
+        0x0B,
+    };
+
+    var h: JitWasmHarness = undefined;
+    try h.initInPlace(allocator, &pic_bench_wasm);
+    defer h.deinit();
+
+    // Interleaved paired cold/warm samples eliminate single-block preemption spikes.
+    const samples: usize = 9;
+    const cold_iters_per_sample: usize = 64;
+    const n: i64 = 10_000;
+    const expected_warm: i64 = @divExact(n * (n + 1), 2);
+    const caches = @as([*]zygos.jit.impl.InlineCacheEntry, @ptrCast(@alignCast(h.store.jit_inline_caches.?)))[0..h.store.jit_inline_caches_len];
+    _ = try h.disp.invoke(&h.store, 1, &.{100});
+
+    var cold_samples: [samples]u64 = undefined;
+    var warm_samples: [samples]u64 = undefined;
+    var total_hits: u64 = 0;
+    for (0..samples) |s| {
+        const measureCold = struct {
+            fn run(hh: *JitWasmHarness, cs: []zygos.jit.impl.InlineCacheEntry) !u64 {
+                const t0 = zygos.telemetry.getNsTimestamp();
+                for (0..cold_iters_per_sample) |_| {
+                    for (cs) |*entry| {
+                        for (&entry.targets) |*t| {
+                            @atomicStore(u32, &t.callee_idx, std.math.maxInt(u32), .release);
+                            t.callee_ptr = null;
+                        }
+                    }
+                    try std.testing.expectEqual(@as(i64, 1), try hh.disp.invoke(&hh.store, 1, &.{1}));
+                }
+                return (zygos.telemetry.getNsTimestamp() -| t0) / cold_iters_per_sample;
+            }
+        }.run;
+
+        if ((s & 1) == 0) {
+            cold_samples[s] = try measureCold(&h, caches);
+            _ = try h.disp.invoke(&h.store, 1, &.{100});
+            const hits_before = h.store.metrics.jit_ic_hits.load(.monotonic);
+            const t1 = zygos.telemetry.getNsTimestamp();
+            const warm_res = try h.disp.invoke(&h.store, 1, &.{n});
+            const warm_ns_total = zygos.telemetry.getNsTimestamp() -| t1;
+            const hits_after = h.store.metrics.jit_ic_hits.load(.monotonic);
+            try std.testing.expectEqual(expected_warm, warm_res);
+            try std.testing.expect(hits_after > hits_before);
+            total_hits += hits_after - hits_before;
+            warm_samples[s] = warm_ns_total / @as(u64, @intCast(n));
+        } else {
+            _ = try h.disp.invoke(&h.store, 1, &.{100});
+            const hits_before = h.store.metrics.jit_ic_hits.load(.monotonic);
+            const t1 = zygos.telemetry.getNsTimestamp();
+            const warm_res = try h.disp.invoke(&h.store, 1, &.{n});
+            const warm_ns_total = zygos.telemetry.getNsTimestamp() -| t1;
+            const hits_after = h.store.metrics.jit_ic_hits.load(.monotonic);
+            try std.testing.expectEqual(expected_warm, warm_res);
+            try std.testing.expect(hits_after > hits_before);
+            total_hits += hits_after - hits_before;
+            warm_samples[s] = warm_ns_total / @as(u64, @intCast(n));
+            cold_samples[s] = try measureCold(&h, caches);
+        }
+    }
+
+    std.sort.insertion(u64, &cold_samples, {}, std.sort.asc(u64));
+    std.sort.insertion(u64, &warm_samples, {}, std.sort.asc(u64));
+    const cold_ns_per_call = cold_samples[samples / 2];
+    const warm_ns_per_call = warm_samples[samples / 2];
+
+    try std.testing.expect(warm_ns_per_call < cold_ns_per_call);
+    std.debug.print("  [PIC call_indirect Throughput] Cold miss med: {d} ns/call | Warm PIC hit med: {d} ns/call (hits={d})\n", .{
+        cold_ns_per_call,
+        warm_ns_per_call,
+        total_hits,
+    });
+}
+
+test "JIT PIC: call_ref site populates and hits the inline cache (346a)" {
+    if (!zygos.jit.has_native_jit or builtin.cpu.arch != .x86_64) return;
+    const allocator = std.testing.allocator;
+
+    // Module D (call_ref_opt study probe): $run (func 0, type
+    // ((ref null $t0), i32) -> i32) loops acc = call_ref($t0, ref, acc)
+    // and returns acc; $inc (func 1, (i32)->i32) returns arg + 1;
+    // $other (func 2, (i64)->i64) is the type-mismatch control. The
+    // typed ref arrives as a parameter of $run.
+    const call_ref_wasm = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x03, 0x60, 0x01, 0x7F, 0x01, 0x7F,
+        0x60, 0x02, 0x64, 0x00, 0x7F, 0x01, 0x7F, 0x60, 0x01, 0x7E, 0x01, 0x7E, 0x03, 0x04, 0x03, 0x01,
+        0x00, 0x02, 0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6E, 0x00, 0x00, 0x0A, 0x36, 0x03, 0x27, 0x01,
+        0x02, 0x7F, 0x02, 0x40, 0x20, 0x01, 0x45, 0x0D, 0x00, 0x03, 0x40, 0x20, 0x02, 0x20, 0x00, 0x14,
+        0x00, 0x21, 0x02, 0x20, 0x03, 0x41, 0x01, 0x6A, 0x21, 0x03, 0x20, 0x03, 0x20, 0x01, 0x49, 0x0D,
+        0x00, 0x0B, 0x0B, 0x20, 0x02, 0x0B, 0x07, 0x00, 0x20, 0x00, 0x41, 0x01, 0x6A, 0x0B, 0x04, 0x00,
+        0x20, 0x00, 0x0B,
+    };
+
+    var h: JitWasmHarness = undefined;
+    try h.initInPlace(allocator, &call_ref_wasm);
+    defer h.deinit();
+
+    const hits_before = h.store.metrics.jit_ic_hits.load(.monotonic);
+    const misses_before = h.store.metrics.jit_ic_misses.load(.monotonic);
+    const warm = try h.disp.invoke(&h.store, 0, &.{ 1, 100 });
+    try std.testing.expectEqual(@as(i64, 100), warm);
+
+    const n: i64 = 50_000;
+    const res = try h.disp.invoke(&h.store, 0, &.{ 1, n });
+    try std.testing.expectEqual(n, res);
+    const hits_delta = h.store.metrics.jit_ic_hits.load(.monotonic) - hits_before;
+    const misses_delta = h.store.metrics.jit_ic_misses.load(.monotonic) - misses_before;
+    // The site's first call misses and populates the slot; the hot
+    // loop then hits the inline check. On the pre-346a base both
+    // deltas are 0 and the slot stays at the empty sentinel.
+    try std.testing.expect(misses_delta >= 1);
+    try std.testing.expect(hits_delta > 0);
+    // The module has exactly one IC site (index 0); it must now be
+    // populated with the $inc target (store address 1) and a real
+    // native code pointer.
+    const caches_ptr = h.store.jit_inline_caches orelse return error.TestUnexpectedResult;
+    const caches = @as([*]zygos.jit.impl.InlineCacheEntry, @ptrCast(@alignCast(caches_ptr)))[0..h.store.jit_inline_caches_len];
+    try std.testing.expect(caches.len >= 1);
+    try std.testing.expectEqual(@as(u32, 1), caches[0].targets[0].callee_idx);
+    try std.testing.expect(caches[0].targets[0].callee_ptr != null);
+
+    // Controls: a null ref traps NullPointerDereference by name; a
+    // wrong-type ref traps IndirectCallTypeMismatch.
+    try std.testing.expectError(error.NullPointerDereference, h.disp.invoke(&h.store, 0, &.{ -1, 10 }));
+    try std.testing.expectError(error.IndirectCallTypeMismatch, h.disp.invoke(&h.store, 0, &.{ 2, 10 }));
+}
+
+test "JIT call_ref: target at store address 0 is a valid funcref (346a)" {
+    if (!zygos.jit.has_native_jit or builtin.cpu.arch != .x86_64) return;
+    const allocator = std.testing.allocator;
+
+    // Module D2: func 0 = $inc ((i32)->i32), func 1 = $run (exported).
+    // In a fresh store $inc takes store address 0, so the ref argument
+    // 0 is a VALID funcref to $inc -- the interpreter returns n for it.
+    // The JIT raw funcref representation must not collide address 0
+    // with null (call_ref_opt study, section 7.3.5).
+    const call_ref_wasm = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x03, 0x60, 0x01, 0x7F, 0x01, 0x7F,
+        0x60, 0x02, 0x64, 0x00, 0x7F, 0x01, 0x7F, 0x60, 0x01, 0x7E, 0x01, 0x7E, 0x03, 0x04, 0x03, 0x00,
+        0x01, 0x02, 0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6E, 0x00, 0x01, 0x0A, 0x36, 0x03, 0x07, 0x00,
+        0x20, 0x00, 0x41, 0x01, 0x6A, 0x0B, 0x27, 0x01, 0x02, 0x7F, 0x02, 0x40, 0x20, 0x01, 0x45, 0x0D,
+        0x00, 0x03, 0x40, 0x20, 0x02, 0x20, 0x00, 0x14, 0x00, 0x21, 0x02, 0x20, 0x03, 0x41, 0x01, 0x6A,
+        0x21, 0x03, 0x20, 0x03, 0x20, 0x01, 0x49, 0x0D, 0x00, 0x0B, 0x0B, 0x20, 0x02, 0x0B, 0x04, 0x00,
+        0x20, 0x00, 0x0B,
+    };
+
+    var h: JitWasmHarness = undefined;
+    try h.initInPlace(allocator, &call_ref_wasm);
+    defer h.deinit();
+
+    const res = try h.disp.invoke(&h.store, 1, &.{ 0, 1000 });
+    try std.testing.expectEqual(@as(i64, 1000), res);
+
+    // The PIC slot is keyed by the target's code pointer (null =
+    // empty), so address 0 populates like any other target: the
+    // entry's key is 0 AND its pointer is non-null.
+    const caches_ptr = h.store.jit_inline_caches orelse return error.TestUnexpectedResult;
+    const caches = @as([*]zygos.jit.impl.InlineCacheEntry, @ptrCast(@alignCast(caches_ptr)))[0..h.store.jit_inline_caches_len];
+    try std.testing.expect(caches.len >= 1);
+    try std.testing.expectEqual(@as(u32, 0), caches[0].targets[0].callee_idx);
+    try std.testing.expect(caches[0].targets[0].callee_ptr != null);
+
+    // Interpreter reference: same module, same arguments.
+    const args = [_]zygos.Value{ .{ .funcref = 0 }, .{ .i32 = 1000 } };
+    const results = try zygos.vm.invoke(allocator, &h.store, h.inst.func_addrs[1], &args);
+    defer allocator.free(results);
+    try std.testing.expectEqual(@as(i32, 1000), results[0].i32);
+}
+
+test "JIT PIC: call_ref monomorphic site devirtualizes (346c)" {
+    if (!zygos.jit.has_native_jit or builtin.cpu.arch != .x86_64) return;
+    const allocator = std.testing.allocator;
+
+    // Module D3: module D plus $inc1000 (func 3, same type as $inc,
+    // returns arg + 1000). $run (func 0) loops acc = call_ref(ref, acc).
+    // Decode-back of these bytes is recorded in the wave corpus
+    // (gen_probe_d3.py / decode-back-d3.txt).
+    const call_ref_wasm = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x03, 0x60, 0x01, 0x7F, 0x01, 0x7F,
+        0x60, 0x02, 0x64, 0x00, 0x7F, 0x01, 0x7F, 0x60, 0x01, 0x7E, 0x01, 0x7E, 0x03, 0x05, 0x04, 0x01,
+        0x00, 0x02, 0x00, 0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6E, 0x00, 0x00, 0x0A, 0x3F, 0x04, 0x27,
+        0x01, 0x02, 0x7F, 0x02, 0x40, 0x20, 0x01, 0x45, 0x0D, 0x00, 0x03, 0x40, 0x20, 0x02, 0x20, 0x00,
+        0x14, 0x00, 0x21, 0x02, 0x20, 0x03, 0x41, 0x01, 0x6A, 0x21, 0x03, 0x20, 0x03, 0x20, 0x01, 0x49,
+        0x0D, 0x00, 0x0B, 0x0B, 0x20, 0x02, 0x0B, 0x07, 0x00, 0x20, 0x00, 0x41, 0x01, 0x6A, 0x0B, 0x04,
+        0x00, 0x20, 0x00, 0x0B, 0x08, 0x00, 0x20, 0x00, 0x41, 0xE8, 0x07, 0x6A, 0x0B,
+    };
+
+    var h: JitWasmHarness = undefined;
+    try h.initInPlace(allocator, &call_ref_wasm);
+    defer h.deinit();
+
+    const caches_ptr = h.store.jit_inline_caches orelse return error.TestUnexpectedResult;
+    const caches = @as([*]zygos.jit.impl.InlineCacheEntry, @ptrCast(@alignCast(caches_ptr)))[0..h.store.jit_inline_caches_len];
+    try std.testing.expect(caches.len >= 1);
+
+    // Monomorphic phase: only $inc (ref 1) ever flows through the
+    // site. The first call populates slot 0 and arms the devirtualized
+    // guard; the hot loop then takes the guard and counts devirt hits.
+    const devirt_before = h.store.metrics.jit_devirt_hits.load(.monotonic);
+    const r1 = try h.disp.invoke(&h.store, 0, &.{ 1, 2000 });
+    try std.testing.expectEqual(@as(i64, 2000), r1);
+    try std.testing.expect(h.store.metrics.jit_devirt_hits.load(.monotonic) > devirt_before);
+    try std.testing.expectEqual(@as(u32, 0), caches[0].devirt_slot);
+
+    // Polymorphic phase: a second target of the same type appears.
+    // Its first call misses, populates slot 1 and disarms the guard;
+    // results stay correct through the polymorphic PIC loop.
+    const r2 = try h.disp.invoke(&h.store, 0, &.{ 3, 100 });
+    try std.testing.expectEqual(@as(i64, 100_000), r2);
+    try std.testing.expectEqual(std.math.maxInt(u32), caches[0].devirt_slot);
+    const devirt_after_switch = h.store.metrics.jit_devirt_hits.load(.monotonic);
+    const r3 = try h.disp.invoke(&h.store, 0, &.{ 3, 2000 });
+    try std.testing.expectEqual(@as(i64, 2_000_000), r3);
+    try std.testing.expectEqual(devirt_after_switch, h.store.metrics.jit_devirt_hits.load(.monotonic));
+
+    // The first target still computes correctly through the PIC loop.
+    const r4 = try h.disp.invoke(&h.store, 0, &.{ 1, 500 });
+    try std.testing.expectEqual(@as(i64, 500), r4);
+}
