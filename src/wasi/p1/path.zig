@@ -651,7 +651,6 @@ pub fn wasi_path_open(
     } else blk: {
         const fd_idx = ctx.fds.items.len;
         ctx.fds.append(ctx.allocator, opened_fd_val) catch |err| {
-            if (ctx.tenant_quota) |tq| tq.releaseWasiFd();
             freeOpenedWasiFd(ctx.allocator, &opened_fd_val);
             results[0] = .{ .i32 = @intCast(@backingInt(mapFileError(err))) };
             return;
@@ -660,7 +659,6 @@ pub fn wasi_path_open(
     };
 
     if (@as(u64, result_fd_ptr) + 4 > mem.len) {
-        if (ctx.tenant_quota) |tq| tq.releaseWasiFd();
         if (ctx.fds.items[guest_fd]) |*f| {
             freeOpenedWasiFd(ctx.allocator, f);
         }
